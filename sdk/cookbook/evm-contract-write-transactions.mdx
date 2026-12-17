@@ -1,177 +1,156 @@
 ---
-title: "Evm Contract Write Transactions"
-description: "The `contract_write` operation enables interaction with smart contracts on EVM-compatible blockchains through the Demos Network. This functionality al..."
+title: "Write to an EVM contract"
+description: "Sign an ERC-20 transfer with the SDK's EVM class and have a Demos node send it as an XM contract_write operation."
 icon: "file-contract"
 ---
-# EVM Contract Write Transactions
 
-The `contract_write` operation enables interaction with smart contracts on EVM-compatible blockchains through the Demos Network. This functionality allows you to prepare, sign, and execute contract method calls with custom parameters and options.
+This recipe calls `transfer` on an ERC-20 token on Sepolia. You sign the EVM transaction on your machine, put it in an XM script, and submit the script in a Demos transaction. The Demos node sends the signed transaction to Sepolia when it accepts your broadcast.
 
-### Workflow
+## Before you start
 
-```typescript
-// 1. Get contract instance
-const contract = await instance.getContractInstance(contractAddress, abi)
+- SDK: `npm install @kynesyslabs/demosdk@4.0.33 ethers@6`. The file is an ES module for Node.js 22.
+- Environment variables:
 
-// 2. Write to contract (generates signed transaction)
-const signedTx = await instance.writeToContract(contract, methodName, args, options)
+  | Variable | Value |
+  |---|---|
+  | `DEMOS_RPC` | Demos RPC URL. Defaults to `https://omnipoint.demos.network/rpc`; see [Networks and endpoints](/concepts/networks-and-endpoints). |
+  | `DEMOS_MNEMONIC` | Recovery phrase of a throwaway Demos wallet with testnet DEM for the fee. See [Fees and units](/concepts/fees-and-units). |
+  | `EVM_RPC` | A Sepolia JSON-RPC URL. |
+  | `EVM_PRIVATE_KEY` | A throwaway Sepolia key that holds the tokens and some Sepolia ETH for gas. |
+  | `TOKEN` | The ERC-20 contract address on Sepolia. |
+  | `RECIPIENT` | The address that receives the tokens. |
+  | `AMOUNT` | The amount in token units, as a decimal string, for example `1.5`. |
 
-// 3. Prepare XM script for Demos Network
-const xmscript = prepareXMScript({
-    chain: "eth",
-    signedPayloads: [signedTx],
-    subchain: "sepolia",
-    type: "contract_write",
-    is_evm: true,
-})
+- The Demos node sends the transaction through its own Sepolia RPC URL. See [EVM chains](/sdk/cross-chain/evm) for the chains and subchains it can send to.
 
-// 4. Prepare and broadcast through Demos Network
-const signedDemosTx = await prepareXMPayload(xmscript, demos)
-const validityData = await demos.confirm(signedDemosTx)
-const result = await demos.broadcast(validityData)
-```
+## Steps
 
-### API Reference
+<Steps>
+<Step title="Create the EVM instance">
+`EVM.createForChain(EVM_RPC, 11155111)` connects and checks that the RPC serves Sepolia. Check `evm.connected`: the call does not throw when the RPC is unreachable or serves another chain.
+</Step>
+<Step title="Build the amount">
+Read the token's `decimals` and convert with `parseUnits(AMOUNT, decimals)`. `parseEther` is the same as `parseUnits(x, 18)`, so use it only for 18-decimal tokens and for the native coin.
+</Step>
+<Step title="Sign the contract call">
+`writeToContract(contract, "transfer", [recipient, amount], { gasLimit })` returns a signed raw transaction and sends nothing. Pass `gasLimit`: without it the SDK signs with 21000, which covers a plain transfer only. The file uses the RPC's gas estimate.
+</Step>
+<Step title="Build the XM script">
+`prepareXMScript` with `type: "contract_write"` and exactly one signed payload. The node refuses an operation with more or fewer payloads.
+</Step>
+<Step title="Sign, confirm and broadcast the Demos transaction">
+Call `demos.connect()` before you sign. `prepareXMPayload` signs a `crosschainOperation` transaction with your confirmed nonce plus 1. Broadcast soon after signing: the signed transaction names the block height it was signed at, and a block can include it only while that height is at most 10 blocks behind the head (fork `referenceBlockRoom10`, from block 0 on mainnet). Past that, it cannot be included; sign again.
+</Step>
+</Steps>
 
-#### `writeToContract(contract, functionName, args, options?)`
+## The complete file
 
-Prepares and signs a smart contract transaction for execution.
+```ts
+// erc20-transfer.mjs
+import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
+import { EVM } from "@kynesyslabs/demosdk/xmcore"
+import { Transaction, parseUnits } from "ethers"
 
-**Parameters:**
-
-* `contract`: Contract instance (obtained via `getContractInstance`)
-* `functionName`: Name of the contract method to call
-* `args`: Array of arguments for the method
-* `options` (optional): Transaction options object
-
-**Options Object:**
-
-```typescript
-{
-    gasLimit?: number;  // Custom gas limit for the transaction
-    value?: string;     // ETH value to send (in ETH units, for payable functions)
+const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const { DEMOS_MNEMONIC, EVM_RPC, EVM_PRIVATE_KEY, TOKEN, RECIPIENT, AMOUNT } = process.env
+if (!DEMOS_MNEMONIC || !EVM_RPC || !EVM_PRIVATE_KEY || !TOKEN || !RECIPIENT || !AMOUNT) {
+    throw new Error("Set DEMOS_MNEMONIC, EVM_RPC, EVM_PRIVATE_KEY, TOKEN, RECIPIENT and AMOUNT")
 }
-```
 
-**Returns:** `Promise<string>` - Signed transaction hex string
-
-#### `prepareXMScript(params)`
-
-Creates an XM script for contract write operations.
-
-**Parameters:**
-
-```typescript
-{
-    chain: string;           // Target blockchain (e.g., "eth")
-    subchain: string;        // Network (e.g., "sepolia", "mainnet")
-    signedPayloads: string[]; // Array of signed transactions
-    type: "contract_write";   // Operation type
-    is_evm: boolean;         // Whether target chain is EVM-compatible
-}
-```
-
-### Examples
-
-#### Basic ERC20 Token Transfer
-
-```typescript
-import { parseEther } from "ethers"
-import { EVM } from "@kynesyslabs/demosdk/xm-websdk"
-import { prepareXMScript, prepareXMPayload, Demos } from "@kynesyslabs/demosdk/websdk"
-
-// Initialize EVM instance and Demos
-const instance = new EVM(chainProviders.eth.sepolia)
-const demos = new Demos()
-
-// Connect wallet and Demos
-await instance.connect()
-await instance.connectWallet(evmPrivateKey)
-await demos.connect(rpc)
-await demos.connectWallet(mnemonic)
-
-// ERC20 ABI for transfer function
-const erc20ABI = [
+const abi = [
     {
-        constant: false,
-        inputs: [
-            { name: "dst", type: "address" },
-            { name: "wad", type: "uint256" },
-        ],
+        type: "function",
         name: "transfer",
-        outputs: [{ name: "", type: "bool" }],
-        payable: false,
         stateMutability: "nonpayable",
-        type: "function",
+        inputs: [
+            { name: "to", type: "address" },
+            { name: "amount", type: "uint256" },
+        ],
+        outputs: [{ name: "", type: "bool" }],
     },
-]
-
-// Get contract instance
-const tokenAddress = "0x1234567890123456789012345678901234567890"
-const contract = await instance.getContractInstance(tokenAddress, JSON.stringify(erc20ABI))
-
-// Prepare transfer
-const recipient = "0xa2f64eec3E69C0B2E9978AB371A16eaA3a1Cf793"
-const amount = parseEther("1.0")
-
-// Sign transaction
-const signedTx = await instance.writeToContract(contract, "transfer", [recipient, amount])
-
-// Prepare XM script
-const xmscript = prepareXMScript({
-    chain: "eth",
-    signedPayloads: [signedTx],
-    subchain: "sepolia",
-    type: "contract_write",
-    is_evm: true,
-})
-
-// Execute through Demos Network
-const signedDemosTx = await prepareXMPayload(xmscript, demos)
-const validityData = await demos.confirm(signedDemosTx)
-const result = await demos.broadcast(validityData)
-```
-
-#### Payable Contract with Custom Options
-
-```typescript
-// Payable contract ABI (e.g., deposit function)
-const payableABI = [
     {
-        constant: false,
+        type: "function",
+        name: "decimals",
+        stateMutability: "view",
         inputs: [],
-        name: "deposit",
-        outputs: [],
-        payable: true,
-        stateMutability: "payable",
-        type: "function",
+        outputs: [{ name: "", type: "uint8" }],
     },
 ]
 
-const contractAddress = "0x1234567890123456789012345678901234567890"
-const contract = await instance.getContractInstance(contractAddress, JSON.stringify(payableABI))
+// 1. EVM instance for Sepolia
+const evm = await EVM.createForChain(EVM_RPC, 11155111)
+if (!evm.connected) throw new Error("The EVM RPC is unreachable or is not Sepolia")
+await evm.connectWallet(EVM_PRIVATE_KEY)
+if (!evm.isAddress(RECIPIENT)) throw new Error("RECIPIENT is not an EVM address")
 
-// Call payable function with ETH value and custom gas
-const signedTx = await instance.writeToContract(
-    contract,
-    "deposit",
-    [], // No arguments for this function
-    {
-        gasLimit: 100000, // Custom gas limit
-        value: "1"        // Send 1 ETH with the transaction
-    }
-)
+// 2. Amount in the token's smallest unit
+const token = await evm.getContractInstance(TOKEN, JSON.stringify(abi))
+const decimals = await evm.readFromContract(token, "decimals", [])
+const amount = parseUnits(AMOUNT, decimals)
 
-// Create XM script and execute
+// 3. Sign the call; nothing is sent yet
+const gas = await evm.provider.estimateGas({
+    from: evm.getAddress(),
+    to: TOKEN,
+    data: token.interface.encodeFunctionData("transfer", [RECIPIENT, amount]),
+})
+const signedTx = await evm.writeToContract(token, "transfer", [RECIPIENT, amount], {
+    gasLimit: Number(gas),
+})
+const evmHash = Transaction.from(signedTx).hash
+console.log("Sepolia transaction hash:", evmHash)
+
+// 4. XM script: one operation, one signed payload
 const xmscript = prepareXMScript({
     chain: "eth",
-    signedPayloads: [signedTx],
     subchain: "sepolia",
     type: "contract_write",
+    signedPayloads: [signedTx],
     is_evm: true,
 })
 
-const signedDemosTx = await prepareXMPayload(xmscript, demos)
-const validityData = await demos.confirm(signedDemosTx)
-const result = await demos.broadcast(validityData)
+// 5. Demos transaction
+const demos = new Demos()
+await demos.connect(DEMOS_RPC)
+await demos.connectWallet(DEMOS_MNEMONIC)
+const tx = await prepareXMPayload(xmscript, demos)
+const validity = await demos.confirm(tx)
+const res = await demos.broadcast(validity)
+if (res.result !== 200) {
+    throw new Error(`Broadcast refused: ${JSON.stringify(res.response)}`)
+}
+console.log("XM verdict:", res.response.message)
+console.log("Outcomes:", res.response.outcomes)
 ```
+
+EVM signing steps tested offline with `@kynesyslabs/demosdk` 4.0.33, ethers 6.17.0 and Node.js 22 on 2026-12-14.
+
+Run it with `node erc20-transfer.mjs`.
+
+## Check it worked
+
+1. `XM verdict:` prints `all_ops_ok`, and the outcome of the one operation is `ok`.
+2. Look up the Sepolia hash the file printed. `await evm.waitForReceipt(evmHash)` returns `null` until the transaction is in a Sepolia block, then a receipt with `status` 1 for success. It looks up once and does not wait; call it again later.
+
+## If it fails
+
+| Error or reply | Cause and fix |
+|---|---|
+| `FeeCapError` | The Sepolia fee is over the SDK's limit. Wait, or change the limit with `evm.setFeeCaps()`. See [EVM chains](/sdk/cross-chain/evm). |
+| `ChainIdMismatchError` | `EVM_RPC` does not serve Sepolia. |
+| `NetworkInfoUnavailableError` | `demos.connect()` was not called, or the Demos node did not answer. |
+| `[Confirm] Transaction is not valid: ...` | The Demos node refused the transaction; the message says why. |
+| `result` 400 with `message` `all_ops_failed` | The operation failed. `res.response.results` holds the node's reason. |
+| Outcome `unknown` | The send may have reached Sepolia. Look up the hash before you sign again. |
+
+`writeToContract` reads the EVM nonce and fees when it signs. If the same EVM account sends another transaction before the Demos node sends this one, sign again.
+
+If you send several Demos transactions before the first is in a block, pass a distinct nonce to each: `prepareXMPayload(xmscript, demos, { nonce })`.
+
+See also [SDK errors](/sdk/errors).
+
+## Related pages
+
+- [EVM chains](/sdk/cross-chain/evm)
+- [XM scripts](/sdk/cross-chain/the-xmscript)
+- [Recipes](/sdk/cookbook/overview)

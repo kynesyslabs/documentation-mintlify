@@ -1,138 +1,201 @@
 ---
-title: "Ton"
-description: "The Open Network (TON) is a decentralized and open internet, created by the community using a technology designed by Telegram."
+title: "Send TON from Demos"
+description: "Sign a TON transfer from a V5R1 wallet with the SDK's TON class and submit it to TON in a Demos cross-chain transaction."
 icon: "telegram"
 ---
 
-# TON
+You sign a TON transfer with the SDK's `TON` class and put it in an XM script. Then you send the script in a Demos `crosschainOperation` transaction. The Demos node that runs the transaction sends your signed message to TON.
 
-The Open Network (TON) is a decentralized and open internet, created by the community using a technology designed by Telegram.
+## Before you start
 
-### Setting up a wallet
+- **SDK:** `@kynesyslabs/demosdk@4.0.33`, used as an ES module on Node.js. The samples on this page ran on Node.js 22 and 20.
+- **A 24-word TON mnemonic.** The SDK checks it with TON's own validation (`mnemonicValidate` from `@ton/crypto`).
+- **The network:** `mainnet` or `testnet`. You must name it before you connect a wallet (see step 2).
+- **TON in the wallet** for the amount and the TON fees.
+- **A TON HTTP API endpoint** for the same network. The SDK uses the `TonClient` of `@ton/ton`, which talks to a toncenter API v2 JSON-RPC endpoint (for example `https://testnet.toncenter.com/api/v2/jsonRPC` for testnet). An API key is optional.
+- **A Demos wallet with testnet DEM** to pay the Demos fee. For the RPC URL see [Networks and endpoints](/concepts/networks-and-endpoints); for fees see [Fees and units](/concepts/fees-and-units).
 
-Install the [Tonkeeper](https://tonkeeper.com/) wallet extension in your browser and create your wallet. Then export your recovery phrase by going to `Settings > Recovery Phrase`. Enter your password and save your phrase.
+Keep mnemonics in environment variables. Use a throwaway wallet while you test.
 
-### Creating the SDK instance
+## Which address the SDK uses
 
-You need a HTTP endpoint provider to access the TON network. We'll use the endpoint provided by [Orbs.com](https://www.orbs.com/ton-access/) for that.
+The SDK builds a **`WalletContractV5R1`** wallet in workchain `0`, bound to the network you name:
 
-Install the [`@orbs-network/ton-access`](https://www.orbs.com/ton-access/) package in your project to get started.
+- On `mainnet`, the address is the one `@ton/ton`'s `WalletContractV5R1` gives for your key by default.
+- On `testnet`, the address is different from the mainnet one.
+- A V4 wallet made from the same mnemonic has another address again.
 
+So the same mnemonic can show a different address here than in a wallet app that uses another wallet version. Print the address (step 3) and fund that address. Use the same network for the wallet and for the XM script `subchain`: a V5R1 wallet binds the network into every transfer it signs.
+
+## Steps
+
+<Steps>
+<Step title="Install the SDK">
 ```bash
-bun add @orbs-network/ton-access
+npm install @kynesyslabs/demosdk@4.0.33
+```
+</Step>
+
+<Step title="Create the TON instance for a network">
+Import `TON` from `@kynesyslabs/demosdk/xmcore/ton` (the `TON` class in `@kynesyslabs/demosdk/xm-websdk` is a subclass of it that adds no members and takes the same constructor arguments). Pass the endpoint and the network. Call `setApiKey(key)` if you have a toncenter API key. Then call `connect()`. It returns `true` when the endpoint answers.
+
+```js
+const ton = new TON(process.env.TON_RPC, "testnet")
+if (process.env.TON_API_KEY) ton.setApiKey(process.env.TON_API_KEY)
+const connected = await ton.connect()
 ```
 
-Then create the SDK instance as follows:
+`await TON.createForNetwork(endpoint, network)` creates and connects in one call. `TON.create(endpoint)` names no network, so `connectWallet` then fails until you call `setNetwork("mainnet")` or `setNetwork("testnet")`.
+</Step>
 
-```ts
-import { TON } from "@kynesyslabs/demosdk/xm-websdk"
-import { getHttpEndpoint } from "@orbs-network/ton-access"
+<Step title="Connect your wallet">
+Call `connectWallet(mnemonic)` with the 24 words separated by spaces. `getAddress()` returns the wallet address in its user-friendly, URL-safe, non-bounceable form. `getPublicKey()` returns the public key as hex.
 
-// Get the rpc url
-const endpoint = await getHttpEndpoint({
-    network: "testnet",
+Check the address offline before you fund it:
+
+```js
+// ton-check-key.mjs
+import { TON } from "@kynesyslabs/demosdk/xmcore/ton"
+
+// The constructor and connectWallet send no request
+const ton = new TON(process.env.TON_RPC, "testnet")
+await ton.connectWallet(process.env.TON_MNEMONIC)
+
+const publicKey = ton.getPublicKey()
+console.log("address:", ton.getAddress())
+console.log("public key:", publicKey)
+
+const signature = await ton.signMessage("hello")
+console.log("verified:", await ton.verifyMessage("hello", signature, publicKey))
+```
+
+Expected output:
+
+```text
+address: <48-character address starting with UQ>
+public key: <64 hex characters>
+verified: true
+```
+
+Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 22.23.3 and 20.20.0, offline, 2026-12-14.
+</Step>
+
+<Step title="Sign the transfer">
+Call `preparePay(to, amount)`. `amount` is in TON, as a string (`"0.05"`). The SDK reads the wallet's `seqno` from the endpoint and signs one internal message with `bounce: true`, paying fees separately from the amount. It returns a `Buffer`: the BOC of an external message to your wallet. If the wallet contract is not deployed yet, the message also carries the wallet's state init, so the first transfer deploys it.
+
+`preparePays([{ address, amount }, ...])` signs several transfers with consecutive `seqno` values and returns a list.
+
+`estimateFee(to, amount)` returns the TON fee estimate for such a transfer, in nanotons, as a `bigint`. It is the sum of the fee parts the endpoint reports, plus 10%.
+</Step>
+
+<Step title="Submit it through Demos">
+Put the BOC in an XM script with `prepareXMScript`:
+
+- `chain`: `"ton"`;
+- `subchain`: `"mainnet"` or `"testnet"`, the network of your wallet;
+- `type`: `"pay"`. The node also accepts `"contract_write"` for TON and handles it the same way: it sends the signed BOC;
+- `signedPayloads`: exactly one BOC per operation, as a `0x`-prefixed hex string. The node turns it back into bytes.
+
+Then sign the Demos transaction with `prepareXMPayload`, check it with `confirm`, and send it with `broadcast`. `prepareXMPayload` reads the nonce of your Demos account and signs with the next one. `confirm` returns the fee quote and sends nothing. It is not a balance check.
+
+The node sends the BOC through its own TON endpoint for that `subchain`. It ignores the `rpc` field of an operation unless the node operator lists that host in `XM_RPC_ALLOWLIST`.
+</Step>
+</Steps>
+
+The whole flow in one file:
+
+```js
+// send-ton.mjs
+import { TON } from "@kynesyslabs/demosdk/xmcore/ton"
+import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
+import { formatDem } from "@kynesyslabs/demosdk/utils"
+
+const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const TON_NETWORK = process.env.TON_NETWORK ?? "testnet" // "mainnet" or "testnet"
+
+// 1. Sign the TON transfer
+const ton = new TON(process.env.TON_RPC, TON_NETWORK)
+if (process.env.TON_API_KEY) ton.setApiKey(process.env.TON_API_KEY)
+if (!(await ton.connect())) throw new Error("TON RPC did not answer")
+await ton.connectWallet(process.env.TON_MNEMONIC)
+
+const fee = await ton.estimateFee(process.env.TON_RECEIVER, "0.05")
+console.log(`TON fee estimate: ${fee} nanotons`)
+const boc = await ton.preparePay(process.env.TON_RECEIVER, "0.05") // amount in TON
+
+// 2. Put it in an XM script: one operation, one signed payload
+const script = prepareXMScript({
+    chain: "ton",
+    subchain: TON_NETWORK,
+    type: "pay",
+    signedPayloads: ["0x" + boc.toString("hex")],
 })
 
-const instance = await TON.create(endpoint)
+// 3. Sign, confirm and broadcast the Demos transaction
+const demos = new Demos()
+await demos.connect(DEMOS_RPC)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+const tx = await prepareXMPayload(script, demos)
+const validity = await demos.confirm(tx)
+const txFee = validity.response.data.transaction.content.transaction_fee
+const feeOs = BigInt(txFee.network_fee) + BigInt(txFee.rpc_fee) + BigInt(txFee.additional_fee)
+console.log(`transaction_fee: ${feeOs} OS (${formatDem(feeOs)})`)
+
+const res = await demos.broadcast(validity)
+console.log("result:", res.result)
+console.log(JSON.stringify(res.response, null, 2))
 ```
 
-### Connecting your wallet
+This sample sends a TON transfer and a Demos transaction. Run it with a throwaway wallet.
 
-You can connect your wallet using a mnemonic as follows:
+## Check it worked
 
-```ts
-await instance.connectWallet("wall park wife ...")
-```
+The node runs the script when it receives the broadcast. For TON it answers once the endpoint has accepted the BOC. It does not wait for the transfer to be included in a TON block.
 
-### Getting your address
+- `res.result` is `200`.
+- `res.response.message` is `all_ops_ok`.
+- `res.response.outcomes` maps the operation id to `"ok"`.
+- `res.response.results[<operation id>].hash` is the hash of the external message you sent, as hex. It is not the hash of the TON transaction that results from it.
 
-You can get your wallet address as follows:
+To see that the transfer landed, read the balance with `getBalance` or look up your wallet address in a TON explorer for the same network.
 
-```ts
-const address = instance.getAddress()
-```
+## If it fails
 
-### Creating a transaction
+| What you see | Cause and fix |
+|---|---|
+| `Name the TON network ("mainnet" or "testnet") before connecting a wallet: …` | You created the instance without a network. Use `new TON(endpoint, network)`, `TON.createForNetwork()` or `setNetwork()`. |
+| `Unknown TON network <name>: use "mainnet" or "testnet"` | Only those two names are accepted. |
+| `Invalid mnemonic: expected 24 words, got <n>` | Pass all 24 words, separated by spaces. |
+| `Invalid TON mnemonic: validation failed` | The words are not a valid TON mnemonic. |
+| `TON amount must be greater than zero` | Pass a positive amount in TON. |
+| `[Confirm] Transaction is not valid: <message>` | The node refused the Demos transaction. See [SDK errors](/sdk/errors). |
+| `res.result` is `400` and `message` is `all_ops_failed` | The TON endpoint refused the BOC. Read `res.response.results[<operation id>].error`. |
+| `RPC URL not found for ton.<subchain>` | `subchain` must be `"mainnet"` or `"testnet"`. |
 
-Now you can create a signed TON transfer transaction.
+## Sign and verify a message
 
-```ts
-const tx = await instance.preparePay(
-    "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
-    "1",
-)
-```
+`signMessage(message)` signs with the connected wallet's key and returns a base64 signature. It always uses the connected wallet. `verifyMessage(message, signature, publicKey)` takes the hex public key that `getPublicKey()` returns. The offline sample above shows both.
 
-The `tx` will be a signed [BOC](https://docs.ton.org/develop/data-formats/cell-boc) buffer that can be sent to a DEMOS node for broadcasting.
+## Other members
 
-### Creating multiple transactions
+| Member | What it does |
+|---|---|
+| `getBalance(address)` | Returns the balance of a TON address in nanotons, as a string. 1 TON = 10^9 nanotons. |
+| `setNetwork(network)` | Names the network. A connected wallet moves to its address on that network. |
+| `disconnect()` | Drops the client, the wallet and the key from the instance. |
+| `ton.provider` | The `TonClient` from `@ton/ton`. |
+| `ton.wallet` | The `WalletContractV5R1` of the connected key. |
+| `ton.signer` | The key pair from `@ton/crypto`. |
+| `ton.network` | `"mainnet"`, `"testnet"` or `undefined`. |
 
-You can create multiple transfer transactions using the `preparePays` method.
+## Link a TON wallet to your Demos address
 
-```ts
-const transfers = [
-    {
-        address: "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
-        amount: "1",
-    },
-    {
-        address: "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
-        amount: "1",
-    },
-]
+To prove that a TON address is yours, see [Link a cross-chain address](/sdk/identities/cross-chain). The proof carries your public key, the hex string from `getPublicKey()`.
 
-const txs = await instance.preparePays(transfers)
-```
+## Related pages
 
-### Signing Messages
-
-```javascript
-const message = "Hello, world!"
-
-// Signing
-const signature = await instance.signMessage(message)
-
-// Verifying signature
-const verified = await instance.verifyMessage(
-    message,
-    signature,
-    instance.wallet.publicKey.toString("hex"),
-)
-
-expect(verified).toBe(true)
-```
-
-### Cleaning up
-
-You can remove your wallet and RPC connections as follows:
-
-```ts
-await instance.disconnect()
-```
-
-### Hacking
-
-The DEMOS TON sdk is built on top of the [TonJs](https://github.com/ton-org/ton) library, and only provides a limited set of methods to interact with the TON blockchain.
-
-You can access the underlying TonJs objects to have more control over the transactions and interactions with the blockchain.
-
-Here is a list of the objects you can access:
-
-| Property            | Type                                                                                  | Description                                      |
-| ------------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| `instance.provider` | [TonClient](https://ton-community.github.io/ton/classes/TonClient.html)               | Provides read-only access to blockchain data     |
-| `instance.signer`   | [KeyPair](https://ton-community.github.io/ton/classes/KeyPair.html)                   | Allows for signing and broadcasting transactions |
-| `instance.wallet`   | [WalletContractV4](https://ton-community.github.io/ton/classes/WalletContractV4.html) | Manages the private key and signing operations   |
-
-### Resources
-
-1. [Official TON Website](https://ton.org/en)
-2. [Official TON Docs](https://docs.ton.org/learn/introduction)
-3. [Official TON JS Client](https://github.com/ton-org/ton)
-4. [Explore TON wallets](https://ton.org/en/wallets)
-5. Ton web JS client
-6. [Tonviewer - TON Block explore](https://testnet.tonviewer.com/)
-
-### API Reference
-
-[https://kynesyslabs.github.io/demosdk-api-ref/classes/xmwebsdk.TON.html](https://kynesyslabs.github.io/demosdk-api-ref/classes/xmwebsdk.TON.html)
+- [XM scripts](/sdk/cross-chain/the-xmscript)
+- [Cross-chain overview](/sdk/cross-chain/overview)
+- [Send DEM (guide)](/sdk/transactions/send)
+- [Fees and units](/concepts/fees-and-units)

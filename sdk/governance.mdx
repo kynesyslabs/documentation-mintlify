@@ -1,0 +1,244 @@
+---
+title: "Propose and vote on a network upgrade"
+description: "Build, confirm and broadcast networkUpgrade and networkUpgradeVote transactions with the Web SDK, and follow a proposal until it is active."
+icon: "scale-balanced"
+---
+
+<Warning>
+Not active on mainnet: fork `networkGovernance` has no activation height. While it is inactive, every node refuses `networkUpgrade` and `networkUpgradeVote` transactions with `network governance is not active at this height`. See [Network rules](/protocol/network-rules) for which forks are on.
+</Warning>
+
+A validator changes a network parameter in two transaction types. A `networkUpgrade` transaction proposes new values. Each validator then answers with one `networkUpgradeVote` transaction. If the proposal passes, the new values apply from the block you set in the proposal.
+
+## Before you start
+
+- **Network.** A network where `networkGovernance` is active. Put its RPC URL in `DEMOS_RPC`. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- **Seat.** Your account is an active validator. Only an active validator can propose, and only validators in the proposal's snapshot can vote. On mainnet each seat is backed by a node NFT from block 0 (fork `nftValidatorGating`), so you stake an amount of `"0"` with an NFT proof, not DEM. See [Validator seats](/operators/validator-seats).
+- **Wallet.** The validator's recovery phrase in `DEMOS_MNEMONIC`. Each transaction pays the fee that `confirm` quotes. See [Fees and units](/concepts/fees-and-units).
+- **SDK.** `@kynesyslabs/demosdk@4.0.33` on Node.js 22. The samples are ES modules (save them as `.mjs`) and use top-level `await`.
+
+```bash
+npm install @kynesyslabs/demosdk@4.0.33
+```
+
+## What you can change
+
+Only these keys are governable. `blockTimeMs` and `shardSize` are not.
+
+| Key | Type | Absolute bounds | Largest change per proposal |
+|---|---|---|---|
+| `networkFee` | integer | 0 to 5000 | 50% of the current value |
+| `rpcFee` | integer | 0 to 5000 | 50% of the current value |
+| `additionalFee` | integer | 0 to 5000 | 50% of the current value |
+| `minValidatorStake` | integer as a string | at least 1% of the genesis value | 50% of the current value |
+| `networkFeeBurnPct`, `networkFeeTreasuryPct` | integer | 0 to 100 | 10% of the current value |
+| `additionalFeeBurnPct`, `additionalFeeTreasuryPct` | integer | 0 to 100 | 10% of the current value |
+| `specialOpsBurnPct`, `specialOpsTreasuryPct`, `specialOpsRpcPct` | integer | 0 to 100 | 10% of the current value |
+| `featureFlags` | object of booleans | each value is `true` or `false` | not capped |
+
+Two more rules apply:
+
+- Each fee distribution group must still add up to exactly 100 after your change. The groups are `networkFee*Pct`, `additionalFee*Pct` and `specialOps*Pct`.
+- The cap is measured against the current value. A key whose current value is 1 cannot change in one proposal, because any whole-number change is 100%. A key whose current value is 0 can be raised to any value inside its absolute bounds.
+
+Read the current values with `getNetworkParameters()` before you pick new ones. The values on a live network can differ from the defaults.
+
+## Steps
+
+<Steps>
+<Step title="Propose a change">
+This script reads the current parameters and the chain tip. It moves one point of the network fee split from burn to treasury, which keeps the group at 100 and stays inside the 10% cap while each current value is 10 or more.
+
+```js propose.mjs
+import { randomUUID } from "node:crypto"
+import { Demos, DemosTransactions } from "@kynesyslabs/demosdk/websdk"
+
+const rpc = process.env.DEMOS_RPC
+const mnemonic = process.env.DEMOS_MNEMONIC
+if (!rpc || !mnemonic) throw new Error("Set DEMOS_RPC and DEMOS_MNEMONIC")
+
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(mnemonic)
+
+// Read the live values and the chain tip.
+const params = await demos.getNetworkParameters()
+if (typeof params?.networkFeeBurnPct !== "number") {
+    throw new Error("Could not read the network parameters")
+}
+const tip = await demos.getLastBlockNumber()
+
+const proposalId = randomUUID()
+const tx = await DemosTransactions.proposeNetworkUpgrade(
+    {
+        proposalId,
+        proposedParameters: {
+            networkFeeBurnPct: params.networkFeeBurnPct - 1,
+            networkFeeTreasuryPct: params.networkFeeTreasuryPct + 1,
+        },
+        rationale: "Move one point of the network fee from burn to treasury",
+        // 100 voting blocks + 50 grace blocks, plus 50 blocks of room.
+        effectiveAtBlock: tip + 200,
+    },
+    demos,
+)
+
+// confirm checks the transaction and quotes the fee. It sends nothing.
+const validity = await demos.confirm(tx)
+console.log("fee quote:", validity.response.data.transaction.content.transaction_fee)
+
+// broadcast submits it.
+const res = await demos.broadcast(validity)
+if (res.result !== 200) {
+    throw new Error("Broadcast failed: " + JSON.stringify(res.response))
+}
+console.log("proposalId:", proposalId)
+```
+
+Keep the printed `proposalId`. The other validators need it to vote.
+
+Why `tip + 200`: the node refuses an `effectiveAtBlock` lower than the last block plus 150 when you submit. It checks again when the proposal is included, against the inclusion block plus 150. The extra 50 blocks cover the time between the two checks.
+</Step>
+<Step title="Vote">
+Every validator in the snapshot can vote once. A vote is final.
+
+```js vote.mjs
+import { Demos, DemosTransactions } from "@kynesyslabs/demosdk/websdk"
+
+const rpc = process.env.DEMOS_RPC
+const mnemonic = process.env.DEMOS_MNEMONIC
+const proposalId = process.env.PROPOSAL_ID
+if (!rpc || !mnemonic || !proposalId) {
+    throw new Error("Set DEMOS_RPC, DEMOS_MNEMONIC and PROPOSAL_ID")
+}
+
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(mnemonic)
+
+// true approves, false rejects.
+const tx = await DemosTransactions.voteOnUpgrade(proposalId, true, demos)
+
+const validity = await demos.confirm(tx)
+console.log("fee quote:", validity.response.data.transaction.content.transaction_fee)
+
+const res = await demos.broadcast(validity)
+if (res.result !== 200) {
+    throw new Error("Broadcast failed: " + JSON.stringify(res.response))
+}
+console.log("vote submitted")
+```
+</Step>
+<Step title="Follow the proposal">
+`getActiveProposals()` lists open proposals. `getProposalVotes()` gives the live tally of one proposal. `getUpgradeHistory()` lists only proposals that reached `active`.
+
+```js watch.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+const rpc = process.env.DEMOS_RPC
+const proposalId = process.env.PROPOSAL_ID
+if (!rpc || !proposalId) throw new Error("Set DEMOS_RPC and PROPOSAL_ID")
+
+const demos = new Demos()
+await demos.connect(rpc)
+
+const open = await demos.getActiveProposals()
+if (!Array.isArray(open)) throw new Error("Could not read open proposals")
+for (const p of open) {
+    console.log(p.proposalId, p.status, "tally at", p.tallyBlock, "effective at", p.effectiveAtBlock)
+}
+
+const tally = await demos.getProposalVotes(proposalId)
+if (tally === null) console.log("no proposal with this id")
+else if (typeof tally?.threshold !== "string") throw new Error("Could not read the tally")
+else console.log("approve", tally.approveWeight, "of", tally.totalStakedWeight, "needs", tally.threshold)
+
+const history = await demos.getUpgradeHistory()
+if (!Array.isArray(history)) throw new Error("Could not read upgrade history")
+console.log("active:", history.some((p) => p.proposalId === proposalId))
+```
+</Step>
+</Steps>
+
+Written for `@kynesyslabs/demosdk@4.0.33` and a node build after `v1.0.0-rc.22`.
+
+### One call per step
+
+`demos.run.governance.propose(params)` and `demos.run.governance.vote(proposalId, approve)` build, sign, confirm and broadcast in one call. They take the same values as `DemosTransactions.proposeNetworkUpgrade` and `DemosTransactions.voteOnUpgrade`. By default they refuse to broadcast when the quoted fee is above 5 DEM. Pass `{ maxFee }` to change the ceiling. See [Programmatic transactions](/sdk/transactions/programmatic).
+
+## How a proposal moves
+
+| Status | When |
+|---|---|
+| `pending` | The proposal is included. The validator set at that block is the snapshot. |
+| `activating` | At the tally block (snapshot block + 100) approve weight reached two thirds of the snapshot weight. |
+| `rejected` | At the tally block approve weight was below two thirds. |
+| `active` | The chain reached `effectiveAtBlock`. The new values apply. |
+
+- Voting opens in the block after the snapshot block and closes after the tally block. The window is 100 blocks and the grace period is 50 blocks. Both are fixed constants.
+- The threshold is two thirds of the whole snapshot weight, rounded up. A validator that does not vote counts as a no.
+- On mainnet each vote weighs one seat (fork `nftValidatorGating`). On a network without that fork a vote weighs the validator's stake.
+- `getActiveProposals()` returns `pending` and `activating` proposals. `getUpgradeHistory()` returns `active` ones only. A `rejected` proposal is in neither list.
+
+## Read calls
+
+| Call | Returns |
+|---|---|
+| `getNetworkParameters()` | The live values: `blockTimeMs`, `shardSize`, `minValidatorStake` (string), `networkFee`, `rpcFee`, `additionalFee`, the seven `*Pct` keys and `featureFlags` |
+| `getActiveProposals()` | Open proposals: `{ proposalId, version, proposerPublicKey, proposedParameters, rationale, status, snapshotBlock, tallyBlock, effectiveAtBlock }[]` |
+| `getProposalVotes(proposalId)` | `{ proposalId, totalStakedWeight, approveWeight, rejectWeight, votes: [{ voter, approve, weight }], threshold, passed }`, or `null` for an unknown id. Weights are strings. |
+| `getUpgradeHistory()` | Proposals with status `active`, same shape as `getActiveProposals()`, ordered by `effectiveAtBlock` |
+
+These calls do not throw when the node cannot be reached. Check the type of what you get back, as the samples do.
+
+## What the SDK checks
+
+Before it signs, the SDK refuses a blank `proposalId`, a `rationale` that is not a string (use `""` for none), an `effectiveAtBlock` that is not a non-negative integer, and `proposedParameters` with no defined value. For a vote it refuses a blank `proposalId` and an `approve` that is not a boolean. The SDK does not check the voting window, the safety bounds or your validator status. The node does.
+
+Signing needs a connected node: `sign()` reads the chain height and the network rules first, and throws if the node does not answer. The fee fields come from the node's `networkFee` and `rpcFee`, cached for 30 seconds per RPC URL. Where fork `gasFeeSeparation` is active and the node does not return them, `sign()` throws `NetworkFeeUnavailableError`. The quote has this shape:
+
+```js
+{ network_fee, rpc_fee, additional_fee: 0, rpc_address: null }
+```
+
+## Check it worked
+
+Run `watch.mjs` after the tally block. A passed proposal shows status `activating`. After `effectiveAtBlock` it is listed by `getUpgradeHistory()`, and `getNetworkParameters()` returns the new values.
+
+## If it fails
+
+`confirm` throws `[Confirm] Transaction is not valid:` followed by the node's reason. The reasons for these two types are:
+
+| Node message | What to do |
+|---|---|
+| `network governance is not active at this height` | Governance is off on this network. Nothing to fix on your side. |
+| `Proposer is not an active validator` | Propose from an account with an active validator seat. |
+| `effectiveAtBlock must be >= N` | Set `effectiveAtBlock` to at least `N`. Use the tip plus 200. |
+| `effectiveAtBlock must be a positive integer` | Pass a whole number above 0. |
+| `rationale must be <= 1024 bytes` | Shorten the rationale. The limit is in UTF-8 bytes. |
+| `proposedParameters must be a non-empty object` | Pass at least one key. |
+| `Safety bounds violated [key]: proposed X exceeds N% change vs current Y` | Pick a value closer to the current one. |
+| `Safety bounds violated [key]: proposed X below floor F` or `above ceiling C` | Stay inside the absolute bounds. |
+| `Safety bounds violated [key]: proposed must be a finite integer` | Pass a whole number. |
+| `Safety bounds violated [key]: distribution sum invariant violated for network_fee: merged sum=S, must equal 100` (or `additional_fee`, `special_ops`) | Change the keys of the group together so they add up to 100. |
+| `Safety bounds violated [featureFlags]: featureFlags.name must be boolean, got type` | Set each flag to `true` or `false`. |
+| `Safety bounds violated [key]: parameter key is not governable in Phase 1` | Propose only the keys in the table above. |
+| `Proposer already has an open proposal` | Wait until your open proposal is `active` or `rejected`. |
+| `proposalId already exists` | Use a new id, for example `randomUUID()`. |
+| `parameter key is locked by proposal id` | Another open proposal changes this key. Wait until it closes. |
+| `Proposal not found` | Check the `proposalId`. |
+| `Proposal not open for voting (status=...)` | The proposal is already tallied. |
+| `Voting window has not opened yet` | Vote from the block after the snapshot block. |
+| `Voting window closed at block N` | The window has passed. |
+| `Voter is not in the snapshot validator set` | Only validators active at the snapshot block can vote. |
+| `Validator already voted` | Each validator votes once. |
+
+For SDK errors such as a failed connection, see [SDK errors](/sdk/errors).
+
+## Related pages
+
+- [Network governance](/protocol/governance)
+- [Network rules](/protocol/network-rules)
+- [Validator seats](/operators/validator-seats)
+- [Send DEM](/sdk/transactions/send)
+- [Fees and units](/concepts/fees-and-units)

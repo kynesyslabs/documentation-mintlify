@@ -1,0 +1,136 @@
+---
+title: "Types"
+description: "The value helpers, enums and type names that @kynesyslabs/demosdk/types exports in SDK 4.0.33, and which transaction types the network accepts."
+icon: "book"
+---
+
+This page lists what `@kynesyslabs/demosdk/types` exports in `@kynesyslabs/demosdk` 4.0.33, from the published `build/types/index.d.ts`. The subpath has 35 run-time values and 220 type-only names. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+
+```javascript
+import { isTransactionType, RPCResponseSkeleton } from "@kynesyslabs/demosdk/types"
+```
+
+The same exports are on the `types` namespace of the package root. See [Subpaths and imports](/sdk/reference/overview).
+
+## Transaction types
+
+`TransactionContent["type"]` in the SDK lists more types than the network accepts. The node checks the type when it validates a transaction, so `confirm` refuses a type it does not accept.
+
+| Type | Accepted from clients |
+| --- | --- |
+| `native`, `web2Request`, `crosschainOperation`, `demoswork`, `identity`, `nativeBridge`, `l2psEncryptedTx`, `subnet`, `l2ps_hash_update`, `storage`, `storageProgram`, `d402_payment`, `validatorStake`, `validatorUnstake`, `validatorExit`, `networkUpgrade`, `networkUpgradeVote`, `atomicWork` | Yes |
+| `validatorChallenge` | Only while fork `nftValidatorGating` is active. On mainnet it is active from block 0. |
+| `genesis`, `instantMessaging` | No. Refused with `<type> transactions are authored by nodes only`. |
+| `contractDeploy`, `contractCall`, `escrow`, `ipfs`, `tokenCreation`, `tokenExecution`, `NODE_ONLINE`, `l2psInstantMessaging` | No. Refused with `transaction type "<type>" is not accepted`. |
+
+An accepted type can still depend on a fork. For which forks are on, see [Network rules](/protocol/network-rules).
+
+`nativeBridge` passes this check, but the node has no handler for it and refuses it: the transaction fails with `Failed to handle native bridge transaction`. See [Bridges](/sdk/bridges/overview).
+
+## Value exports
+
+### Transaction checks
+
+| Export | Signature | Returns |
+| --- | --- | --- |
+| `isTransactionType` | `isTransactionType(tx: Transaction, type: string): boolean` | `true` when `tx.content.type` equals `type`. A TypeScript type guard. |
+| `isTransactionDataType` | `isTransactionDataType(tx: Transaction, dataType: string): boolean` | `true` when `tx.content.data[0]` equals `dataType`. A TypeScript type guard. |
+| `isValidCharge` | `isValidCharge(maxCostOs: string, actualCostOs: string): boolean` | `true` when `actualCostOs` is at most `maxCostOs`. `false` for a string that is not a number. |
+| `RPCResponseSkeleton` | `RPCResponse` | `{ result: 0, response: true, require_reply: false, extra: null }` |
+| `CValidityData` | class | A class that implements `ValidityData`. A new instance has no fields set. |
+
+```javascript
+import { isTransactionType, isValidCharge } from "@kynesyslabs/demosdk/types"
+
+const tx = { content: { type: "native", data: ["native", {}] } }
+console.log(isTransactionType(tx, "native")) // true
+console.log(isTransactionType(tx, "storage")) // false
+console.log(isValidCharge("10", "5")) // true
+console.log(isValidCharge("5", "10")) // false
+```
+
+Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 20.20.0, no network, 2026-12-14.
+
+### Enums and constants
+
+| Export | Values |
+| --- | --- |
+| `DataTypes` | `work: "$work"`, `internal: "$internal"`, `static: "$static"` (DemosWork) |
+| `stepKeysEnum` | `"output.result"`, `"output.hash"` (DemosWork) |
+| `XmStepResult` | `success: "success"`, `error: "error"` (DemosWork) |
+| `EnumWeb2Actions` | `CREATE: "create"`, `START_PROXY: "startProxy"` (DAHR) |
+| `SupportedChains` | `ETH`, `POLYGON`, `BSC`, `AVALANCHE`, `OPTIMISM`, `ARBITRUM`, `LINEA`, `BASE`, `SOLANA` (bridge) |
+| `SupportedTokens` | Token contract addresses per chain in `SupportedChains` (bridge) |
+| `ChainProviders` | Provider URLs per chain in `SupportedChains` (bridge) |
+
+For the bridge constants, see [Bridge](/sdk/reference/bridge). For DemosWork, see [DemosWork](/sdk/reference/demoswork).
+
+### Helpers for transaction types the network does not accept
+
+These helpers build or check data for token and IPFS transactions. The network does not accept these transaction types (see the table above).
+
+| Export | Signature |
+| --- | --- |
+| `deriveTokenAddress` | `(deployer: string, nonce: number, tokenParams: TokenCreationParams): string` |
+| `createTokenMetadata` | `(params: TokenCreationParams, deployerAddress: string, deployerNonce: number, timestamp: number): TokenMetadata` |
+| `createInitialTokenState` | `(params: TokenCreationParams, deployerAddress: string): TokenState` |
+| `createInitialAccessControl` | `(ownerAddress: string, timestamp: number, initialACL?): TokenAccessControl` |
+| `createHolderReference` | `(metadata: TokenMetadata): TokenHolderReference` |
+| `validateTokenCreationParams` | `(params: TokenCreationParams)` |
+| `isValidTokenName` | `(name: string): boolean` |
+| `isValidTicker` | `(ticker: string): boolean` |
+| `isValidDecimals` | `(decimals: number): boolean` |
+| `isValidBalance` | `(balance: string): boolean` |
+| `balanceToString` | `(balance: bigint): string` |
+| `stringToBalance` | `(str: string): bigint` |
+| `hasPermission` | `(accessControl: TokenAccessControl, address: string, permission: string): boolean` |
+| `applyMutations` | `(state: TokenState, mutations: StateMutation[]): TokenState` |
+| `computeScriptHash` | `(code: string): string` |
+| `serializeTokenData` | `(data: TokenData): string` |
+| `deserializeTokenData` | `(serialized: string): TokenData` |
+| `isIPFSPayload` | `(payload: unknown): boolean` |
+| `isIPFSAddPayload` | `(payload: IPFSPayload): boolean` |
+| `isIPFSPinPayload` | `(payload: IPFSPayload): boolean` |
+| `isIPFSUnpinPayload` | `(payload: IPFSPayload): boolean` |
+| `isIPFSExtendPinPayload` | `(payload: IPFSPayload): boolean` |
+| `hasIPFSCustomCharges` | `(charges: CustomCharges \| undefined): boolean` |
+
+## Type-only exports
+
+Import these with `import type`. They do not exist at run time.
+
+```typescript
+import type { Transaction, RPCResponse, AddressInfo } from "@kynesyslabs/demosdk/types"
+```
+
+| Area | Types |
+| --- | --- |
+| Blocks and genesis | `Block`, `BlockContent`, `GenesisBlock`, `NativeTablesHashes`, `GenesisArtifact`, `GenesisImmutableProperties`, `GenesisMutableProperties`, `StandardGenesis`, `forkGenesis` |
+| Transactions | `Transaction`, `TransactionContent`, `TransactionContentData`, `RawTransaction`, `ISignature`, `INativePayload`, `SpecificTransaction` |
+| Transaction subtypes | `NativeTransaction`, `Web2Transaction`, `CrosschainTransaction`, `DemosworkTransaction`, `IdentityTransaction`, `NativeBridgeTransaction`, `InstantMessagingTransaction`, `InstantMessagingPayload`, `L2PSTransaction`, `L2PSTransferSettlement`, `L2PSInnerSendPayload`, `AtomicWorkTransaction`, `AtomicWorkTransactionContent`, `AtomicWorkPayload`, `AtomicWorkEdit`, `AtomicWorkTransfer` |
+| Validator transactions | `ValidatorStakeTransaction`, `ValidatorStakePayload`, `ValidatorUnstakeTransaction`, `ValidatorUnstakePayload`, `ValidatorExitTransaction`, `ValidatorExitPayload`, `ValidatorChallengeTransaction`, `ValidatorChallengePayload`, `ValidatorNftProof`, `ValidatorInfo`, `ValidatorStatus` |
+| Governance | `NetworkUpgradeTransaction`, `NetworkUpgradePayload`, `NetworkUpgradeVoteTransaction`, `NetworkUpgradeVotePayload`, `NetworkParameters`, `NetworkParameterKey`, `NetworkUpgradeProposal`, `ProposalStatus`, `ProposalVoteInfo` |
+| Fees and validity | `TxFee`, `ValidityData`, `CustomCharges`, `ValidityDataCustomCharges` |
+| RPC | `RPCRequest`, `RPCResponse`, `RPCResponseWithValidityData`, `NodeCall`, `BrowserRequest`, `ConsensusRequest`, `HelloPeerRequest`, `VoteRequest`, `Bundle`, `BundleContent`, `ExecutionResult` |
+| Finality and proofs | `ChainIdentity`, `FinalizedHead`, `BlockSegment`, `SignedHeader`, `BlockBytes`, `TransactionBytes`, `ValidatorSet`, `ValidatorSetEntry`, `TransactionStatus`, `TransactionProof`, `StorageProof`, `StorageProgramProof`, `StorageProgramRecord`, `SparseTerminal`, `StorageProgramLimits` |
+| Accounts and state | `AddressInfo`, `Account`, `AccountIdentities`, `XMIdentities`, `ChainIdentities`, `IdentityLink`, `Web2Identities`, `TwitterIdentity`, `AccountPoints`, `PointsBreakdown`, `Web3WalletPoints`, `SocialAccountPoints`, `ReferralInfo`, `StoredIdentities`, `Context`, `ProviderIdentities`, `StatusNative`, `StatusProperties`, `Operation`, `OperationRegistrySlot`, `OperationResult`, `StateChange` |
+| State edits | `GCREdit`, `GCREditAssign`, `GCREditAssignIdentity`, `GCREditBalance`, `GCREditIdentity`, `GCREditNonce`, `GCREditSubnetsTx`, `GCREditStorageProgram`, `GCREditValidatorStake`, `GCREditNetworkUpgrade`, `GCREditNetworkUpgradeVote`, `GCREditResourceSlot`, `GCREditWorkAttempt`, `GCREditStoragePut`, `Web2GCRData`, `XmGCRData`, `XmGCRIdentityData` |
+| Web2 and DAHR | `IParam`, `IRawWeb2Request`, `IWeb2Request`, `IWeb2Payload`, `IWeb2Result`, `ISendHTTPRequestParams`, `IAuthorizationException`, `IAuthorizationConfig`, `IWeb2RequestOptions`, `IStartProxyParams`, `IDAHRStartProxyParams`, `Web2Method`, `TweetSimplified`, `Tweet`, `TwitterTimelineResponse`, `TwitterProfile`, `TwitterFollowersResponse`, `TelegramChallengeRequest`, `TelegramChallengeResponse`, `TelegramVerificationRequest`, `TelegramVerificationResponse`, `TelegramUser` |
+| Cross-chain | `XMScript`, `IOperation`, `ITask`, `EthTransaction`, `EthTransactionResponse`, `SolTransaction`, `SolanaTransactionResponse` |
+| DemosWork | `DemoScript`, `operators`, `OperationScript`, `OperationType`, `ConditionalOperationScript`, `DemosWorkOperationScripts`, `ICondition`, `Conditional`, `StepOutputKey`, `WorkStepInput`, `stepKeys` |
+| Cryptography | `SigningAlgorithm` (`"ed25519"`, `"falcon"`, `"ml-dsa"`), `EncryptionAlgorithm`, `Ed25519SignedObject`, `PqcSignedObject`, `signedObject`, `encryptedObject`, `SerializedSignedObject`, `SerializedEncryptedObject` |
+| Domain resolution | `SignatureType`, `UDNetwork`, `UDRegistryType`, `UDRecordKey`, `SolanaRecordResult`, `SolanaDomainResolution`, `EVMDomainResolution`, `SignableAddress`, `UnifiedDomainResolution`, `UDIdentityAssignPayload`, `UDIdentityPayload`, `UDResolutionConfig`, `AddressTypeInfo` |
+| Peers and node internals | `IPeer`, `IPeerConfig`, `ISecurityReport`, `SIComlink`, `SIResponseRegistry` |
+| Bridge | `BridgeTradePayload` |
+| Token (transaction types not accepted) | `TokenPermission`, `TokenACLEntry`, `TokenAccessControl`, `TokenMetadata`, `TokenBalances`, `TokenAllowances`, `TokenCustomState`, `TokenState`, `TokenHookType`, `TokenScriptMethod`, `TokenScript`, `TokenData`, `TokenHolderReference`, `StateMutation`, `ScriptContext`, `ScriptExecutionResult`, `TokenCreationParams`, `TokenQueryResult`, `TokenBalanceResult`, `TokenUpgradePayload`, `TokenUpgradeResult`, `TokenUpgradeTransaction` |
+| IPFS (transaction type not accepted) | `IPFSTransaction`, `IPFSTransactionContent`, `IPFSPayload`, `IPFSAddPayload`, `IPFSPinPayload`, `IPFSUnpinPayload`, `IPFSExtendPinPayload`, `IPFSOperationType`, `IPFSCustomCharges`, `IPFSCostBreakdown` |
+
+`TxFee` holds `network_fee`, `rpc_fee` and `additional_fee`. For what each one is, see [Fees and units](/concepts/fees-and-units).
+
+Storage program types are exported from `./storage`, not from `./types`. See [Storage](/sdk/reference/storage).
+
+## Related pages
+
+- [Subpaths and imports](/sdk/reference/overview)
+- [WebSDK reference](/sdk/reference/websdk)
+- [Transaction types](/reference/transaction-types)

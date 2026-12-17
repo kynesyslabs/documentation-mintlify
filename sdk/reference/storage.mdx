@@ -1,0 +1,158 @@
+---
+title: "Storage"
+description: "StorageProgram payload builders and reads, StorageProgramProvider, and the storage constants in @kynesyslabs/demosdk 4.0.33."
+icon: "database"
+---
+
+This page lists the exports of `@kynesyslabs/demosdk/storage` in `@kynesyslabs/demosdk` 4.0.33, from the published `build/storage/*.d.ts`. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+
+```javascript
+import { StorageProgram, StorageProgramProvider } from "@kynesyslabs/demosdk/storage"
+```
+
+For what storage programs are and what their access control does and does not do, see [Storage programs](/sdk/storage-programs/overview).
+
+## Value exports
+
+| Export | Kind |
+| --- | --- |
+| `StorageProgram` | class with static methods |
+| `StorageProgramProvider` | class with one static method |
+| `StorageProgramQueryError` | error class, field `resultCode` |
+| `STORAGE_PROGRAM_CONSTANTS` | constants |
+| `isStorageProgramPayload` | `(payload): boolean` |
+| `isValidEncoding` | `(encoding): boolean`. `true` for `"json"` and `"binary"`. |
+| `isValidStorageLocation` | `(location): boolean` |
+
+Type-only exports: `DemosWalletProvider`, `StorageProgramData`, `StorageProgramListItem`, `StorageProgramResponse`, `StorageFieldType`, `StorageProgramFieldsResponse`, `StorageProgramOperation`, `StorageEncoding`, `StorageLocation`, `StorageACLMode`, `StorageGroupPermissions`, `StorageProgramACL`, `StorageProgramPayload`, `StorageProgramTransactionContent`, `StorageProgramTransaction`, `StorageProgramAccessControl`.
+
+## `STORAGE_PROGRAM_CONSTANTS`
+
+| Key | Value |
+| --- | --- |
+| `MAX_SIZE_BYTES` | `1048576` |
+| `PRICING_CHUNK_BYTES` | `10240` |
+| `FEE_PER_CHUNK` | `1000000000n` (OS) |
+| `MAX_JSON_NESTING_DEPTH` | `64` |
+
+## Build a payload
+
+These static methods return a `StorageProgramPayload`. They send nothing. To turn a payload into a signed `storageProgram` transaction, pass it to `demos.storagePrograms.sign(payload)`, then `confirm` and `broadcast` it. See [WebSDK](/sdk/reference/websdk#build-sign-and-submit).
+
+| Method | Signature | `operation` in the payload |
+| --- | --- | --- |
+| `createStorageProgram` | `(deployerAddress, programName, data, encoding?, acl?, options: { nonce, salt?, metadata?, storageLocation? })` | `CREATE_STORAGE_PROGRAM` |
+| `writeStorage` | `(storageAddress, data, encoding?)` | `WRITE_STORAGE` |
+| `updateAccessControl` | `(storageAddress, acl)` | `UPDATE_ACCESS_CONTROL` |
+| `deleteStorageProgram` | `(storageAddress)` | `DELETE_STORAGE_PROGRAM` |
+| `setField` | `(storageAddress, field, value)` | `SET_FIELD` |
+| `setItem` | `(storageAddress, field, index, value)` | `SET_ITEM` |
+| `appendItem` | `(storageAddress, field, value)` | `APPEND_ITEM` |
+| `deleteField` | `(storageAddress, field)` | `DELETE_FIELD` |
+| `deleteItem` | `(storageAddress, field, index)` | `DELETE_ITEM` |
+| `readStorage` | `(storageAddress)` | `READ_STORAGE` |
+| `createStorageProgramLegacy` | `(deployerAddress, programName, initialData, nonce, accessControl?, salt?, allowedAddresses?)` | `CREATE_STORAGE_PROGRAM` |
+| `updateAccessControlLegacy` | `(storageAddress, accessControl, allowedAddresses?)` | `UPDATE_ACCESS_CONTROL` |
+
+`createStorageProgram` defaults: `encoding` `"json"`, `acl` `{ mode: "owner" }`, `storageLocation` `"onchain"`. It throws `nonce is required for storage program creation` without `options.nonce`.
+
+Everything in a storage program transaction is public on the chain. Do not put secrets in `data` or `metadata`.
+
+### Address and ACL helpers
+
+| Method | Signature | Returns |
+| --- | --- | --- |
+| `deriveStorageAddress` | `(deployerAddress: string, programName: string, nonce: number, salt?: string): string` | `stor-` followed by 40 hex characters. The same inputs give the same address. |
+| `publicACL` | `(): StorageProgramACL` | `{ mode: "public" }` |
+| `privateACL` | `(): StorageProgramACL` | `{ mode: "owner" }` |
+| `restrictedACL` | `(allowed: string[]): StorageProgramACL` | `{ mode: "restricted", allowed }` |
+| `groupACL` | `(groups: Record<string, StorageGroupPermissions>): StorageProgramACL` | |
+| `blacklistACL` | `(mode, blacklisted: string[], allowed?: string[]): StorageProgramACL` | |
+| `checkPermission` | `(acl, ownerAddress, requestingAddress, permission: "read" \| "write" \| "delete"): boolean` | A local check of an ACL object. It does not ask the node. |
+
+For how the node applies an ACL, see [Access control](/sdk/storage-programs/access-control).
+
+### Size and fee helpers
+
+| Method | Signature | Returns |
+| --- | --- | --- |
+| `getDataSize` | `(data, encoding?): number` | Size in bytes. With `"binary"`, `data` is read as base64. |
+| `validateSize` | `(data, encoding?): boolean` | `true` when the size is at most `MAX_SIZE_BYTES`. |
+| `validateNestingDepth` | `(data, maxDepth?: number): boolean` | `maxDepth` defaults to 64. |
+| `calculateStorageFee` | `(data, encoding?): bigint` | `max(1, ceil(size / PRICING_CHUNK_BYTES)) × FEE_PER_CHUNK`, in OS. |
+
+For what the network charges for a storage program transaction, see [Fees and units](/concepts/fees-and-units). The node reports its own limits through `demos.getStorageProgramLimits()`.
+
+```javascript
+import { StorageProgram } from "@kynesyslabs/demosdk/storage"
+
+const owner = "0x" + "ab".repeat(32)
+const address = StorageProgram.deriveStorageAddress(owner, "notes", 1)
+console.log(address.startsWith("stor-")) // true
+
+const payload = StorageProgram.createStorageProgram(
+  owner,
+  "notes",
+  { title: "hello" },
+  "json",
+  StorageProgram.publicACL(),
+  { nonce: 1 },
+)
+console.log(payload.operation) // "CREATE_STORAGE_PROGRAM"
+console.log(payload.storageAddress === address) // true
+console.log(StorageProgram.calculateStorageFee(payload.data)) // 1000000000n
+```
+
+Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 20.20.0, no network, 2026-12-14.
+
+## Read a storage program
+
+These static methods send a `nodeCall` to `rpcUrl` with a timeout of `StorageProgram.NODE_CALL_TIMEOUT_MS` (120000 ms).
+
+| Method | Signature | nodeCall |
+| --- | --- | --- |
+| `getByAddress` | `(rpcUrl, storageAddress, identity?): Promise<StorageProgramData \| null>` | `getStorageProgram` |
+| `getAll` | `(rpcUrl, storageAddress, identity?): Promise<StorageProgramData \| null>` | `getStorageProgramAll` |
+| `getByOwner` | `(rpcUrl, owner, identity?): Promise<StorageProgramListItem[]>` | `getStorageProgramsByOwner` |
+| `searchByName` | `(rpcUrl, nameQuery, options?: { exactMatch?, limit?, offset?, identity? }): Promise<StorageProgramListItem[]>` | `searchStoragePrograms` |
+| `getFields` | `(rpcUrl, storageAddress, identity?): Promise<StorageProgramFieldsResponse \| null>` | `getStorageProgramFields` |
+| `getValue` | `(rpcUrl, storageAddress, field, identity?)` | `getStorageProgramValue` |
+| `getItem` | `(rpcUrl, storageAddress, field, index, identity?)` | `getStorageProgramItem` |
+| `hasField` | `(rpcUrl, storageAddress, field, identity?)` | `hasStorageProgramField` |
+| `getFieldType` | `(rpcUrl, storageAddress, field, identity?)` | `getStorageProgramFieldType` |
+
+Answers:
+- Single reads return `null` when the node answers `result` 200 with no body, or HTTP 404.
+- List reads return `[]` when the node answers `result` 200 with no body.
+- Any other `result` throws `StorageProgramQueryError` with `Storage program <message> failed with result <code>`; `resultCode` holds the code.
+
+These calls are not signed. The node checks read access against the verified sender of a request, not against a field in its body, so it answers them as an anonymous reader: only programs whose ACL allows public reads come back, whatever you pass as `identity`. To read as your own account, send the read with `demos.bodyBoundNodeCall`; see [Read storage programs](/sdk/storage-programs/rpc-queries#who-can-read-what). `demos.storagePrograms.read(address)` sends a GET to `/storage-program/<address>`. With a wallet connected it adds the `identity`, `signature` and `timestamp` headers, but the node still answers it as an anonymous read. It throws `storage program read failed (HTTP <status>)` for any status other than 200.
+
+The next sample reads `DEMOS_RPC` (optional) and `STORAGE_ADDRESS`.
+
+```javascript
+import { StorageProgram } from "@kynesyslabs/demosdk/storage"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const program = await StorageProgram.getByAddress(rpc, process.env.STORAGE_ADDRESS)
+if (program === null) {
+  console.log("not found, or not public")
+} else {
+  console.log(program.programName, program.sizeBytes)
+}
+```
+
+## `StorageProgramProvider`
+
+| Method | Signature |
+| --- | --- |
+| `submitViaWallet` | `(provider: DemosWalletProvider, payload: StorageProgramPayload): Promise<any>` |
+
+`submitViaWallet` calls `provider.request({ method: "storageTransaction", params: [payload] })` and returns what the wallet answers. `DemosWalletProvider` is any object with that `request` method. The SDK does not sign or send anything itself on this path; the wallet must handle the `storageTransaction` method.
+
+## Related pages
+
+- [Storage programs](/sdk/storage-programs/overview)
+- [Write, update and delete](/sdk/storage-programs/operations)
+- [WebSDK reference](/sdk/reference/websdk)
+- [Fees and units](/concepts/fees-and-units)

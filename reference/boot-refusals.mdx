@@ -1,0 +1,158 @@
+---
+title: "Boot refusals"
+description: "Every condition that stops a Demos node at start, or keeps it from signing, with the exact log text, the cause and the fix."
+icon: "xmark-large"
+---
+
+Read from the node source of a build after `v1.0.0-rc.22`. Each entry gives the log text, the cause and the fix. Text in angle brackets, such as `<path>`, is filled in by the node.
+
+A **PROD only** entry stops the node only with `PROD=true`. Without it the node logs the problem and starts. All other entries apply with any `PROD` value.
+
+For how to read the logs and the readiness answer of a running node, see [Troubleshoot a node](/operators/troubleshooting).
+
+## Genesis pins and migrations
+
+These are the first stops on a new install. The genesis file in the repository carries chain id `8587492`. Chain ids `1` and `1337` are test networks; every other chain id must be pinned and run in production mode.
+
+On a new, empty database the `[GENESIS] Refusing to boot` checks run before block 0 is written, so a refused node leaves the database empty.
+
+| Log text | Cause | Fix |
+|---|---|---|
+| ``[BOOT] The database has migrations that are not applied, and the node no longer applies them at boot. Stop here: back up the database, list the pending ones with `bun run migration:show`, apply them with `bun run migration:run` (Docker: `docker compose run --rm --no-deps --name demos-migrate node bun run migration:run`), then start the node again. A new, empty database needs the same one-time `migration:run`. See docs/runbooks/database-migrations.md`` | The database schema is behind the code: a new, empty database, or an upgrade that adds a migration. The node does not migrate at boot. | Back up the database, then run `migration:show` and `migration:run` in the node image, as in the message's Docker form. Steps: [Troubleshoot a node](/operators/troubleshooting#the-node-stops-with-pending-migrations). |
+| `[GENESIS] Refusing to boot: EXPECTED_GENESIS_HASH is not set and the genesis has chain id <id>, which is not a test network's. A node on it must pin the published genesis hash` | The genesis has a chain id other than `1` or `1337`, and no pin is set. | Set `EXPECTED_GENESIS_HASH` to the genesis hash the network publishes. |
+| `[GENESIS] Refusing to boot: PROD is not true and the genesis has chain id <id>, which is not a test network's. Development mode relaxes the double-sign protection and other checks; set PROD=true` | Same chain ids, without `PROD=true`. | Set `PROD=true`. |
+| `[GENESIS] Refusing to boot: DEMOS_REQUIRE_VALIDATORS is not true and the genesis has chain id <id>, which is not a test network's. Without it a node that cannot read the validator set uses every online peer as the committee; set DEMOS_REQUIRE_VALIDATORS=true` | Same chain ids, without `DEMOS_REQUIRE_VALIDATORS=true`. The value must be exactly `true`. | Set `DEMOS_REQUIRE_VALIDATORS=true`. |
+| `[GENESIS] Refusing to boot: XFF_MODE=legacy and the genesis has chain id <id>, which is not a test network's. ...` | `XFF_MODE=legacy` on the same chain ids. | Set `XFF_MODE=strict` with `TRUSTED_PROXIES`, or leave `XFF_MODE` unset. |
+| `[GENESIS] Refusing to boot: DEMOS_ALLOW_UNPINNED_GENESIS is set and the genesis has chain id <id>, which is not a test network's. It is refused there: remove it and pin the published genesis hash in EXPECTED_GENESIS_HASH` | The opt-out is set on a chain id other than `1` or `1337`. | Remove `DEMOS_ALLOW_UNPINNED_GENESIS` and set `EXPECTED_GENESIS_HASH`. |
+| `[GENESIS] Refusing to boot: EXPECTED_GENESIS_HASH is not set. A production node must pin the genesis it joins: set it to the published genesis hash, or set DEMOS_ALLOW_UNPINNED_GENESIS=true on a network that has none` | `NODE_ENV=production` without a pin, on a test chain id. The node image sets `NODE_ENV=production`. | Set `EXPECTED_GENESIS_HASH`. On a test network that publishes no hash, set `DEMOS_ALLOW_UNPINNED_GENESIS=true`. |
+| `EXPECTED_GENESIS_HASH must be 64 hex characters (sha256), got "<value>"` | The pin is set but is not a sha256 hex string. The same check runs on `EXPECTED_GENESIS_BLOCK_HASH`. | Copy the published hash again: 64 hex characters, with or without `0x`. |
+| `[GENESIS] Refusing to boot: data/genesis.json hashes to <hash>, EXPECTED_GENESIS_HASH is <pin>` | The genesis file is not the one the pin names. | Put the network's published `genesis.json` in place, or correct the pin. |
+| `[GENESIS] Refusing to boot: block 0 built from data/genesis.json hashes to <hash>, EXPECTED_GENESIS_BLOCK_HASH is <pin>` | A fresh node would build a block 0 other than the pinned one. | Use the published genesis file and snapshot, or correct `EXPECTED_GENESIS_BLOCK_HASH`. |
+| `[GENESIS] Refusing to boot: block 0 in this database hashes to <hash>, EXPECTED_GENESIS_BLOCK_HASH is <pin>; this database belongs to another chain` | The database holds another chain. | Point the node at the right database, or reset this one ([Troubleshoot a node](/operators/troubleshooting#reset-the-database)). |
+| `[GENESIS] Refusing to boot: genesis declares a snapshot but no snapshot manifest was found (data/snapshot, or DEMOS_SNAPSHOT_DIR)` | The genesis declares `snapshot.manifestSha256` and no snapshot is mounted. | Mount the network's snapshot at `data/snapshot`, or set `DEMOS_SNAPSHOT_DIR`. |
+| `[GENESIS] Refusing to boot: snapshot manifest hashes to <hash>, genesis declares <hash>` | The snapshot is not the one the genesis declares. | Use the snapshot published with this genesis. |
+| `[GENESIS] Refusing to boot: a snapshot is present but the pinned genesis does not declare snapshot.manifestSha256, so nothing binds it` | A pinned genesis without a declared snapshot, and a snapshot is present. | Use the network's genesis, which declares its snapshot, or remove the snapshot. |
+| `[GENESIS] Refusing to boot: RESTORE is on: a recovery overlay would change the pinned genesis` | `RESTORE` is on together with a pin. | Start without `RESTORE`. |
+| `[GENESIS] Refusing to boot: genesis has no timestamp: block 0 would take this host's clock and differ from every other node's` | A pinned genesis without a positive integer `timestamp`. | Use the published genesis file. |
+| `[GENESIS] Refusing to boot: genesis balances name <address> <n> times (entries <list>); each address may appear once` | A fresh genesis lists one address more than once in `balances`. | Fix the genesis file. |
+| `[GENESIS] data/genesis.json missing — refusing to boot` | No genesis file and no block 0 in the database. | Mount or restore `data/genesis.json`. |
+| `[FORKS] Refusing to boot — invalid fork config in <path>: <reason>` | The `forks` section of the genesis does not validate, for example a scheduled fork this build does not know. | Use the genesis published for this release. |
+| `[FORKS] Refusing to boot — failed to read fork config from <path>: <reason>` | The genesis file cannot be read or parsed. | Check the file's mount, permissions and JSON. |
+| `[FORKS] Refusing to boot: DEMOS_DISABLE_FORK_MACHINERY is set on chain id <id>; it is allowed only on the testnet and devnets (1, 1337). Unset it before restarting.` | A test-only switch on another chain id. | Unset `DEMOS_DISABLE_FORK_MACHINERY`. |
+
+## Build and runtime
+
+| Log text | Cause | Fix |
+|---|---|---|
+| `ERROR: GIT_COMMIT build arg is missing or not a hex SHA (got '<value>').` | `docker compose build node` without the commit the image is built from. | `export GIT_COMMIT=$(git rev-parse HEAD)` before the build. |
+| `ERROR: GIT_COMMIT must be 7-40 hex chars (got <n>).` | `GIT_COMMIT` has the wrong length. | Use the output of `git rev-parse HEAD`. |
+| `[config] PROD=true requires build provenance: the running commit could not be resolved (no .git/ in the runtime tree and GIT_COMMIT is unset). Build the image through scripts/docker-run or pass GIT_COMMIT explicitly.` **PROD only** | The node cannot tell which commit it runs. | Build with `GIT_COMMIT` set, or run the released image. |
+| `[CORE] TxValidatorPool failed to start; aborting node startup.` | The transaction validation workers did not start. | Read the error logged before this line. |
+
+## Configuration
+
+| Log text | Cause | Fix |
+|---|---|---|
+| `[config] EXPOSED_URL must be set when PROD=true. Use the public URL peers can reach, e.g. http://YOUR_IP:53550` **PROD only** | `EXPOSED_URL` is empty. Without `PROD=true` the node warns and uses `http://localhost:<port>`. | Set `EXPOSED_URL` to the public address peers reach, with the RPC port. |
+| `[config] EXPOSED_URL points at a loopback/unroutable host: <url>. Other peers cannot reach this node. Set EXPOSED_URL to your public IP or DNS name.` **PROD only** | `EXPOSED_URL` names a loopback host. Without `PROD=true` this is a warning. | Same as above. |
+| `[config] EXPOSED_URL is not a valid node URL: "<value>". Expected http(s)://host:port with no path.` | The value is not `http(s)://host:port`. | Remove the path, query or fragment. |
+| `[config] DEBUG_ASSERTIONS_ENABLED is refused with PROD=true; set DEBUG_ASSERTIONS_ENABLED=false before starting a production validator` **PROD only** | A debug switch is on. | Set `DEBUG_ASSERTIONS_ENABLED=false`. |
+| `[config] FORK_SCHEDULE_MISMATCH_POLICY=warn is for devnets and testnets; a mainnet validator (DEMOS_REQUIRE_VALIDATORS=true) runs abstain` | `warn` together with `DEMOS_REQUIRE_VALIDATORS=true`. | Set `FORK_SCHEDULE_MISMATCH_POLICY=abstain`, or leave it unset (default `abstain`). |
+| `[config] FORK_SCHEDULE_MISMATCH_POLICY must be "abstain" or "warn" (got "<value>")` | Unknown value. | Use `abstain` or `warn`. |
+| `[config] SIGNALING_REGISTER_MODE must be "transitional" or "strict" (got "<value>")` | Unknown value. | Use `transitional` or `strict`. |
+| `[config] invalid RPC limits:` followed by one line per problem | An RPC limit is out of range, for example `RPC_PEER_MAX_BODY_BYTES` below `RPC_MAX_BODY_BYTES`, or a `TRUSTED_PROXIES` entry with prefix length 0: `TRUSTED_PROXIES entry "<entry>" has prefix length 0 and matches every address; list the proxies' own addresses` | Fix each listed value. In `TRUSTED_PROXIES` list only your proxies' own addresses. |
+| `[config] invalid consensus timing configuration:`, `[config] invalid outbound request configuration:` or `[config] invalid L2PS configuration:`, each followed by one line per problem | A value of that group is out of range. | Fix each listed value. |
+| `[config] GOSSIP_IPC_CONNECT_TIMEOUT_MS must be an integer > 0 in milliseconds, or a number with ms, s or m (got <value>)` | Unreadable timeout. | Use for example `15000`, `15s`. |
+| ``[PROXY] Proxy mode is enabled but <variables> is unset or still the placeholder, so the proxy would reject every caller. Set a bcrypt hash from `caddy hash-password` in .env (see docs/runbooks/proxy-setup.md), or set PROXY_ALLOW_PLACEHOLDER_AUTH=true to keep the route closed on purpose.`` | The bundled Caddy proxy is on and its route password is missing. | Set the bcrypt hash in `.env`, as the message says. |
+| `GRAFANA_ADMIN_PASSWORD is not set: set a strong Grafana admin password in .env before starting the monitoring profile.` | `monitoring` profile without a password. `docker compose up` fails. | Set `GRAFANA_ADMIN_PASSWORD` in `.env`. |
+| `GRAFANA_ADMIN_PASSWORD is the published default 'demos': set a strong Grafana admin password in .env.` | The password is `demos`. | Set another password. |
+
+## Identity and key
+
+| Log text | Cause | Fix |
+|---|---|---|
+| `identity file <path> does not exist; refusing to generate a new key in production. On a validator a missing key usually means the state volume is not mounted. Set DEMOS_GENERATE_IDENTITY=true only to create a brand-new identity on purpose` **PROD only** | No identity file. Without `PROD=true` the node creates a new key. | Check that the state volume is mounted. See the note on overrides below before you set `DEMOS_GENERATE_IDENTITY=true`. |
+| `[IDENTITY] <path> is readable by other users (mode <mode>) and could not be corrected: <reason>. Refusing to start with a key other users can read: run chmod 600 on the file where it is stored (on the host for a mounted file), then start again` **PROD only** | The identity file mode allows group or other access and the node could not change it. | `chmod 600` on the file where it is stored. |
+| `Invalid mnemonic: not a valid BIP39 mnemonic phrase` | The identity file does not hold a valid mnemonic. | Restore the identity file from your backup. |
+| `Invalid mnemonic: the phrase is not in canonical form (full-width letters, ideographic or no-break spaces). Retype it in plain lowercase ASCII letters with ASCII spaces between the words` | The mnemonic has non-ASCII letters or spaces. | Retype it as the message says. |
+| `[IDENTITY] <path> is in use by pid <pid> on this host (lock: <lock>)` | Another node process on this host uses this key. | Stop the other process. Run one process per key. |
+| `[IDENTITY] <path> is in use by pid <pid> on host <host> (heartbeat <n>s ago, lock: <lock>); two nodes with one key can double-sign, stop the other node first` | Another node with this key is alive and holds the lock. | Stop the other node first. |
+| `[IDENTITY] <path> is locked by pid <pid> on host <host> (lock: <lock>), a node version without the lock heartbeat; stop that node first, or if it is gone set DEMOS_IDENTITY_TAKEOVER=true to take the identity over` | The lock was written by an older node version on another host. | See "Take over an identity" below. |
+| `[IDENTITY] identity <key> is already live at <url>; refusing to run twice` | A peer answers for this key at another URL. | Find and stop the other node with this key. |
+| `DEMOS NODE CANNOT START: ZK identity verification key` followed by the detail, for example `does not match the verification key committed in this release` | The identity verification key file is missing or changed. | Pull the release image again (`docker compose pull node`). Do not run the ZK setup to fix this. |
+
+These entries do not stop the node. It keeps syncing and serving, and refuses to sign blocks:
+
+| Log text | Cause | Fix |
+|---|---|---|
+| `[SIGNING] signing record <file> belongs to key <key>, not to this node's key <key>; refusing to sign. ...` | The signing record of another key is in the state directory. | Run this node with the identity of that key, or move the record and the other signing-state files away together with the identity they belong to. |
+| `[SIGNING] signing is stopped by <marker> (<reason>). Delete it only after confirming that a single copy of this key runs` | An earlier run saw another process sign with this key and wrote the halt marker. | Follow the steps under "Signing stopped by another copy of the key" below. |
+| `refusing to sign: signing record <file> belongs to another chain (genesis <hash>, last signed height <n>; current genesis <hash>). If this network was reset on purpose, start once with DEMOS_SIGNING_RECORD_REBIND=true; otherwise this node is on the wrong chain` **PROD only** | The signing record is from another genesis. Without `PROD=true` the node overwrites the record and logs a warning. | See "Rebind the signing record" below. |
+
+### Overrides for one start
+
+These switches change what the node does with its key. Use each one for the one start that needs it, then remove it. Before you use one, check the mount and the chain: a new key or a rebound record on the wrong chain loses the double-sign protection.
+
+**Create a new key** (`DEMOS_GENERATE_IDENTITY=true`). Use it only to create a brand-new identity on purpose. Do not use it when the identity file is missing on a validator: that usually means the state volume is not mounted.
+
+**Take over an identity** (`DEMOS_IDENTITY_TAKEOVER=true`). For a lock written by a node version without the lock heartbeat. Steps:
+
+1. Stop the old node first and confirm it is down.
+2. A clean stop removes the old lock. If the lock is still there because the old node crashed or was killed, start the new node once with `DEMOS_IDENTITY_TAKEOVER=true`.
+3. Remove the variable once the node runs.
+
+Do not use it while the other node may still run. The node never replaces a lock that keeps beating: that is a second live node with this key.
+
+**Rebind the signing record** (`DEMOS_SIGNING_RECORD_REBIND=true`). Use it only after you have confirmed that the network was reset on purpose. Start once with it, then remove it. Do not use it when the node may be on the wrong chain or got a state directory that is not its own.
+
+**Signing stopped by another copy of the key.** Steps:
+
+1. Stop every node that has this key, including this one.
+2. Find the second host: check where the key was copied, old hosts and containers, and restored backups.
+3. Make sure only one copy can run. Then delete `<identity file>.signed.json.halted` in that copy's state directory and start it with the newest state directory (identity file and signing record).
+
+## Database
+
+| Log text | Cause | Fix |
+|---|---|---|
+| `[DB] Postgres startup failed for <host>:<port> (database "<name>"): <reason>.` | The node could not connect after 10 attempts, about half a minute. When Postgres is absent or unreachable the line adds `The Postgres service is absent or unreachable: check that it is running and that PG_HOST / PG_PORT point at it.` | Start Postgres and check `PG_HOST` and `PG_PORT`. |
+
+The pending-migrations refusal is in [Genesis pins and migrations](#genesis-pins-and-migrations).
+
+## Disk and clock
+
+| Log text | Cause | Fix |
+|---|---|---|
+| `[BOOT] Refusing to start: <path>: only <free> GiB of disk free, below MIN_DISK_SPACE=<min> GiB. Free disk space (or lower MIN_DISK_SPACE, 0 turns the check off) and start again.` | Less free space than `MIN_DISK_SPACE` (default 5 GiB) at `DISK_SPACE_PATH` (`/app/data`, the data volume). | Free disk space. |
+| `[CLOCK] The host clock is <n>s ahead of NTP (<n> servers agree), more than the 5s members accept between a block timestamp and their clock, so this node would stall rounds. Fix the host's NTP (chrony or systemd-timesyncd) and start again.` (or `behind NTP`) **PROD only** | At least two time servers agree the host clock is more than 5 seconds off. Without `PROD=true` the node logs the line with `Starting anyway because PROD is not set.` | Turn on the host's NTP service and start again. |
+
+## Optional services
+
+| Log text | Cause | Fix |
+|---|---|---|
+| `[TLSNotary] FATAL: [TLSNotary] Service disabled or failed to initialize (check TLSNOTARY_SIGNING_KEY)` or `[TLSNotary] FATAL: Exiting due to TLSNotary failure` | TLSNotary is on, failed to start, and `TLSNOTARY_FATAL=true` (default `false`). | Fix the TLSNotary error logged before this line, or unset `TLSNOTARY_FATAL`. |
+| `[CORE] Failed to start OmniProtocol server` | OmniProtocol is on (`OMNI_ENABLED`, default `true`) and its server did not start. | Read the error before this line; check that `OMNI_PORT` is free. |
+| `[BOOT] Refusing to start: this node is an L2PS subnet member but its settlement proving key or circuit is missing; use an image built with the settlement keys or run the setup` | The node joined an L2PS subnet, `l2psSettlement` is scheduled, and the proving files are missing. | Use an image built with the settlement keys, or run the setup. |
+| `[BOOT] Refusing to start: this node is an L2PS subnet member but its settlement prover does not start: <reason>` | Same, and the prover process fails. | Fix the reason given. |
+| `[BOOT] Refusing to start: the l2psSettlement fork is scheduled but this node cannot verify settlement proofs: <reason>` | The settlement verification key cannot be loaded. | Fix the reason given. |
+
+## Readiness answers
+
+A node that runs but is not ready answers on its RPC port:
+
+| Request | Answer | Meaning |
+|---|---|---|
+| `GET /health` | `200`, `"ready": true` | Ready. |
+| `GET /health` | `503`, `not_ready` contains `booting` | Still starting. |
+| `GET /health` | `503`, `not_ready` contains `not_synced` | Catching up with the chain. |
+| `GET /health` | `503`, `not_ready` contains `dormant` | The node is in dormant mode. |
+| `GET /health` | `503`, `not_ready` contains `failing` | The database does not answer, the chain subsystem failed, or the main loop stopped. |
+| `GET /health/live` | `503` | Failing. Any other state answers `200`. |
+
+The `status` field is `failing`, `dormant`, `degraded` or `ok`, in that order of precedence. `degraded` means an optional subsystem failed; it does not make the node unready.
+
+## Related pages
+
+- [Troubleshoot a node](/operators/troubleshooting)
+- [Ports and exposure](/reference/ports-and-exposure)
+- [Back up and restore](/operators/backup-and-restore)

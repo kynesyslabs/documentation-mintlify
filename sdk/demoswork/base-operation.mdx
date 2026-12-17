@@ -1,0 +1,125 @@
+---
+title: "Group steps in a base operation"
+description: "Put work steps in an ordered list with BaseOperation, add the list to a DemosWork script, and see what the node does with it."
+icon: "layer-group"
+---
+
+A base operation is an ordered list of work steps. It is the only kind of operation the node runs. This page shows how to build one and add it to a script.
+
+<Warning>
+A script built with the SDK does not run on the node at the launch build. The node refuses it at broadcast with `DEMOSWORK_SCRIPT_REFUSED`, because the steps in the script have no `id` and no `output` object. See the status box on the [DemosWork overview](/sdk/demoswork/overview).
+</Warning>
+
+## Before you start
+
+- Install `@kynesyslabs/demosdk@4.0.33`.
+- Build the steps first. See [Work steps](/sdk/demoswork/work-steps). The sample below uses two web2 steps so that it is complete on its own.
+
+## Build a base operation
+
+<Steps>
+  <Step title="Create the steps">
+    ```ts
+    import {
+        BaseOperation,
+        DemosWork,
+        prepareWeb2Step,
+    } from "@kynesyslabs/demosdk/demoswork"
+
+    const first = prepareWeb2Step({ method: "GET", url: "https://icanhazip.com" })
+    const second = prepareWeb2Step({ method: "GET", url: "https://icanhazip.com" })
+    ```
+  </Step>
+
+  <Step title="Add the steps to a base operation">
+    Call `addWork` with the steps, in the order you want them to run:
+
+    ```ts
+    const base = new BaseOperation()
+    base.addWork(first, second)
+    ```
+
+    You can also pass the steps to the constructor. This does the same thing:
+
+    ```ts
+    const third = prepareWeb2Step({ method: "GET", url: "https://icanhazip.com" })
+    const fourth = prepareWeb2Step({ method: "GET", url: "https://icanhazip.com" })
+    const other = new BaseOperation(third, fourth)
+    ```
+
+    Create each step once and give it to one base operation only. The node refuses a script in which a step is listed twice.
+  </Step>
+
+  <Step title="Add the operations to a script">
+    ```ts
+    const work = new DemosWork()
+    work.push(base)
+    work.push(other)
+    ```
+
+    `push` adds the operation, its steps, and its place in the operation order. The operations run in the order you push them.
+  </Step>
+</Steps>
+
+Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 22.23.3, 2026-12-15. Nothing in this sample uses the network.
+
+## Check it worked
+
+Add this to the end of the file. `toJSON()` checks the script and returns the form that goes into the transaction:
+
+```ts
+const script = work.toJSON()
+console.log("operations in order:", [...script.operationOrder].length)
+for (const operation of Object.values(script.operations)) {
+    console.log(operation.operationType, "steps:", operation.order.length)
+}
+console.log("steps in script:", Object.keys(script.steps).length)
+```
+
+Expected output:
+
+```text
+operations in order: 2
+base steps: 2
+base steps: 2
+steps in script: 4
+```
+
+## What the node does with a base operation
+
+- It runs the steps one at a time, in the order listed.
+- The first step that fails stops that operation. The operation is reported as failed, with the step's error. The next operation in the script still runs.
+- The node queues the transaction for the chain whether or not an operation failed. The reply lists the failed operations in `extra`. See [Sign and broadcast a DemosWork script](/sdk/demoswork/sign-and-broadcast).
+- The node runs steps with these contexts: `xm`, `web2`, `native`, and `l2ps`.
+- The node does not read `critical` or `depends_on`.
+
+The script's base operation carries its step list under the key `id`, and the same list under `order`. The node reads the list from `id`.
+
+### Limits
+
+The node checks these before it runs any step, and refuses the script with `DEMOSWORK_SCRIPT_REFUSED` if one fails:
+
+- A base operation lists each step once.
+- A step belongs to at most one base operation.
+- All base operations together ask for at most 64 step runs.
+- Every listed step is defined in the script and has a string `id` and an `output` object.
+
+### Operations inside a base operation
+
+`BaseOperation` accepts another operation as well as a step. The SDK builds the script, and the node then refuses it, because it reads the list as step ids and the operation's id is not a step. Put steps only in a base operation.
+
+## If it fails
+
+| What you see | Why | Fix |
+|---|---|---|
+| `DemosWork script refused: operation step list missing or not distinct` | A step is listed twice, or in two base operations. | List each step once. |
+| `DemosWork script refused: more than 64 step runs` | The base operations hold more than 64 steps in total. | Split the work into several scripts. |
+| `DemosWork script refused: an operation names a step the script does not define` | A base operation lists something that is not a step in the script, for example another operation. | Put steps only in a base operation. |
+| `DemosWork script refused: a step lacks its id or its output object` | The steps in the script have no `id` and no `output`. | See the status box above. |
+| `Step '...' (id: ...)' failed with error: ...` in `extra` | A step failed when the node ran it. | Read the error after `failed with error:`. |
+
+## Related pages
+
+- [Work steps](/sdk/demoswork/work-steps)
+- [Sign and broadcast a DemosWork script](/sdk/demoswork/sign-and-broadcast)
+- [DemosWork reference](/sdk/reference/demoswork)

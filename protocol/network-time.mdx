@@ -1,0 +1,77 @@
+---
+title: "Network time"
+description: "How a Demos node reads time, how it checks the host clock against NTP, and the timestamp limits a block must meet."
+icon: "watch"
+---
+
+A Demos node uses its host's clock for every time it needs. It never sets or corrects that clock itself. The host keeps the clock right with NTP, and the node only measures how far off the clock is and reports it.
+
+This page describes a node build after `v1.0.0-rc.22`.
+
+## How the node reads time
+
+The node reads time with `getNetworkTimestamp()`. It returns the host clock in whole seconds (`Math.floor(Date.now() / 1000)`) and applies no correction.
+
+Consensus timestamps, block checks and round timing all use this value. The time windows of signed requests read the same host clock, so all of these checks share one clock. No time server can move it.
+
+To keep the clock right, run an NTP service on the host, such as chrony or systemd-timesyncd. See [Node operator overview](/operators/overview) for the host setup.
+
+## How the node checks the host clock
+
+The node runs a clock probe when it starts and then every 10 minutes.
+
+1. It sends one SNTP request over UDP port 123 to each of `pool.ntp.org`, `time.google.com`, `time.windows.com` and `time.apple.com`, in parallel. Each request waits at most 3 seconds.
+2. It looks for the largest group of answers that lie within 2000 ms of each other. If two groups of the same size exist, there is no agreement.
+3. If at least 2 servers agree, the offset is the host clock minus the median of that group. A positive offset means the host clock is ahead.
+
+The node then logs the result with the prefix `[CLOCK]`:
+
+| Result | Log level | What it means |
+|---|---|---|
+| Offset of 1 second or less | info | The clock is fine. |
+| Offset above 1 second | warning | Check the host's NTP service. Members refuse blocks stamped more than 5 seconds ahead of their own clock. |
+| Fewer than 2 servers agree | warning | The offset was not measured. The node keeps using the host clock. |
+
+The probe also sets two metrics:
+
+- `demos_clock_offset_seconds`: the last measured offset, in seconds. Positive means the host is ahead. It is not updated when fewer than 2 servers agree.
+- `demos_clock_probe_agreeing_servers`: how many servers agreed in the last probe.
+
+The probe needs outbound UDP to port 123. If the host firewall blocks it, no server answers, the offset is not measured, and the node starts anyway.
+
+## When the node refuses to start
+
+At startup, if the probe measures an offset larger than 5 seconds, ahead or behind:
+
+- With `PROD=true`, the node stops. The error starts with `[CLOCK] The host clock is` and ends with `Fix the host's NTP (chrony or systemd-timesyncd) and start again.`
+- Without `PROD=true`, the node logs the same message as an error, adds `Starting anyway because PROD is not set.`, and starts.
+
+With Docker Compose, `PROD` comes from your `.env` file and is `false` when unset. A node on the mainnet chain id must run with `PROD=true`, so on mainnet this check always stops a node with a bad clock. If no server answers, or the servers disagree, the node always starts.
+
+The limit is 5 seconds because that is how far ahead of their own clock committee members accept a block timestamp. A node whose clock is ahead stamps blocks that other members refuse to sign. A node whose clock is behind refuses blocks from members whose clocks are right.
+
+To fix it, correct the host's NTP service and start the node again. Boot refusals are listed in [Boot refusals](/reference/boot-refusals).
+
+## Timestamp limits on blocks
+
+A block's timestamp is set by the member that proposes the block. Every node checks it against these rules:
+
+| Rule | Value | Where it applies |
+|---|---|---|
+| The timestamp is a whole number of seconds. | | Block checks, from the height of fork `committeeBinding` (block 0 on mainnet). Members also check it before they sign. |
+| The timestamp is at least `BLOCK_TIMESTAMP_MIN_DELTA` seconds after the parent block's timestamp. | Default `1` | Block checks and before signing. |
+| The timestamp is at most `BLOCK_TIMESTAMP_TOLERANCE` seconds ahead of the checking node's clock. | Default `60` | Block checks during sync, and before signing. |
+| A member signs a block only if its timestamp is at most 5 seconds ahead of the member's own clock. | `5` (fixed in code) | Before signing only. A stored block is not judged by this rule. |
+
+`BLOCK_TIMESTAMP_MIN_DELTA` and `BLOCK_TIMESTAMP_TOLERANCE` are read from the node's environment. With Docker Compose they come from your `.env` file; when they are unset there, the node uses the defaults. Mainnet uses `1` and `60`, which are also the defaults, and the mainnet parameter sheet (`docs/mainnet/parameters.env`) sets both. A node with different values rejects blocks that the other nodes accept, so do not change them.
+
+## What it does not do
+
+- The node does not set, step or slew the host clock.
+- The probe result does not change any timestamp the node writes or checks. It only produces log lines, the two metrics, and the startup check.
+
+## Related pages
+
+- [Node operator overview](/operators/overview): host requirements, including the NTP service.
+- [Network rules and forks](/protocol/network-rules): when `committeeBinding` and other rules are active.
+- [Boot refusals](/reference/boot-refusals): every reason a node refuses to start.

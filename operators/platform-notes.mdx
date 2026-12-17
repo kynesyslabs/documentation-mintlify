@@ -1,0 +1,63 @@
+---
+title: "macOS and Windows notes"
+description: "What changes when you run a Demos node for development on macOS or on Windows with WSL 2."
+icon: "server"
+---
+
+The node release is built for one platform: Linux on amd64 (`linux/amd64`). This page tells you what that means on a macOS or Windows development machine. The install steps themselves live once, on [Install with Docker](/operators/install-docker).
+
+## What the release is built for
+
+- The release image is built for `linux/amd64` only.
+- The optional TLSNotary service in the compose file is pinned to `platform: linux/amd64`.
+- A source build of the image stops on any other architecture with this message:
+
+  ```text
+  Node is pinned for amd64 only; add the sha256 for this architecture
+  ```
+
+  Source builds are not a supported way to run a beta node. Use the signed release image.
+
+The release reproducibility check covers `linux/amd64`, the platform validators run. Run a validator on a Linux amd64 host. See [Validator seats](/operators/validator-seats).
+
+## You may not need a node
+
+To build with the SDK on macOS or Windows, you do not need a local node. Connect the SDK to a public RPC instead. The URL is on [Networks and endpoints](/concepts/networks-and-endpoints). Start with [Getting started with the SDK](/sdk/getting-started).
+
+For a local chain to test against, use the repository devnet. See [Local devnet](/operators/local-devnet).
+
+## Windows
+
+<Steps>
+  <Step title="Set up WSL 2 with a Linux distribution">
+    Install WSL 2 and an Ubuntu distribution with Microsoft's WSL documentation.
+  </Step>
+  <Step title="Make Docker available inside WSL">
+    The node runs with Docker Compose. Make the `docker` and `docker compose` commands work inside your WSL distribution.
+  </Step>
+  <Step title="Follow the Linux install steps inside WSL">
+    Open a shell in your WSL distribution and follow [Install with Docker](/operators/install-docker) from there. Every command on that page runs inside WSL, not in PowerShell or `cmd`.
+  </Step>
+</Steps>
+
+## macOS
+
+<Steps>
+  <Step title="Install Docker">
+    Install a Docker runtime that provides `docker` and `docker compose`.
+  </Step>
+  <Step title="Follow the install steps">
+    Follow [Install with Docker](/operators/install-docker). The release image is `linux/amd64`, so your Docker runtime must be able to run `linux/amd64` containers.
+  </Step>
+</Steps>
+
+## Ports
+
+The ports the node publishes, and which of them peers must reach, are listed on [Ports and exposure](/reference/ports-and-exposure).
+
+## Related pages
+
+- [Install with Docker](/operators/install-docker)
+- [Local devnet](/operators/local-devnet)
+- [Networks and endpoints](/concepts/networks-and-endpoints)
+- [Boot refusals](/reference/boot-refusals)

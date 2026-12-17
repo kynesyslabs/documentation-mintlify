@@ -1,65 +1,130 @@
 ---
-title: "Native Transactions"
-description: "You can send DEM using the Demos sdk as shown below:"
-icon: "money-check-dollar"
+title: "Send DEM"
+description: "Send DEM from one address to another with the Demos SDK, in one call or step by step."
+icon: "wallet"
 ---
 
-# Native Transactions
+This recipe sends DEM to another address and waits until the transaction is in a block.
 
-You can send DEM using the Demos sdk as shown below:
+## Before you start
 
-### 1. Connect to the network
+- **SDK:** `@kynesyslabs/demosdk@4.0.33`, in an ES module (the samples use top-level `await`).
+- **Network:** an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints). The samples read it from `DEMOS_RPC`.
+- **A funded wallet.** A new recovery phrase holds no DEM, and the node refuses a send it cannot pay for. Create a wallet as shown on [Wallets and keys](/sdk/wallets-and-keys), fund its address from the faucet at `https://faucet.demos.network`, and put the recovery phrase in `DEMOS_MNEMONIC`. Never print it or commit it.
+- **A recipient:** a Demos address (`0x` and 64 hex characters) in `DEMOS_TO`.
+- **Cost:** the amount plus the transaction fee. With the launch parameters (the fee-separated path in [Fees and units](/concepts/fees-and-units#what-a-transaction-pays)) a native send pays a fee of 2 DEM: network fee 1 DEM plus RPC fee 1 DEM. Fees are paid in testnet DEM.
 
-```javascript
-import { Demos } from "@kynesyslabs/demosdk/websdk"
+## Amounts
 
-// Connect to the network
-const rpc = "https://node2.demos.sh"
-const demos = new Demos()
-await demos.connect(rpc)
+Pass the amount as a `bigint` in OS. 1 DEM = 1 000 000 000 OS. Convert with `denomination.demToOs`:
 
-// Create and connect your wallet
-const mnemonic = demos.newMnemonic()
-await demos.connectWallet(mnemonic)
-```
-
-### 2. Create a transaction
-
-You can now create a transaction by passing the address and the amount to `demos.transfer`. The amount can be either a `bigint` in **OS** (preferred, full precision; `1 DEM = 10^9 OS`) or a legacy `number` in whole **DEM** (deprecated, removed in v4).
-
-```typescript
+```ts
 import { denomination } from "@kynesyslabs/demosdk"
 
-// 2a. Preferred — bigint OS via the denomination helper
-const tx = await demos.transfer(
-    "0x6690580a02d2da2fefa86e414e92a1146ad5357fd71d594cc561776576857ac5",
-    denomination.demToOs(100),  // 100 DEM → 100_000_000_000n OS
-)
-
-// 2b. Equivalent — raw bigint OS literal
-const tx2 = await demos.transfer(
-    "0x...",
-    100_000_000_000n,
-)
-
-// 2c. Legacy — number in whole DEM (deprecated)
-const tx3 = await demos.transfer("0x...", 100)
+console.log(denomination.demToOs(100))   // 100000000000n
+console.log(denomination.demToOs("1.5")) // 1500000000n
 ```
 
-The transaction returned by `demos.transfer` is signed using the wallet connected to the `demos` object.
+A `number` amount in whole DEM is deprecated. SDK 4.0.33 still accepts it and converts it to OS.
 
-<Info>
-`demos.transfer` is an alias to `demos.pay`. See [Amounts & Denominations](/sdk/websdk/transactions/denominations) for the full denomination reference, including `getNetworkInfo` fork detection and the `SubDemPrecisionError` guard.
-</Info>
+## Send in one call
 
-### 3. Broadcasting the transaction
+`transferAndWait` signs the transfer, asks the node to confirm it, broadcasts it and waits until it is in a block.
 
-```typescript
-// Confirm the transaction
-const validityData = await demos.confirm(tx)
-console.log("Validity data", validityData)
+```ts
+// send-dem.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { denomination } from "@kynesyslabs/demosdk"
 
-// Broadcast the transaction
-const broadcastRes = await demos.broadcast(validityData)
-console.log("Broadcast result", broadcastRes)
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const mnemonic = process.env.DEMOS_MNEMONIC
+const to = process.env.DEMOS_TO
+if (!mnemonic || !to) throw new Error("Set DEMOS_MNEMONIC and DEMOS_TO")
+
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(mnemonic)
+
+const amount = denomination.demToOs(1) // 1 DEM = 1_000_000_000n OS
+console.log(`Sending ${amount} OS (${denomination.osToDem(amount)} DEM) to ${to}`)
+
+const { hash, status } = await demos.transferAndWait(to, amount, {
+    timeoutMs: 60_000,
+})
+console.log(`Transaction ${hash}: ${status.state} in block ${status.blockNumber}`)
 ```
+
+- Call `connect` before anything that signs. Signing reads the network rules from the node. Without them the SDK throws `NetworkInfoUnavailableError` and signs nothing.
+- `timeoutMs` bounds the wait after the broadcast. The default is 60 000 ms.
+- `status.state` is `included` or `failed`.
+
+## Send step by step
+
+Use this path when you want to see the fee quote before you broadcast.
+
+```ts
+// send-dem-manual.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { denomination } from "@kynesyslabs/demosdk"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const mnemonic = process.env.DEMOS_MNEMONIC
+const to = process.env.DEMOS_TO
+if (!mnemonic || !to) throw new Error("Set DEMOS_MNEMONIC and DEMOS_TO")
+
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(mnemonic)
+
+// 1. Sign. Nothing is sent yet.
+const amount = denomination.demToOs(1)
+const tx = await demos.transfer(to, amount)
+
+// 2. Confirm: the node validates the transaction and quotes the fee.
+//    Throws "[Confirm] Transaction is not valid: ..." if the node refuses it.
+const validity = await demos.confirm(tx)
+console.log("Fee quote:", validity.response.data.transaction.content.transaction_fee)
+
+// 3. Broadcast and wait for a block.
+const { hash, status } = await demos.broadcastAndWait(validity)
+console.log(`Transaction ${hash}: ${status.state} in block ${status.blockNumber}`)
+```
+
+<Steps>
+  <Step title="Sign">
+    `transfer` (an alias of `pay`) builds and signs the transaction. It sends nothing.
+  </Step>
+  <Step title="Confirm">
+    `confirm` sends the signed transaction to the node for validation. The node checks it, including the balance for the amount plus the fee, and returns the fee quote. Nothing is applied yet.
+  </Step>
+  <Step title="Broadcast">
+    `broadcastAndWait` submits the transaction and polls the node until it is `included` or `failed`. Plain `broadcast` submits once and returns the node's answer to the submission. It does not wait for a block; check the transaction later with `demos.getTransactionStatus(hash)`.
+  </Step>
+</Steps>
+
+A signed transaction names a reference block. On mainnet the node accepts it only while that block is at most 10 blocks behind the chain head. If you wait longer between signing and confirming, sign again.
+
+## Check it worked
+
+The script prints `included` and a block number. To check again later, call `await demos.getTransactionStatus(hash)`; its `state` is `included` once the transaction is in a block.
+
+## If it fails
+
+| Message | What to do |
+|---|---|
+| `NetworkInfoUnavailableError` | `connect` was not called, or the node did not answer. Call `await demos.connect(rpc)` first and check `DEMOS_RPC`. |
+| `[Confirm] Transaction is not valid: [Tx Validation] [BALANCE ERROR] Insufficient balance for native send: ...` | The wallet cannot pay the amount plus the fee. Fund the address and try again. |
+| `[Confirm] Transaction is not valid: [Tx Validation] [REFERENCE BLOCK ERROR] ... sign the transaction again` | Too many blocks passed since signing. Sign and confirm again. |
+| `This node is not a staked validator and does not accept transactions; submit to a validator RPC` | The node you broadcast to does not take transactions. Use an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints). |
+| `BroadcastTimeoutError` | No final state before `timeoutMs`. The transaction may still land: check the hash with `getTransactionStatus` before you send again. |
+
+More error texts are on [SDK errors](/sdk/errors).
+
+Tested with: `@kynesyslabs/demosdk@4.0.33`, node build after `v1.0.0-rc.22`, Node.js 22.23.3, 2026-12-14. The amount conversion ran; the send samples were checked against the SDK types and not run against a network.
+
+## Related pages
+
+- [Send DEM (guide)](/sdk/transactions/send)
+- [Fees and units](/concepts/fees-and-units)
+- [Wallets and keys](/sdk/wallets-and-keys)
+- [SDK errors](/sdk/errors)

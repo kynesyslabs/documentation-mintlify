@@ -1,0 +1,231 @@
+---
+title: "nodeCall messages"
+description: "Every message the nodeCall RPC method accepts: the data it takes, what it answers, who may call it and how it refuses."
+icon: "code"
+---
+
+`nodeCall` is the RPC method that serves reads. This page lists every message in the node's handler registry (`src/libs/network/handlers/`) of a node build after `v1.0.0-rc.22`. The other top-level methods are on [RPC methods](/reference/rpc-methods).
+
+## Request
+
+Send `POST /` with `method` `"nodeCall"` and one object in `params`:
+
+```json
+{
+  "method": "nodeCall",
+  "params": [{ "message": "getLastBlockNumber", "data": {}, "muid": "example-1" }]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `message` | The handler name, from the tables below. |
+| `data` | The handler's input. Send an object, `{}` when the message takes no input. |
+| `muid` | An id you choose for the call. The node does not read it. |
+
+The reply is the usual envelope: `{ result, response, require_reply, extra }`. Read `result` first.
+
+- An unknown `message` gives `result` 404 and `response` `{ "error": "Unknown message", "message": <name> }`. This includes a request that puts the name in `method` inside `params[0]` instead of `message`.
+- A handler that throws gives `result` 500.
+- A `message` that is not a string is refused before dispatch with HTTP 400.
+- Some reads that cost the node more (marked below) answer `result` 503 with `extra.reason` `busy` and `response.retryAfterSeconds` while the node is serving too many of them. Retry after that many seconds.
+- A few old handlers (`getPreviousHashFromBlockNumber`, `getPreviousHashFromBlockHash`, `getBlockHeaderByNumber`, `getBlockHeaderByHash`) answer bad input with `result` 200 and `response` `"error"`. Check `response` for them.
+
+### From the SDK
+
+`demos.rpcCall` returns the whole envelope, so you can check `result`:
+
+```js
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+
+const demos = new Demos()
+await demos.connect(rpc)
+
+// rpcCall returns the whole reply, so you can read `result`.
+const reply = await demos.rpcCall({
+    method: "nodeCall",
+    params: [{ message: "getLastBlockNumber", data: {}, muid: "example-1" }],
+})
+
+if (reply.result !== 200) {
+    console.error("nodeCall failed:", reply.result, reply.response)
+    process.exit(1)
+}
+console.log("last block:", reply.response)
+```
+
+Save it as `last-block.mjs` and run `node last-block.mjs`. `DEMOS_RPC` is an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints).
+
+Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 22, 2026-12-14, against a local server that returns the node's reply format.
+
+`demos.nodeCall(message, data)` returns only `response`, never `result`: a refusal and an answer look alike. It does not throw when the node cannot be reached; it returns `{ result: 500, response: <error> }` instead. The SDK's typed reads (`getChainIdentity`, `getFinalizedHead`, `getTransactionStatus` and the others on [Finality read API](/integrate/finality-read-api)) throw `NodeCallError` on any result other than 200.
+
+## Who may call
+
+Most messages are open to anyone. Three cases depend on who signs:
+
+- **Storage program reads** check the program's ACL against the key a body-bound signature naming this node proves (`body-hash` and `audience` headers). A call that is unsigned, or signed in the older form, is anonymous and sees public programs only. A `requesterAddress` in `data` is ignored. The SDK's `demos.bodyBoundNodeCall` sends a nodeCall in the body-bound form. See [Signed requests](/reference/signed-requests).
+- **`requestTLSNproxy`** needs a body-bound signature naming this node (`body-hash` and `audience` headers). Without it the node answers 401. The SDK's `demos.bodyBoundNodeCall` sends this form.
+- **`getL2PSAccountTransactions`** carries a signature by `address` inside `data`. A signature that does not verify gives 403.
+
+## Peers
+
+| Message | `data` | Answer |
+|---|---|---|
+| `getPeerInfo` | `{}` | This node's connection string. |
+| `getPeerlist` | `{}` | The peers this node knows. |
+| `getPeerlistHash` | `{}` | A digest of the peer list. |
+| `getPeerTime` | `{}` | This node's clock, in milliseconds since the epoch. |
+
+## Blocks
+
+| Message | `data` | Answer | Errors |
+|---|---|---|---|
+| `getLastBlockNumber` | `{}` | The number of the newest block. | 503 `STATE_NOT_READY` before the chain is loaded. |
+| `getLastBlock` | `{}` | The newest block. | 503 `STATE_NOT_READY`. |
+| `getLastBlockHash` | `{}` | The hash of the newest block. | 503 `STATE_NOT_READY`. |
+| `getBlockByNumber` | `{ blockNumber }` (number or digits) | The block. For block 0 only `{ number, hash }`; the full block 0 is at `GET /genesisBlock`. | 400 for a missing or invalid number; 404 when not found. |
+| `getBlockByHash` | `{ hash }` or `{ blockHash }` | The block. | 400 without a hash. |
+| `getBlocks` | `{ start, limit }`; `start` a number or `"latest"` | Up to `limit` blocks, newest first, from `start` down. The node serves at most 100 per call, and ends a page early when its blocks are large; ask again from where it ended. | 400 for a bad `start` or `limit`; 404 when none; 503 `busy`. |
+| `getBlockTransactions` | `{ blockHash }` | The block's transactions. | 400 without `blockHash`; 503 `STATE_NOT_READY`. |
+| `getBlockHeaderByNumber` | `{ blockNumber }` | The block (not a header). | `response` `"error"` for bad input. |
+| `getBlockHeaderByHash` | `{ blockHash }` | The block (not a header). | `response` `"error"` for bad input. |
+| `getPreviousHashFromBlockNumber` | `{ blockNumber }` | The block's `previousHash`. | `response` `"error"` for bad input. |
+| `getPreviousHashFromBlockHash` | `{ blockHash }` | The block's `previousHash`. | `response` `"error"` for bad input. |
+| `getGenesisDataHash` | `{}` | The hash of the genesis data stored in block 0. | 503 `STATE_NOT_READY` before block 0 is loaded; 500 when it cannot be read. |
+
+### Finality reads
+
+These answer with the contract on [Finality read API](/integrate/finality-read-api). A refusal names its reason in `extra.reason`.
+
+| Message | `data` | Answer | Errors (`extra.reason`) |
+|---|---|---|---|
+| `getChainIdentity` | `{}` | `{ chainId, genesisHash, genesisDataHash }` | 503 `state_not_ready`; 500 `lookup_failed` |
+| `getFinalizedHead` | `{}` | The newest block with its signatures, `nodeSynced` and `ageSeconds`. | 503 `node_not_synced` when the node holds no block; 500 `lookup_failed` |
+| `getBlockSegment` | `{ from, to }` | Signed headers `from..to`, at most 500 blocks or 8 MiB of block content per call; the answer's `to` is the last one served. | 400 `invalid_range`, `range_too_large`; 404 `not_found`; 503 `node_not_synced`, `busy`; 500 |
+| `getValidatorSet` | `{ blockNumber }` | The validator set after that block. | 400 `invalid_block_number`; 404 `not_found`; 410 `history_unavailable`; 503 `node_not_synced`; 500 |
+
+## Transactions
+
+| Message | `data` | Answer | Errors |
+|---|---|---|---|
+| `getTransactionStatus` | `{ hash }` (64 hex digits) | `{ state, blockNumber?, checkedThroughBlock, ... }`. See [Finality read API](/integrate/finality-read-api#gettransactionstatus). | 400 bad hash; 404 `not_found`; 503 `node_not_synced`; 500 `lookup_failed` |
+| `getTransactionProof` | `{ hash }` (64 hex digits) | The result leaf, audit path and the blocks that commit it. See [Finality read API](/integrate/finality-read-api#gettransactionproof). | 400 `invalid_hash`; 404 `not_found`, `no_result_commitment`; 409 `not_yet_committed`; 503 `node_not_synced`, `busy`; 500 |
+| `getTxByHash` | `{ hash }` | The stored transaction. | 400 without a hash; 404 with `extra.reason` `not_found` and `extra.checkedThroughBlock`; 500 `lookup_failed` |
+| `getTxsByHashes` | `{ hashes: string[] }` | The transactions found, at most 1000 per call. When the found transactions are too large for one reply, the node returns the first ones with `extra.truncated: true`; ask again for the rest. | 400 when `hashes` is not an array; 404 when none is found; 503 `busy` |
+| `getTransactions` | `{ start?, limit? }`; `start` a number or `"latest"` (default) | A page of transactions, at most 100 per call. The node ends a page early when its transactions are large; ask again from where it ended. | 400 for a bad `start` or `limit`; 404 when none; 503 `busy` |
+| `getTransactionHistory` | `{ address, type, start?, limit? }` | A page of the address's transactions of that type, at most 100 per call. | 400 without `address` or `type`, or when `start` or `limit` is not a whole number of 0 or more |
+| `getMempool` | `{ start?, limit? }` | A page of the mempool, at most 100 per call. `extra` is `{ total, start, limit }`. | 400 when `start` or `limit` is not a whole number of 0 or more |
+| `getAllTxs` | `{}` | Always `{}`. Deprecated. | |
+
+## Accounts and identities
+
+| Message | `data` | Answer | Errors |
+|---|---|---|---|
+| `getAddressInfo` | `{ address }` | The account record from the GCR. | 400 without `address` |
+| `getAddressNonce` | `{ address }` | The account's confirmed nonce. | 400 without `address` |
+| `getNativeSubnetsTxs` | `{ subnetId, options? }` | Native subnet transactions. | |
+| `getTweet` | `{ tweetUrl }` | The tweet, fetched by this node. | 400 without `tweetUrl` or when it cannot be fetched |
+| `getDiscordMessage` | `{ discordUrl }` | The Discord message, fetched by this node. | 400 without `discordUrl` or when it cannot be fetched; 500 |
+| `getDomainProof` | `{ url }` | `{ success, hostname, body }`: the proof file this node fetched. `url` must be `https://<domain>/.well-known/demos-cci.txt` on the default port. | 400 for any other URL or a failed fetch; 429 with `response.retryAfterSeconds` when this caller, or the node, is over its limit of outside fetches |
+| `resolveUdDomain` | `{ domain }` | The Unstoppable Domains record. | 400 when it cannot be resolved |
+
+Identity reads that take a list of identities by account, points, referrals and reputation scores are `gcr_routine` sub-methods; see [RPC methods](/reference/rpc-methods#gcr_routine).
+
+## Validators
+
+| Message | `data` | Answer | Errors |
+|---|---|---|---|
+| `getValidatorInfo` | `{ address }`, `{ publicKey }` or the address as a string | The validator record, or `null`. | 400 without an address |
+| `getValidators` | `{ blockNumber? }` or a number | The validators at that block. | 500 |
+| `getStakedAmount` | `{ address }` or the address as a string | The staked amount as a string; `"0"` for a non-validator. | 400 without an address |
+| `getValidatorByMint` | `{ mint }` or the mint as a string (Solana base58) | The seat that NFT mint backs, active or unstaking, or `null`. | 400 without a valid mint; 500 |
+
+Validator seats are explained on [Validator seats](/operators/validator-seats).
+
+## Network rules and governance
+
+| Message | `data` | Answer | Errors |
+|---|---|---|---|
+| `getNetworkInfo` | `{}` | `{ forks, forkScheduleDigest, chainId, nodeVersion }`. See [Read the chain](/sdk/read-the-chain). | 503 `STATE_NOT_READY` before the fork schedule is loaded |
+| `getNetworkParameters` | `{}` | The active network parameters. | |
+| `getActiveProposals` | `{}` | Proposals that are pending, approved or activating. | 500 |
+| `getProposalVotes` | `{ proposalId }` or the id as a string | The vote tally, or `null` for an unknown id. | 400 without an id; 500 |
+| `getUpgradeHistory` | `{}` | Proposals that reached `active`. | 500 |
+
+Network governance is not active on mainnet: fork `networkGovernance` has no activation height. See [Network rules](/protocol/network-rules).
+
+## Storage programs
+
+Every read except `getStorageProof` and `getStorageProgramLimits` checks the program's ACL against the signed caller (see [Who may call](#who-may-call)). Their refusals carry `{ error, errorCode }` in `response`.
+
+| Message | `data` | Answer |
+|---|---|---|
+| `getStorageProgram` | `{ storageAddress }` | The program, or `null` for an address never created or a deleted program. |
+| `getStorageProgramAll` | `{ storageAddress }` | The program's data. |
+| `getStorageProgramFields` | `{ storageAddress }` | The top-level field names. |
+| `getStorageProgramValue` | `{ storageAddress, field }` | The value of a field. |
+| `getStorageProgramItem` | `{ storageAddress, field, index }` | One element of an array field; `-1` is the last. |
+| `getStorageProgramFieldType` | `{ storageAddress, field }` | The type of a field. |
+| `hasStorageProgramField` | `{ storageAddress, field }` | Whether the field exists. |
+| `getStorageProgramsByOwner` | `{ owner, limit?, offset? }` | Programs of that owner the caller may read. `limit` 1 to 200, default 100. |
+| `searchStoragePrograms` | `{ query, options?: { limit?, offset?, exactMatch? } }` | Programs whose name matches. `limit` 1 to 200, default 100. |
+| `getStorageProgramLimits` | `{}` | `{ maxDataBytes, measuredOver, maxJsonDepth, appliesFromBlock, maxAddressesPerProof, historyBlocks, pricingChunkBytes, feePerChunk, maxProgramSizeBytes, maxMetadataBytes }`. Fees are on [Fees and units](/concepts/fees-and-units). |
+| `getStorageProof` | `{ storageAddresses: string[], blockNumber? }` | Merkle proofs for 1 to 16 programs against the storage root of a recent block (default the head). |
+
+`errorCode` is one of `INVALID_REQUEST`, `PERMISSION_DENIED` (403), `INTERNAL_ERROR`, and for field reads `INVALID_FIELD_TYPE`, `FIELD_NOT_FOUND` (404) and `INDEX_OUT_OF_BOUNDS`.
+
+`getStorageProof` refusals name their reason in `extra.reason`: 400 `invalid_storage_addresses`, `invalid_block_number`; 404 `not_found`, `no_storage_commitment`; 410 `history_unavailable`; 503 `node_not_synced`, `busy` (retry after `retryAfterSeconds`); 500 `root_mismatch`, `lookup_failed`.
+
+## TLSNotary
+
+| Message | `data` | Answer | Errors |
+|---|---|---|---|
+| `tlsnotary.getInfo` | `{}` | `{ notaryUrl, proxyUrl, publicKey, version, maxPresentationBytes? }` | 503 when this node's TLSNotary service is off or not running; 500 |
+| `tlsnotary.getToken` | `{ tokenId }` or `{ txHash }` | `{ token }` | 400 without either; 404 when no token matches; 500 |
+| `tlsnotary.getTokenStats` | `{}` | `{ stats }` | 500 |
+| `requestTLSNproxy` | `{ tokenId, targetUrl, ... }`; `targetUrl` must start with `https://` | A proxy session for the signer. Body-bound signature naming this node required. | 401 without that signature; 400 for a missing `tokenId` or a non-https URL; 503 when this node serves no TLSNotary proxies |
+
+## L2PS
+
+On a network where fork `l2psGate` is active, every L2PS message answers 403 before it reads anything. On mainnet `l2psGate` has no activation height, so these messages are served.
+
+| Message | `data` | Answer | Errors |
+|---|---|---|---|
+| `getL2PSNonce` | `{ l2psUid, address }`; `address` is 64 hex digits | The account's last settled private transfer nonce in that subnet. Sign the next transfer with this + 1. | 400 for a bad `l2psUid` or `address`; 500 |
+| `getL2PSParticipationById` | `{ l2psUid }` | `{ participating, l2psUid, nodeIdentity }`: whether this node is a member of the subnet. | 400 without `l2psUid` |
+| `getL2PSMempoolInfo` | `{ l2psUid }` | `{ l2psUid, transactionCount, lastTimestamp, oldestTimestamp }` | 400 without `l2psUid`; 500 |
+| `getL2PSTransactions` | `{ l2psUid, cursor?, since_timestamp?, limit? }` | Encrypted transactions of the subnet, `limit` 1 to 1000 (default 500), with `nextCursor` and `hasMore`. | 400; 500 |
+| `getL2PSAccountTransactions` | `{ l2psUid, address, signature, timestamp, limit?, offset?, since? }` | The account's decrypted history in that subnet. | 403 when the signature does not verify; 400; 500 |
+
+## Atomic work
+
+Not active on mainnet: fork `atomicWork` has no activation height.
+
+| Message | `data` | Answer | Errors |
+|---|---|---|---|
+| `getAtomicWorkCapability` | `{}` | `{ advertised: false }` while `atomicWork` is not active; otherwise `{ advertised: true, capability, digest }`. | |
+| `getAtomicWorkReceipt` | `{ workId }` | The Work's committed receipt, the block it landed in and the slots it moved. | 400 without `workId`; 404 when this node holds no receipt; 500 |
+| `getAtomicWorkStatus` | `{ workId }` or `{ txHash }` | The Work's state, signed by this node, with `observedAtHeight`. | 400 without either; 500 |
+
+## Other
+
+| Message | `data` | Answer |
+|---|---|---|
+| `hots` | `{}` | A fixed greeting text. |
+
+## Removed messages
+
+- `getPeerIdentity`: removed. Use `GET /publickey` on [HTTP endpoints](/reference/http-endpoints).
+- `RELAY_TX`: removed. A node that is not a validator does not relay transactions; send them to a validator RPC.
+
+Both now answer 404 `Unknown message`.
+
+## Related pages
+
+- [RPC methods](/reference/rpc-methods)
+- [Finality read API](/integrate/finality-read-api)
+- [HTTP endpoints](/reference/http-endpoints)
+- [Signed requests](/reference/signed-requests)

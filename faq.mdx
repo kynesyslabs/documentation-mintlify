@@ -1,73 +1,71 @@
 ---
 title: "FAQ"
-description: "Frequently asked questions about the Demos Network, SDK, and getting started."
+description: "Short answers about the Demos network, the SDK, wallets, fees, nodes and validators, with links to the pages that cover each topic."
 icon: "circle-question"
 ---
 
-This page addresses the most commonly asked questions about the current status of the Demos Network.
+## The network
 
-## What You Can Do
+#### Which network and versions do these docs describe?
 
-#### How is Demos being rolled out?
+They describe the Demos beta mainnet, a node build after release `v1.0.0-rc.22` and the SDK `@kynesyslabs/demosdk` 4.0.33. See [Overview](/introduction/overview).
 
-Demos is being rolled out in 4 phases with a number of releases per phase.  You will find the most recent release note in the release note section.  For an outline of the 4 phases please review our [Road to the Omniweb](https://mirror.xyz/0x6C1c06BCBb5BB1Ebd3790c11069Dbd5712314512/xA4F_WBy17mjX0PEMh1y4vf1tz8xdTlvNU4j_ZqgEiE) article
+#### Where do I find the RPC URL, the explorer and the status page?
 
-#### How do I check the network status?
+The RPC URL is `https://omnipoint.demos.network/rpc`. The explorer is at [explorer.demos.network](https://explorer.demos.network) and the status page at [omnipoint.demos.network/status](https://omnipoint.demos.network/status). See [Networks and endpoints](/concepts/networks-and-endpoints).
 
-You can check the network status by heading to the [status page](https://status.demos.sh/).  You can view block and transaction data on our [explorer](https://explorer.demos.sh).
+#### Is there a faucet?
 
-#### How can I create a Demos wallet?
+Yes: [faucet.demos.network](https://faucet.demos.network). Fees on the beta mainnet are paid in testnet DEM, which has no market value.
 
-TBD
+## The SDK and wallets
 
-#### How do I download the SDK?
+#### How do I install the SDK?
 
-We recommend using [bun](https://bun.sh) as your package manager. All SDK examples are tested with bun.
+Run `npm install @kynesyslabs/demosdk@4.0.33`. Import `Demos` from `@kynesyslabs/demosdk/websdk`. In a browser, a bundler such as Vite loads the SDK's pre-bundled `browser` build, which needs no polyfills; see [SDK getting started](/sdk/getting-started).
 
-```bash
-bun add @kynesyslabs/demosdk@latest
-```
+#### How do I create a wallet?
 
-<Note>
-While `npm` and `yarn` are also supported, we strongly recommend using bun for the best development experience.
-</Note>
+Call `demos.newMnemonic()` to get a new recovery phrase, then `await demos.connectWallet(mnemonic)`. It returns the wallet's address. The [Quickstart](/introduction/quick-start) does this in step 2 and keeps the phrase out of the terminal.
 
-#### How do I download the node software?
+#### How do I connect a dApp to a browser wallet?
 
-The node software is available in the [node repository](https://github.com/kynesyslabs/node). The recommended way to run a node is via Docker Compose:
+Use the wallet provider API. See [Wallet provider API](/integrate/wallet-provider-api).
 
-```bash
-git clone https://github.com/kynesyslabs/node.git && cd node
-cp .env.example .env
-docker compose up
-```
+#### How do I send a transaction?
 
-See the [Project Setup](/cookbook/project-setup/overview) guides and the repository's `INSTALL.md` for the full walkthrough (Docker Compose and bare-metal tracks).
+Connect, connect a wallet, sign, have the node check it with `confirm()`, then broadcast it. The [Quickstart](/introduction/quick-start) sends DEM this way. Send transactions to a validator RPC; see [Networks and endpoints](/concepts/networks-and-endpoints).
 
-#### How can I become a validator?
+## Fees and units
 
-You can become a validator by running the node software and following the install instructions. Staking will be required in a later phase, initially no staking is required to enable faster onboarding and testing.
+#### What are DEM and OS?
 
-#### What are the requirements for running a Demos node?
+DEM is the unit you read; OS is the unit on the wire. 1 DEM = 1 000 000 000 OS. See [Fees and units](/concepts/fees-and-units).
 
-To run a Demos node the minimum requirements are:
+#### What does a DEM transfer cost?
 
-* 4GB RAM
-* 4 CPU cores (2GHz or higher)
-* Modern SSD storage
-* 200 Mbps internet connection
-* Ubuntu 22.04 LTS or a compatible Linux distribution
+Where the forks `gasFeeSeparation` and `feeBinding` are active, a transfer costs the amount plus a network fee and an RPC fee. With the default parameters each fee is 1 DEM. `confirm()` returns the exact fee before you broadcast; see [Fees and units](/concepts/fees-and-units).
 
-The recommended specifications are 8GB RAM or higher, 6 CPU cores, high-performance SSD storage, and a 1 Gbps internet connection.
+## Nodes and validators
 
-#### How can I make a transaction?
+#### How do I run a node?
 
-You can refer to the [Transactions](/sdk/websdk/transactions/overview) section on how to build transactions. At this stage you cannot forward transactions to public nodes, you are able to use the SDK locally and use the very same code once public RPCs are available.
+Run the released node image `ghcr.io/kynesyslabs/node` with Docker Compose, pinned by tag and digest, using the compose file from the same signed release tag. That is the only supported way to run a beta node. See [Install a node with Docker](/operators/install-docker).
 
-#### Is there a Faucet? How can I get DEM tokens?
+#### How do I become a validator?
 
-You can request Demos tokens at the [Demos Faucet](https://faucet.demos.sh/).
+On mainnet, a validator seat is backed by a Solana node NFT from an allowlist, not by a DEM stake: the seat transaction stakes 0 DEM. The forks `nftValidatorGating`, `tokenStakingGate` and `tokenStaking` are active from block 0 in the mainnet genesis. See [Validator seats](/operators/validator-seats).
 
-## What You Cannot Do (Yet)
+#### What happens when a validator unstakes?
 
-* XM and Web2 transactions are brittle as they are being constantly upgraded and improved
+On mainnet, once the unstake is in a block, the validator leaves the committee draw from the block after next and signs no more blocks. Its NFT stays bound to the seat for a 20-block lock. See [Validator seats](/operators/validator-seats).
+
+## Help and security
+
+#### How do I report a security issue?
+
+For the node, use [Report a vulnerability](https://github.com/kynesyslabs/node/security/advisories/new) on GitHub; only the maintainers see the report. For the SDK, email [security@kynesys.xyz](mailto:security@kynesys.xyz). Do not open a public issue, and do not test a vulnerability against mainnet or another operator's node.
+
+#### Where can I ask questions?
+
+Ask in [Discord](https://discord.gg/SdRqbKEcEJ) or email [info@kynesys.xyz](mailto:info@kynesys.xyz).

@@ -1,0 +1,356 @@
+---
+title: "Messaging quickstart"
+description: "Connect two peers to an L2PS messaging server with L2PSMessagingPeer, send an encrypted message and receive it."
+icon: "bolt"
+---
+
+By the end you have a script that registers a key with an L2PS messaging server, sends one AES-GCM encrypted message to a second peer, and receives it on the second peer.
+
+This page uses `L2PSMessagingPeer`. The last section covers the legacy `MessagingPeer`. To choose between them, read the [messaging overview](/sdk/messaging/overview).
+
+Tested with `@kynesyslabs/demosdk` 4.0.33 and Node.js 22.23.3 on 2026-12-15. The SDK side of these samples has not been run against a node.
+
+## What you need
+
+- **A node that runs the L2PS messaging server.** The operator set `L2PS_MESSAGING_ENABLED=true`, the port is reachable from your machine, and the node has loaded the subnet you will use. Ask the operator for the server URL and the subnet uid (`l2psUid`). The URL is not the RPC URL: the SDK connects to the messaging port directly. To run your own node for testing, see [Run a node to test against](#run-a-node-to-test-against).
+- **Node.js 22 or later, or a browser.** The SDK needs a global `WebSocket`. Node.js 20 has none.
+- **Two throwaway recovery phrases**, one for each peer. They need no balance. This tutorial sends no transaction from your wallet. The wallet only signs proof strings. The node signs the transaction it stores for each message, with all fee fields set to 0.
+- **A 32-byte key that both peers hold.** The SDK does not encrypt for `L2PSMessagingPeer`. This tutorial uses it as an AES-256-GCM key. Share it outside the messaging channel.
+
+## Steps
+
+<Steps>
+  <Step title="Install the SDK">
+    ```bash
+    npm install @kynesyslabs/demosdk@4.0.33
+    ```
+
+    Save the samples below as ES modules: use `.mjs` or `.ts` files in a project with `"type": "module"`. They use top-level `await`. Run `.ts` files with a TypeScript runner. Node.js 22.23.3 also runs them directly, by stripping the types.
+  </Step>
+
+  <Step title="Create two wallets">
+    Save this as `new-wallet.mjs`. It writes the recovery phrase to a file that only you can read, and prints only the address.
+
+    ```javascript
+    import { writeFileSync } from "node:fs"
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const name = process.argv[2]
+    if (!name) throw new Error("Usage: node new-wallet.mjs <name>")
+
+    const demos = new Demos()
+    const mnemonic = demos.newMnemonic()
+    await demos.connectWallet(mnemonic)
+
+    // The recovery phrase goes to a file only you can read. It is not printed.
+    writeFileSync(`${name}.phrase`, mnemonic, { mode: 0o600 })
+    console.log(`${name}: ${await demos.getEd25519Address()}`)
+    ```
+
+    ```bash
+    node new-wallet.mjs alice
+    node new-wallet.mjs bob
+    openssl rand -hex 32
+    ```
+
+    Each wallet prints an address (`0x` and 64 hex characters). The last command prints the shared 32-byte key as 64 hex characters.
+  </Step>
+
+  <Step title="Write the peer script">
+    Save this as `l2ps-peer.ts`. It reads its settings from environment variables.
+
+    ```typescript
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+    import { L2PSMessagingPeer } from "@kynesyslabs/demosdk/instant-messaging"
+    import type { SerializedEncryptedMessage } from "@kynesyslabs/demosdk/instant-messaging"
+
+    // Settings come from the environment. Nothing here is a real key.
+    const serverUrl = process.env.L2PS_MESSAGING_URL ?? "ws://localhost:3006"
+    const l2psUid = process.env.L2PS_UID
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    const messageKeyHex = process.env.MESSAGE_KEY_HEX // 64 hex characters: a 32-byte key both sides hold
+    const recipient = process.env.RECIPIENT_KEY // the other side's address (0x + 64 hex)
+
+    if (!l2psUid || !mnemonic || !messageKeyHex) {
+        throw new Error("Set L2PS_UID, DEMOS_MNEMONIC and MESSAGE_KEY_HEX")
+    }
+
+    // AES-256-GCM with a key the two sides share. The SDK does not encrypt for you.
+    const keyBytes = Uint8Array.from(messageKeyHex.match(/../g) ?? [], h => parseInt(h, 16))
+    const aesKey = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["encrypt", "decrypt"])
+
+    const toBase64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
+    const fromBase64 = (text: string) => Uint8Array.from(atob(text), c => c.charCodeAt(0))
+
+    async function encrypt(text: string): Promise<SerializedEncryptedMessage> {
+        const nonce = crypto.getRandomValues(new Uint8Array(12))
+        const data = await crypto.subtle.encrypt(
+            { name: "AES-GCM", iv: nonce },
+            aesKey,
+            new TextEncoder().encode(text),
+        )
+        return { ciphertext: toBase64(new Uint8Array(data)), nonce: toBase64(nonce) }
+    }
+
+    async function decrypt(message: SerializedEncryptedMessage): Promise<string> {
+        const data = await crypto.subtle.decrypt(
+            { name: "AES-GCM", iv: fromBase64(message.nonce) },
+            aesKey,
+            fromBase64(message.ciphertext),
+        )
+        return new TextDecoder().decode(data)
+    }
+
+    // The wallet only signs two proof strings. It sends no transaction.
+    const demos = new Demos()
+    await demos.connectWallet(mnemonic)
+    const publicKey = await demos.getEd25519Address()
+
+    const peer = new L2PSMessagingPeer({
+        serverUrl,
+        publicKey,
+        l2psUid,
+        // `raw: true` is needed: the proof strings start with "l2ps-im:", which
+        // signMessage refuses to sign unless you ask for the raw bytes.
+        signFn: message =>
+            demos.signMessage(message, { algorithm: "ed25519", raw: true }).then(s => s.data),
+    })
+
+    peer.onMessage(async incoming => {
+        console.log(`from ${incoming.from}:`, await decrypt(incoming.encrypted))
+    })
+    peer.onError(error => console.error("server error:", error.code, error.message))
+
+    const registered = await peer.connect()
+    console.log("registered as", registered.publicKey, "online peers:", registered.onlinePeers)
+
+    if (recipient) {
+        // A fresh id per message. Sending the same id to the same recipient again
+        // is treated as a resend of the first message.
+        const reply = await peer.send(recipient, await encrypt("hello"), crypto.randomUUID())
+        console.log("send result:", reply)
+    }
+
+    // Stay connected for RUN_SECONDS (default 30), then disconnect so the process exits.
+    setTimeout(() => peer.disconnect(), Number(process.env.RUN_SECONDS ?? 30) * 1000)
+    ```
+
+    `signFn` receives a string and returns a hex signature. `demos.signMessage(...)` returns `{ type, data }`, and `data` is the hex.
+  </Step>
+
+  <Step title="Start the receiver">
+    In the first terminal, run the script as alice. Replace `<uid>` with the subnet uid, `<64 hex characters>` with the shared key, and the URL with your node's messaging URL. Without `RECIPIENT_KEY` the script only listens.
+
+    ```bash
+    export L2PS_MESSAGING_URL="ws://localhost:3006"
+    export L2PS_UID="<uid>"
+    export MESSAGE_KEY_HEX="<64 hex characters>"
+    export DEMOS_MNEMONIC="$(cat alice.phrase)"
+    node l2ps-peer.ts
+    ```
+
+    The script prints `registered as <alice's key without 0x> online peers: []` and stays connected for 30 seconds. Start the sender within that time, or set `RUN_SECONDS` to a larger number.
+  </Step>
+
+  <Step title="Send from the second peer">
+    In the second terminal, use the same `L2PS_MESSAGING_URL`, `L2PS_UID` and `MESSAGE_KEY_HEX`. Use bob's phrase and set `RECIPIENT_KEY` to alice's address.
+
+    ```bash
+    export DEMOS_MNEMONIC="$(cat bob.phrase)"
+    export RECIPIENT_KEY="<alice's address from step 2>"
+    node l2ps-peer.ts
+    ```
+
+    Expected output on the sender:
+
+    ```text
+    registered as <bob's key without 0x> online peers: [ '<alice's key without 0x>' ]
+    send result: { messageHash: '<uuid>', l2psStatus: 'submitted' }
+    ```
+
+    Expected output on the receiver:
+
+    ```text
+    from <bob's key without 0x>: hello
+    ```
+
+    If alice is not connected, the sender gets `{ messageHash: '<uuid>', status: 'queued' }` instead. The node delivers a queued message when the recipient registers.
+  </Step>
+</Steps>
+
+The node returns keys in one form: lower case, without `0x`. The SDK accepts either form for keys you pass in.
+
+## What you did
+
+You registered a key with a subnet on a node by signing a proof string, encrypted a message yourself, and sent the ciphertext through the node. The node stored a copy, handed it to the recipient, and the recipient decrypted it.
+
+## Choose a `messageHash`
+
+`messageHash` is any string of up to 2048 bytes. The node uses it, with the subnet and both keys, to spot a resend. The node stores it as plain text. Use a random value such as `crypto.randomUUID()`, or another value that reveals nothing about the message. Reuse a value only to resend the same message.
+
+## Find a peer
+
+- `await peer.discover()` returns the keys of the peers online in your subnet.
+- `await peer.requestPublicKey(key)` takes a real key, not a name. It returns the key if that peer is online in your subnet, and `null` otherwise.
+
+## Read history
+
+`history()` returns the messages between you and one peer. Each call signs a fresh history proof.
+
+```typescript
+// Run after peer.connect(); `recipient` is the other side's key.
+const page = await peer.history(recipient, { limit: 10 })
+for (const m of page.messages) {
+    console.log(m.status, m.from, m.messageHash)
+}
+console.log("more:", page.hasMore)
+// For an older page, pass `before` with a timestamp: peer.history(recipient, { before })
+```
+
+`status` is `delivered`, `queued`, `sent` or `failed`.
+
+## Handle errors
+
+- When the node refuses a request, the awaited call rejects with the node's message. A bad register proof makes `connect()` reject with `Signature verification failed`.
+- `onError` receives errors that no waiting request owns: connection errors and unsolicited server errors. With nothing listening on the port, `onError` gets `INTERNAL_ERROR` with the message `WebSocket error`, and `connect()` rejects after 10 seconds with `Connection timeout (10s)`.
+- Calling `send()`, `history()` or `discover()` before `connect()` has finished fails with `Not registered. Call connect() first.`
+- Without `raw: true` in `signFn`, `signMessage` refuses to sign and `connect()` rejects with `Refusing to sign a message that is a transaction's signing preimage or another protocol message`.
+
+## Limits
+
+The node limits the frame size, the `ciphertext` size, the `messageHash` length, the queue per sender and per recipient, the send rate and the register frames. The values are in [Limits](/sdk/messaging/protocol#limits) on the protocol page.
+
+Over the send rate the node answers `RATE_LIMITED` with a retry time and keeps the socket open. A full recipient queue gives `QUEUE_FULL`.
+
+## Run a node to test against
+
+This is for the operator of a test node. It uses the Docker Compose stack of the node repository. Values come from the `.env` file next to `docker-compose.yml`, or from the defaults in that file.
+
+<Steps>
+  <Step title="Enable the server">
+    In `.env`, set `L2PS_MESSAGING_ENABLED=true`. It defaults to `false`. `L2PS_MESSAGING_PORT` defaults to `3006`. `L2PS_MESSAGING_BIND` defaults to `127.0.0.1`; set `0.0.0.0` only if SDK clients must reach the port directly. Then start the stack:
+
+    ```bash
+    docker compose up -d
+    ```
+  </Step>
+
+  <Step title="Create a subnet in the running container">
+    The script writes the subnet files into the running node container and restarts it, so start the node first. The container is named `demos-node` in `docker-compose.yml`, and the script's default is `demos-node-devnet`, so pass the name:
+
+    ```bash
+    ./scripts/l2ps-create-subnet.sh my_subnet --container demos-node
+    ```
+
+    The uid rules, the options and the prompts are on [Set up an L2PS subnet and the ZK keys](/operators/services/l2ps-and-zk).
+  </Step>
+
+  <Step title="Check the log">
+    When the node is back, the log shows:
+
+    ```text
+    [L2PS-IM] Messaging server started on port 3006
+    ```
+
+    ```bash
+    docker compose logs node | grep L2PS-IM
+    ```
+
+    If fork `l2psGate` is active, the node logs `[L2PS-IM] Messaging server not started: L2PS is off on this network (fork l2psGate)` instead.
+  </Step>
+</Steps>
+
+A node that has loaded a subnet refuses to boot without the settlement proving key and circuit, and logs `[BOOT] Refusing to start: this node is an L2PS subnet member but its settlement proving key or circuit is missing`. The Docker image builds them in. See [boot refusals](/reference/boot-refusals).
+
+From another machine the SDK accepts only `wss:`. With the Compose `proxy` profile, the stack's Caddy serves the messaging port under `/messaging/`. See [reverse proxy](/operators/services/reverse-proxy) and [Run the messaging servers](/operators/services/messaging-server).
+
+## Legacy: `MessagingPeer`
+
+`MessagingPeer` uses the signaling server (port 3005). The SDK encrypts for you: ML-KEM-768 and AES-256-GCM.
+
+Two limits apply:
+
+- The node must run the signaling server. See the [messaging overview](/sdk/messaging/overview).
+- `MessagingPeer` sends only to peers whose keys you pinned. Each side reads its own keys with `ownKeys()` and gives them to the other over a channel you trust.
+
+Save this as `legacy-peer.ts`. `MESSAGING_SEED_HEX` is a stored seed of 128 bytes (256 hex characters), for example from `openssl rand -hex 128`. The same seed gives the same keys on every run.
+
+```typescript
+import { MessagingPeer } from "@kynesyslabs/demosdk/instant-messaging"
+import type { MessagingPeerKeys } from "@kynesyslabs/demosdk/instant-messaging"
+import { ucrypto } from "@kynesyslabs/demosdk/encryption"
+
+// Settings come from the environment. Nothing here is a real key.
+const serverUrl = process.env.SIGNALING_URL ?? "ws://localhost:3005"
+const seedHex = process.env.MESSAGING_SEED_HEX // 256 hex characters (128 bytes), stored between runs
+const clientId = process.env.CLIENT_ID
+const peerId = process.env.PEER_ID
+const peerKeysJson = process.env.PEER_KEYS_JSON // the other side's output of "my keys"
+
+if (!seedHex || !clientId) {
+    throw new Error("Set MESSAGING_SEED_HEX and CLIENT_ID")
+}
+
+const toHex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("")
+const fromHex = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], h => parseInt(h, 16))
+
+// Derive every key type from one stored seed, so the keys you give your
+// peers stay the same from run to run.
+await ucrypto.generateAllIdentities(fromHex(seedHex))
+const kem = await ucrypto.getIdentity("ml-kem-aes")
+
+const peer = new MessagingPeer({
+    serverUrl,
+    clientId,
+    publicKey: kem.publicKey as Uint8Array,
+})
+
+// Hand these two keys to the peers that write to you, over a channel you trust.
+const own = await peer.ownKeys()
+console.log("my keys:", JSON.stringify({
+    encryptionKey: toHex(own.encryptionKey),
+    signingKey: toHex(own.signingKey),
+}))
+
+if (peerId && peerKeysJson) {
+    const parsed = JSON.parse(peerKeysJson) as { encryptionKey: string; signingKey: string }
+    const keys: MessagingPeerKeys = {
+        encryptionKey: fromHex(parsed.encryptionKey),
+        signingKey: fromHex(parsed.signingKey),
+    }
+    peer.pinPeer(peerId, keys)
+}
+
+peer.onMessage((message: unknown, fromId: string) => {
+    // Replies from the server (register, discover) reach this handler too,
+    // with an empty `fromId`. A message from a peer is bytes, not a string.
+    if (!fromId || !(message instanceof Uint8Array)) return
+    console.log(`from ${fromId}:`, new TextDecoder().decode(message))
+})
+peer.onError(error => console.error("error:", error.type, error.details))
+
+await peer.connect()
+
+const online = (await peer.discoverPeers()).filter(id => id !== clientId)
+console.log("other peers online:", online)
+
+if (peerId) {
+    await peer.sendMessage(peerId, "hello")
+}
+
+// Stay connected for RUN_SECONDS (default 30), then disconnect so the process exits.
+setTimeout(() => peer.disconnect(), Number(process.env.RUN_SECONDS ?? 30) * 1000)
+```
+
+- Run it once on each side with `CLIENT_ID` and a seed, read the `my keys:` line, then run it again with `PEER_ID` and `PEER_KEYS_JSON` set to the other side's line.
+- `discoverPeers()` includes your own id. The sample filters it out.
+- `onMessage` receives server replies as well as peer messages. The sample ignores calls with an empty `fromId`.
+- `sendMessage()` returns once the frame is written. A refusal, such as `PEER_NOT_FOUND` for an offline recipient, arrives in `onError`.
+- The SDK logs registration and discovery frames to the console.
+
+## Next pages
+
+- [Messaging overview](/sdk/messaging/overview): what each class encrypts and what the node records.
+- [Messaging protocol](/sdk/messaging/protocol): frames and error codes.
+- [Messaging API](/sdk/messaging/api-reference)
+- [Messaging FAQ](/sdk/messaging/faq)

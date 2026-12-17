@@ -1,0 +1,169 @@
+---
+title: "Utils, encryption and denomination"
+description: "DEM and OS conversion, address and nonce helpers, hashing, key handling and post-quantum crypto in @kynesyslabs/demosdk 4.0.33."
+icon: "wrench"
+---
+
+This page lists the exports of `@kynesyslabs/demosdk/utils`, `@kynesyslabs/demosdk/encryption` and the root `denomination` namespace in `@kynesyslabs/demosdk` 4.0.33, from the published type declarations.
+
+```javascript
+import { demToOs, osToDem } from "@kynesyslabs/demosdk/utils"
+import { Hashing, getUnifiedCryptoInstance } from "@kynesyslabs/demosdk/encryption"
+import { denomination } from "@kynesyslabs/demosdk"
+```
+
+There is no `@kynesyslabs/demosdk/denomination` subpath. The denomination errors and constants are only on the root `denomination` namespace. See [Subpaths and imports](/sdk/reference/overview).
+
+## DEM and OS
+
+1 DEM = 1 000 000 000 OS. Amounts on the wire are OS. For what the network charges, see [Fees and units](/concepts/fees-and-units).
+
+These functions are exported from both `./utils` and the root `denomination` namespace. They are the same functions.
+
+| Function | Signature | Returns |
+| --- | --- | --- |
+| `demToOs` | `demToOs(dem: number \| string): bigint` | OS. Underscores in a string are ignored. |
+| `osToDem` | `osToDem(os: bigint): string` | DEM as a decimal string with at least one fractional digit. |
+| `formatDem` | `formatDem(os: bigint): string` | `osToDem(os)` followed by `" DEM"`. |
+| `parseOsString` | `parseOsString(osString: string): bigint` | Parses a whole-number OS string. Surrounding spaces and leading zeros are accepted. |
+| `toOsString` | `toOsString(os: bigint): string` | The OS amount as a decimal integer string. |
+
+Errors:
+- `demToOs` with more than 9 decimal places: `DEM amount "<value>" exceeds maximum 9 decimal places`.
+- `demToOs` with a negative amount: `Negative amounts not allowed: <value>`.
+- `parseOsString` with a fraction, an exponent, a hex prefix or other text: `parseOsString: OS amounts must be whole numbers (base-10 integer strings); got "<value>"`.
+- `demToOs` or `parseOsString` with a string longer than 130 characters: `amount text is longer than 130 characters`.
+
+A JavaScript `number` cannot hold every 9-decimal value exactly. Pass DEM amounts to `demToOs` as strings.
+
+```javascript
+import { demToOs, osToDem, formatDem, parseOsString } from "@kynesyslabs/demosdk/utils"
+
+console.log(demToOs("1.5")) // 1500000000n
+console.log(demToOs("1.123456789")) // 1123456789n
+console.log(osToDem(1n)) // "0.000000001"
+console.log(osToDem(1_000_000_000n)) // "1.0"
+console.log(formatDem(1_500_000_001n)) // "1.500000001 DEM"
+console.log(parseOsString(" 00100 ")) // 100n
+```
+
+Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 20.20.0, no network, 2026-12-14.
+
+## The `denomination` namespace
+
+`denomination` is on the package root only: `import { denomination } from "@kynesyslabs/demosdk"`. Besides the five conversion functions above, it has:
+
+| Export | Kind | Value or signature |
+| --- | --- | --- |
+| `OS_DECIMALS` | constant | `9` |
+| `OS_PER_DEM` | constant | `1000000000n` |
+| `MIN_AMOUNT_OS` | constant | `1n` |
+| `ZERO_OS` | constant | `0n` |
+| `AMOUNT_TEXT_MAX` | constant | `130` |
+| `isGasFeeSeparationActive` | function | `(info: NetworkInfo \| null \| undefined): boolean`. `true` when `info.forks.gasFeeSeparation.activated` is `true`. |
+| `isNftValidatorGatingActive` | function | `(info: NetworkInfo \| null \| undefined): boolean`. `true` when `info.forks.nftValidatorGating.activated` is `true`. |
+| `serializeTransactionContent` | function | `(content: TransactionContent, isPostFork: boolean): string`. The JSON string the SDK hashes and signs. `isPostFork` selects the wire shape after or before fork `osDenomination`. |
+| `SubDemPrecisionError` | error class | Fields `amountOs`, `subDemRemainderOs`. |
+| `NetworkInfoUnavailableError` | error class | Field `rpcUrl`. |
+| `NetworkFeeUnavailableError` | error class | Field `rpcUrl`. |
+
+Pass the answer of `demos.getNetworkInfo()` to the two fork checks. See [Read the chain](/sdk/read-the-chain).
+
+The three error classes are reachable only as `denomination.SubDemPrecisionError`, `denomination.NetworkInfoUnavailableError` and `denomination.NetworkFeeUnavailableError`. `./utils` and `./websdk` do not export them. For when the SDK throws each one, see [SDK errors](/sdk/errors).
+
+```javascript
+import { denomination } from "@kynesyslabs/demosdk"
+
+try {
+  // code that signs a transaction
+} catch (err) {
+  if (err instanceof denomination.NetworkInfoUnavailableError) {
+    console.log("no answer from", err.rpcUrl)
+  }
+}
+```
+
+## Other `./utils` exports
+
+| Export | Signature | Notes |
+| --- | --- | --- |
+| `validateEd25519Address` | `(address: string): boolean` | `true` for `0x` followed by 64 hex characters, any case. |
+| `normalizeHexAddress` | `(address: string): string` | `0x` and lowercase hex. The node refuses a transaction that names an account in anything other than lowercase hex, so use this on addresses you take from users. |
+| `assertValidNonce` | `(nonce: number): number` | Throws `Invalid nonce: expected a non-negative integer, got <value>`. |
+| `resolveNonce` | `(customNonce: number \| undefined, fetchCurrent: () => Promise<number>, reserve?: () => Promise<number>): Promise<number>` | Returns `customNonce` if given, else `reserve()` if given, else `fetchCurrent() + 1`. The SDK builders use it. |
+| `sleep` | `(time: number): Promise<void>` | Waits `time` milliseconds. |
+| `assertTimerDelay` | `(time: number, label?: string): number` | Throws `RangeError` `<label> must be a finite number of milliseconds from 1 to 2147483647, got <value>`. `label` defaults to `"delay"`. |
+| `MAX_TIMER_DELAY_MS` | constant | `2147483647` |
+| `serializeUint8Array` | `(u8: Uint8Array): string` | Base64. |
+| `deserializeUint8Array` | `(base64: string): Uint8Array` | |
+| `dataManipulation` | namespace | `ObjectToHex(obj): Promise<string>`, `HexToObject(hex): Promise<any>`, `ForgeToHex(buf)`, `HexToForge(hex)`, `copyCreate(obj)` (a copy through `JSON.parse(JSON.stringify(obj))`). |
+
+`sleep` throws the same `RangeError` as `assertTimerDelay` for 0, a negative value, `NaN`, `Infinity` or a value above `MAX_TIMER_DELAY_MS`.
+
+## `./encryption`
+
+| Export | Kind | Notes |
+| --- | --- | --- |
+| `Hashing` | class | `Hashing.sha256(message: string, encoding?: "utf8" \| "raw"): string` (hex, no `0x`; `encoding` defaults to `"utf8"`); `Hashing.sha3_256(message: Uint8Array \| string): string` (hex, no `0x`); `Hashing.sha3_512(message): Uint8Array` (64 bytes). |
+| `UnifiedCrypto` | class | One key store per instance id. Algorithms: `"ed25519"`, `"falcon"`, `"ml-dsa"` for signing; `"ml-kem-aes"`, `"rsa"` for encryption. |
+| `getUnifiedCryptoInstance` | function | `(instanceId: string, masterSeed?: Uint8Array): UnifiedCrypto`. Returns the instance with that id, and creates it on first use. |
+| `ucrypto` | object | Forwards to the `UnifiedCrypto` instance with id `"default"`. A `Demos` instance does not use it: each `Demos` has its own instance, in `demos.crypto`. |
+| `Cryptography` | class | Static ed25519 and RSA helpers on node-forge keys: `new`, `newFromSeed`, `sign`, `verify`, `save`, `saveToHex`, `saveEncrypted`, `load`, `loadEncrypted`, `loadFromHex`, `loadFromBufferString`, `ed25519.sign`, `ed25519.verify`, `rsa.encrypt`, `rsa.decrypt`. |
+| `PQC` | namespace | `PQC.Enigma`: ML-DSA and Falcon signing, ML-KEM key encapsulation and ML-KEM with AES encryption. |
+| `FHE` | namespace | `FHE.default`: a class that holds encryption parameters. |
+| `zK` | namespace | `zK.identity`: `ZKIdentity`, `CommitmentService`, `ProofGenerator`, `ZK_ATTESTATION_CONTEXT`, `attestationContextSignal`. `zK.interactive`: `Prover`, `Verifier`. See [ZK identity](/sdk/identities/zk-identity). |
+| `uint8ArrayToHex` | function | `(bytes: Uint8Array): string`, with `0x`. |
+| `hexToUint8Array` | function | `(hexString: string): Uint8Array`. Accepts a `0x` prefix. |
+
+### `UnifiedCrypto` members
+
+| Member | Signature |
+| --- | --- |
+| `generateIdentity` | `(algorithm, masterSeed?: Uint8Array): Promise<void>` |
+| `generateAllIdentities` | `(masterSeed?: Uint8Array): Promise<void>` |
+| `getIdentity` | `(algorithm): Promise<{ publicKey, privateKey, genKey? }>` |
+| `sign` | `(algorithm: "ed25519" \| "falcon" \| "ml-dsa", data: Uint8Array): Promise<signedObject>` |
+| `verify` | `(signedObject): Promise<boolean>` |
+| `encrypt` | `(algorithm: "ml-kem-aes" \| "rsa", data: Uint8Array, peerPublicKey: Uint8Array): Promise<encryptedObject>` |
+| `decrypt` | `(encryptedObject): Promise<Uint8Array>` |
+| `ensureSeed`, `deriveSeed` | Seed handling. |
+| `getId` | `(): string` |
+| `UnifiedCrypto.getInstance` | `(instanceId?: string, masterSeed?: Uint8Array): UnifiedCrypto` |
+| `UnifiedCrypto.getInstanceIds` | `(): string[]` |
+| `UnifiedCrypto.removeInstance` | `(instanceId: string): boolean` |
+| `UnifiedCrypto.supportedPQCAlgorithms` | `["falcon", "ml-dsa"]` |
+
+To encrypt with `"ml-kem-aes"`, both the sender's and the receiver's instance need an `"ml-kem-aes"` identity.
+
+```javascript
+import { getUnifiedCryptoInstance, Hashing } from "@kynesyslabs/demosdk/encryption"
+
+const alice = getUnifiedCryptoInstance("alice")
+const bob = getUnifiedCryptoInstance("bob")
+await alice.generateIdentity("ed25519")
+await alice.generateIdentity("ml-kem-aes")
+await bob.generateIdentity("ml-kem-aes")
+
+const message = new TextEncoder().encode("hello")
+
+const signed = await alice.sign("ed25519", message)
+console.log(await alice.verify(signed)) // true
+
+const bobKeys = await bob.getIdentity("ml-kem-aes")
+const encrypted = await alice.encrypt("ml-kem-aes", message, bobKeys.publicKey)
+const plain = await bob.decrypt(encrypted)
+console.log(new TextDecoder().decode(plain)) // "hello"
+
+console.log(Hashing.sha256("hello"))
+// 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+```
+
+Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 20.20.0, no network, 2026-12-14.
+
+For signing transactions with a post-quantum key, see [Post-quantum cryptography](/sdk/post-quantum-cryptography).
+
+## Related pages
+
+- [Fees and units](/concepts/fees-and-units)
+- [WebSDK reference](/sdk/reference/websdk)
+- [SDK errors](/sdk/errors)

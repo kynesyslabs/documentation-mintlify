@@ -1,0 +1,232 @@
+---
+title: "Send a private transfer with L2PS"
+description: "Build, encrypt and submit a DEM transfer inside an L2PS subnet, then read it back."
+icon: "shield-halved"
+---
+
+An L2PS subnet is a group of nodes that share one AES-256 key. A private transfer moves DEM from your account to another account. You send it encrypted to the subnet's member nodes. They collect transfers into batches and prove each batch. Validators then apply the batch's balance changes on L1 against that proof.
+
+On mainnet, L2PS is on and settlement is the only way a private transfer moves value (fork `l2psSettlement`, from block 0). See [L2PS](/protocol/l2ps) for how subnets and settlement work.
+
+## What other people can see
+
+The SDK and the node handle a transfer like this:
+
+- The receiver, the amount and the fee are inside the ciphertext. Outside it they appear only as a Poseidon commitment.
+- The outer transaction is public. It names you as the sender: `from`, `from_ed25519_address` and `to` are all your address. It also carries the subnet uid, your L2PS nonce and the ciphertext.
+- The SDK pads the plaintext with spaces to a multiple of 1024 bytes before it encrypts it, so the ciphertext length does not show the length of the amount.
+- When a batch settles, the L1 balance of each account in it changes. L1 balances are public.
+- Everyone who holds the subnet key can decrypt every transfer in the subnet, including the subnet's member nodes.
+
+## Before you start
+
+- SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 20.19.0 or later.
+- A wallet loaded with `connectWallet(mnemonic)`. Settlement needs an ed25519 wallet, which is the default.
+- The subnet's uid, its key (64 hex characters) and its IV (hex). The subnet's operator gives them to you. Anyone with the key can read the subnet's transfers, so keep it out of your code and your logs.
+- The RPC URL of a node that is a member of the subnet. Other nodes cannot decrypt the transfer and refuse it.
+- An L1 balance that covers the amount and the fee of every transfer you have waiting to settle, in all subnets. Each transfer pays a settlement fee of at least the native transfer fee. With the mainnet rules that is 2 DEM per transfer, in testnet DEM. See [Fees and units](/concepts/fees-and-units).
+
+## Send a transfer
+
+<Steps>
+  <Step title="Load the subnet key">
+    ```typescript
+    import { L2PS } from "@kynesyslabs/demosdk/l2ps"
+
+    const uid = process.env.L2PS_UID
+    const keyHex = process.env.L2PS_KEY_HEX // 64 hex characters
+    const ivHex = process.env.L2PS_IV_HEX
+    if (!uid || !keyHex || !ivHex) throw new Error("Set L2PS_UID, L2PS_KEY_HEX and L2PS_IV_HEX")
+
+    const subnet = await L2PS.create(keyHex, Buffer.from(ivHex, "hex").toString("binary"))
+    subnet.setConfig({ uid, config: { created_at_block: 0, known_rpcs: [] } })
+
+    console.log("subnet", subnet.getConfig().uid)
+    console.log("key fingerprint", await subnet.getKeyFingerprint())
+    ```
+    `L2PS.create` takes the key as 64 hex characters or as a 32-byte binary string. It takes the IV as a binary string, exactly as the subnet's files hold it, so convert hex first, as shown.
+
+    Call `setConfig` with the subnet's uid. Without it, `encryptTx` labels the payload with `getId()`, the SHA-256 hash of the key, and the members do not recognise it.
+
+    `getKeyFingerprint()` returns the first 16 hex characters of that hash. Compare it with the operator's to check that you hold the same key.
+  </Step>
+  <Step title="Build, encrypt, sign and submit the transfer">
+    ```typescript
+    import { L2PS, buildSettledL2PSTransfer } from "@kynesyslabs/demosdk/l2ps"
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const rpc = process.env.DEMOS_RPC // a node that is a member of the subnet
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    const to = process.env.DEMOS_TO
+    const uid = process.env.L2PS_UID
+    const keyHex = process.env.L2PS_KEY_HEX
+    const ivHex = process.env.L2PS_IV_HEX
+    if (!rpc || !mnemonic || !to || !uid || !keyHex || !ivHex) {
+        throw new Error("Set DEMOS_RPC, DEMOS_MNEMONIC, DEMOS_TO, L2PS_UID, L2PS_KEY_HEX and L2PS_IV_HEX")
+    }
+
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(mnemonic)
+
+    const subnet = await L2PS.create(keyHex, Buffer.from(ivHex, "hex").toString("binary"))
+    subnet.setConfig({ uid, config: { created_at_block: 0, known_rpcs: [rpc] } })
+
+    // 1. The transfer, with its settlement commitment, signed by you.
+    const amount = 1_000_000_000n // 1 DEM in OS
+    const inner = await buildSettledL2PSTransfer(demos, { to, amount, l2psUid: uid })
+    const fee = BigInt(inner.content.data[1].settlement.fee)
+    console.log("L2PS nonce", inner.content.nonce, "amount", amount, "OS", "fee", fee, "OS")
+
+    // 2. Encrypt it for the subnet.
+    const encrypted = await subnet.encryptTx(inner)
+
+    // 3. Put the ciphertext in an outer transaction and sign it.
+    const outer = await demos.tx.prepare()
+    outer.content.type = "l2psEncryptedTx"
+    outer.content.to = encrypted.content.to
+    outer.content.amount = 0
+    outer.content.data = encrypted.content.data
+    outer.content.nonce = inner.content.nonce
+    outer.content.timestamp = Date.now()
+    const signed = await demos.sign(outer)
+
+    // 4. Confirm, then broadcast.
+    const validity = await demos.confirm(signed)
+    if (!validity.response?.data?.valid) {
+        throw new Error(`refused: ${validity.response?.data?.message}`)
+    }
+    const sent = await demos.broadcast(validity)
+    if (sent.result !== 200) throw new Error(`not accepted: ${JSON.stringify(sent.response)}`)
+    console.log("submitted", signed.hash)
+    ```
+    What each step does:
+
+    1. `buildSettledL2PSTransfer` builds the transfer as a native send and signs it. It adds `data[1].settlement`: the fee, a random salt, the commitment and your signature over `l2ps-settlement:v2:<chainId>:<l2psUid>:<commitment>`. Its `nonce` is your next L2PS nonce in this subnet.
+    2. `encryptTx` encrypts the signed transfer with AES-GCM and a fresh 12-byte nonce. It returns a wrapper of type `l2psEncryptedTx` with `signature: null`. You cannot submit that wrapper as it is.
+    3. The outer transaction copies `to` and `data` from the wrapper, sends `amount: 0`, and uses the transfer's L2PS nonce. `demos.sign` signs it with your wallet.
+    4. `confirm` asks the node to check it, and `broadcast` submits it. `broadcast` does not throw when the node refuses; check `result`.
+  </Step>
+  <Step title="Check it worked">
+    ```typescript
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const rpc = process.env.DEMOS_RPC // a node that is a member of the subnet
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    const uid = process.env.L2PS_UID
+    if (!rpc || !mnemonic || !uid) throw new Error("Set DEMOS_RPC, DEMOS_MNEMONIC and L2PS_UID")
+
+    const demos = new Demos()
+    await demos.connect(rpc)
+    const address = await demos.connectWallet(mnemonic)
+
+    console.log("settled L2PS nonce", await demos.getL2PSNonce(address, uid))
+
+    const page = await demos.getL2PSHistory(uid, { limit: 50 })
+    for (const tx of page.transactions) {
+        console.log(tx.timestamp, tx.status, tx.from, "->", tx.to, tx.amount, "OS")
+    }
+    console.log("more pages:", page.hasMore)
+    ```
+    When the transfer's batch has settled, `getL2PSNonce` returns the transfer's nonce, and the receiver's L1 balance has changed. The history comes from the node's `l2ps_transactions` table and shows each transfer's `status`, one of `pending`, `batched`, `confirmed` or `failed`. The node's queue (the `l2ps_mempool` table) has seven statuses; see [L2PS subnets and settlement](/protocol/l2ps#transfer-statuses).
+  </Step>
+</Steps>
+
+## Options of buildSettledL2PSTransfer
+
+`buildSettledL2PSTransfer(demos, { to, amount, l2psUid, fee?, nonce?, chainId?, settle?, innerSignatureDomain? })`
+
+| Option | Default | Notes |
+|---|---|---|
+| `to` | required | The receiver's address. |
+| `amount` | required | OS, as a `bigint`. A `number` throws. |
+| `l2psUid` | required | The subnet uid. |
+| `fee` | the fee the SDK puts on a native send for the connected node | OS. A lower fee throws, because settlement would refuse it. |
+| `nonce` | your next L2PS nonce in this subnet | See [Nonces](#nonces). |
+| `chainId` |  | The chain id for the transfer. |
+| `settle` | `true` | `false` builds the old transfer format, for networks without `l2psSettlement`. Mainnet refuses it. |
+| `innerSignatureDomain` | `"l2ps"` on mainnet | `"l2ps"` signs the transfer under `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>`, valid only in this subnet. `"l1"` signs it like an L1 transaction. |
+
+Connect with the intended `expectedChainId` before building a settled transfer.
+
+## Nonces
+
+Private transfers use an L2PS nonce for each subnet, separate from your L1 nonce. An L1 send does not wait for a private transfer, and the other way round.
+
+- `await demos.getL2PSNonce(address, l2psUid)` returns the nonce of your last settled transfer in that subnet, or 0. Your next transfer uses that value plus 1. Any node can answer it.
+- The nonce moves when the transfer's batch settles, not when a member accepts the transfer.
+- A member accepts a transfer whose nonce is above your settled L2PS nonce and at most 18 above it.
+- With `demos.enableAutoNonce()`, `buildSettledL2PSTransfer` counts L2PS nonces itself, per subnet. After a refusal, call `demos.resetNonce(address, l2psUid)`.
+
+## Batches and fees
+
+- A batch proof holds up to 9 transfers. A block holds up to 20 settlement batches.
+- Each transfer pays its own settlement fee, from your L1 balance, when its batch settles. The default is the native transfer fee.
+
+## If it fails
+
+The node refuses a transfer when:
+
+- it has no `data[1].settlement`. The message starts `old-format L2PS transfer: the l2psSettlement fork requires data[1].settlement { fee, salt, commitment, signature }`. Build it with `buildSettledL2PSTransfer`.
+- the settlement signature does not verify for the sender;
+- its fee is below the native transfer fee;
+- its nonce is already spent, or a transfer with the same nonce is already queued;
+- its nonce is more than 18 above your settled L2PS nonce;
+- your L1 balance does not cover it together with your other transfers waiting to settle;
+- the node is not a member of the subnet.
+
+The SDK throws before it signs anything when the wallet is not ed25519 (`L2PS settlement needs an ed25519 wallet`), when `amount` is not an OS `bigint`, or when the chain id does not match the one you pinned at `connect`.
+
+## Read a subnet transaction
+
+`await subnet.decryptTx(tx, { chainId })` decrypts an `l2psEncryptedTx` and returns the inner transaction. Get `chainId` from `(await demos.getNetworkInfo()).chainId`.
+
+`decryptTx` throws when:
+
+- the transaction was encrypted for another subnet uid;
+- the AES-GCM tag does not verify;
+- the inner transaction does not match its hash, is not signed, or is not signed by the key in its `content.from`.
+
+On mainnet, transfers are signed under a chain-bound domain. Without `chainId`, `decryptTx` checks only the older bare-hash signature, so it throws for them. Add `requireL2psDomain: true` to accept only signatures made for this subnet.
+
+`decryptTx` does not check `content.from_ed25519_address`. If you need the account address, check that it matches `content.from`.
+
+## Payload format
+
+The wrapper's `data` is `["l2psEncryptedTx", payload]`, where `payload` has:
+
+| Field | Content |
+|---|---|
+| `l2ps_uid` | The subnet uid from `setConfig`, or `getId()` when no config is set. |
+| `encrypted_data` | The ciphertext, base64. |
+| `tag` | The AES-GCM tag, base64. |
+| `original_hash` | The hash of the inner transaction. |
+| `nonce` | The 12-byte AES-GCM nonce, base64. It is new for every call and is also bound into the tag. |
+
+Payloads that older SDKs wrote have no `nonce`. For those, `decryptTx` uses the IV you passed to `L2PS.create`. New payloads do not use the IV.
+
+To encrypt other data with the subnet key, use `subnet.encryptBytes(bytes)` and `subnet.decryptBytes(payload)`. The payload has `l2ps_uid`, `ciphertext`, `tag` and `nonce`.
+
+Use `getId()` to read an instance's id. `L2PS.getInstance(id)`, `L2PS.hasInstance(id)`, `L2PS.getInstances()` and `L2PS.removeInstance(id)` manage the instances a process holds.
+
+## Read your history
+
+`demos.getL2PSHistory(l2psUid, { limit, offset, since })` returns your transfers in a subnet, newest first.
+
+- It reads only the connected wallet's history. Passing another `address` throws.
+- The request carries your signature over `getL2PSHistory:<l2psUid>:<address>:<timestamp>`. The node accepts it for 5 minutes from `timestamp`, so a computer whose clock is off by more gets a 401.
+- `limit` defaults to 100; the node caps it at 1000. `since` returns only transfers newer than that millisecond timestamp.
+- Ask a node that is a member of the subnet. It answers from its own copy.
+
+Each entry has `hash`, `encrypted_hash`, `l1_batch_hash`, `l1_block_number`, `type`, `from`, `to`, `amount` (OS), `status`, `timestamp` and `execution_message`. The page has `count` and `hasMore`.
+
+## For node operators
+
+A node that has joined a subnet refuses to start when its settlement prover does not start. See [Set up an L2PS subnet and the ZK keys](/operators/services/l2ps-and-zk).
+
+## Related pages
+
+- [L2PS](/protocol/l2ps): subnets and settlement.
+- [Fees and units](/concepts/fees-and-units)
+- [L2PS reference](/sdk/reference/l2ps)
+- [SDK errors](/sdk/errors)

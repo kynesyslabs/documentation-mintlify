@@ -1,19 +1,18 @@
 ---
-title: "Transactions"
-icon: "money-check-pen"
-description: "Learn about transaction types and patterns in the Demos network"
+title: "Transaction recipes"
+description: "Recipes that send a transaction with the Demos SDK."
+icon: "wallet"
 ---
 
-# Transactions
-
-### Table of contents
+Each recipe is one complete task with `@kynesyslabs/demosdk@4.0.33`. Both recipes send a real transaction and need a funded wallet.
 
 <CardGroup cols={2}>
-  <Card title="Cross-chain Transactions" icon="link" href="/sdk/cookbook/transactions/crosschain-transaction">
-    Learn how to perform cross-chain transactions
+  <Card title="Send DEM" icon="wallet" href="/sdk/cookbook/transactions/native-transactions">
+    Send DEM (native transfer).
   </Card>
-
-  <Card title="Native Transactions" icon="coins" href="/sdk/cookbook/transactions/native-transactions">
-    Understanding native transactions
+  <Card title="Cross-chain transaction" icon="link" href="/sdk/cookbook/transactions/crosschain-transaction">
+    Relay a signed transaction to another chain (XM). Needs a node with XM switched on.
   </Card>
 </CardGroup>
+
+The shortest way to send DEM is one call: `demos.transferAndWait(to, amount)`. It signs, confirms, broadcasts and waits for the transaction to be included.

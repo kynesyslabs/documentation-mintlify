@@ -1,62 +1,102 @@
 ---
-title: "Web2"
-description: "The Web2 proxy system allows you to make HTTP requests through the Demos network. Requests are verified by a network of attestation nodes, ensuring da..."
+title: "Web2 data: DAHR and TLSNotary"
+description: "Two ways to record evidence of a web response on Demos: DAHR, where the node you connect to fetches the URL and you store the hashes in a transaction, and TLSNotary, where your browser proves a TLS session and the chain verifies the proof."
 icon: "spider-web"
 ---
 
-# Web2
+Demos has two ways to put evidence of an HTTPS response on chain. With DAHR (Data Agnostic HTTPS Relay), the node you are connected to fetches the URL for you, and you record what it returned in a transaction. With TLSNotary, your browser takes part in the TLS session with a notary, and the chain verifies the resulting proof when you store it.
 
-### What is Web2 Proxy?
+## DAHR
 
-The Web2 proxy system allows you to make HTTP requests through the Demos network. Requests are verified by a network of attestation nodes, ensuring data integrity and reliability. The system provides:
+### How it works
 
-* Secure proxy requests through the Demos network
-* Session-based request handling
-* Support for all standard HTTP methods
-* Custom header and payload support
+1. `demos.web2.createDahr()` opens a session on the node you are connected to. It sends no transaction. You can reuse the session for many requests.
+2. `startProxy({ url, method, options })` asks that node to fetch the URL. The node returns `status`, `statusText`, `headers`, `data` (the body), `responseHash` (SHA-256 of the body, hex), `responseHeadersHash`, and `requestHash` when the request had a body.
+3. The SDK then builds a `web2Request` transaction with the request and the result, signs it with your wallet, confirms it and broadcasts it. `startProxy` resolves with the result and its `txHash`.
+4. The node that receives the broadcast checks the result in the transaction.
+5. Validators that put the transaction in a block do not fetch the URL. A `web2Request` transaction changes no state except the sender's nonce and balance (the fee).
 
-### Basic Example
+### Trust model
 
-```typescript
-import { Demos } from "@kynesyslabs/demosdk/websdk"
+The node you are connected to is the attester. It is the only party that fetches the URL. The chain records the hashes that node returned, in a transaction you sign and pay for. A reader of the chain trusts that node for the content.
 
-// Connect to demos and set up identity
-const demos = new Demos()
-await demos.connect("http://localhost:53550")
-await demos.connectWallet(mnemonic)
+### What is public
 
-// Create and use proxy
-const dahr = await demos.web2.createDahr()
-const response = await dahr.startProxy({
-    url: "https://api.example.com",
-    method: "GET",
-})
-```
+The `web2Request` transaction is public. It holds:
 
-### Key Features
+- the URL (the SDK removes any `#fragment`) and the method;
+- the request headers you set, plus `Content-Type: application/json` when the SDK adds it for an object payload;
+- the status, status text and response headers (without `Set-Cookie`);
+- the hashes, the session id and a timestamp.
 
-* Session Management: Each proxy request is handled through a dedicated session
-* Method Support: GET, POST, PUT, PATCH, DELETE
-* Custom Headers: Add your own headers to requests
-* Payload Support: Send data with your requests
-* Authorization: Include authorization tokens when needed
+The response body and the request body are not in the transaction; only their hashes are. The `options.authorization` token is not in the transaction. The node you are connected to sees the full request, the token and the full response.
 
-### Choosing Between DAHR and TLSNotary
+### Requests
 
-The Demos Web2 system offers two complementary methods for web attestation:
+- **Methods.** The SDK type allows `GET`, `POST`, `PUT`, `DELETE` and `PATCH`.
+- **Body.** `options.payload` is sent as the request body. The node drops the body for `GET` and `DELETE`.
+- **Tokens.** Pass a bearer token as `options.authorization`, without the `Bearer ` prefix. The node sends it as `Authorization: Bearer <token>`.
+- **Credential headers.** Keep credentials out of request headers and URLs; use `options.authorization` for bearer tokens.
+- **Status.** Only 2xx answers are attested. The node does not follow redirects, so a 3xx answer is refused too. Set `allowNonSuccessStatus: true` in the `startProxy` parameters to record a non-2xx answer; the setting is part of the signed transaction.
+- **URLs.** `http` and `https` only, with no `user:password@` part. The node refuses `localhost`, loopback, private and link-local targets, and URLs longer than 4096 characters once normalised.
 
-<CardGroup cols={2}>
-  <Card title="DAHR" icon="rocket" href="/sdk/web2/dahr-api-reference/overview">
-    **Fast proxied requests** with hash attestation. Best for general API calls where speed matters. Response hashes are stored on-chain.
-  </Card>
-  <Card title="TLSNotary" icon="shield-check" href="/sdk/web2/tlsnotary/overview">
-    **Cryptographic proofs** from TLS sessions. Best for confidential data requiring verifiable attestation with selective disclosure.
-  </Card>
-</CardGroup>
+### Limits
 
-| Feature | DAHR | TLSNotary |
-|---------|------|-----------|
-| Speed | ~500ms | 2-5s |
-| Cost | Gas only | 1+ DEM + gas |
-| Privacy | Hash attestation | Zero-knowledge possible |
-| Best for | General APIs | Confidential data |
+Each node sets its own limits. These are the defaults; the node's operator can change them with the listed variables. A caller is the client address for a proxy call and the sender for a transaction.
+
+| Limit | Variable | Default |
+|---|---|---|
+| Session lifetime after its last use | `WEB2_SESSION_TTL_MS` | `900000` (15 minutes) |
+| Sessions per caller | `WEB2_MAX_SESSIONS_PER_CALLER` | `16`; the next `createDahr` closes the caller's least recently used session |
+| Sessions per node | `WEB2_MAX_SESSIONS_TOTAL` | `1024`; then `createDahr` gets 429 |
+| Fetches running at once, per caller | `WEB2_MAX_INFLIGHT_PER_CALLER` | `2` |
+| Fetches started per minute, per caller | `WEB2_MAX_FETCHES_PER_MINUTE_PER_CALLER` | `10` |
+| Response bytes per hour, per caller | `WEB2_MAX_BYTES_PER_HOUR_PER_CALLER` | `104857600` (100 MiB) |
+| Fetches running at once, per node | `WEB2_MAX_INFLIGHT_TOTAL` | `32` |
+| Largest response | `WEB2_MAX_RESPONSE_BYTES` | `10485760` (10 MiB) |
+| Time to fetch | none | 30 seconds |
+
+Over a cap, the node answers with result `429` and `{ error: "WEB2_FETCH_LIMITED", reason, retryAfterSeconds }`.
+
+An operator can switch DAHR off with `WEB2_ENABLED=false`. That node answers 403 `Web2 (DAHR) requests are disabled on this node (WEB2_ENABLED=false)`, and `createDahr` throws `Failed to create proxy session`.
+
+### Cost
+
+`createDahr` sends no transaction. Each `startProxy` sends one `web2Request` transaction and pays its fee from your wallet, so you need a funded wallet. `startProxy` does not show the fee before it pays. See [Fees and units](/concepts/fees-and-units).
+
+`demos.run.attest.dahr({ url, method, options })` opens a new session and runs one `startProxy`. The `maxFee` and `confirm` options of `demos.run` do not apply to it.
+
+## TLSNotary
+
+Your browser runs a TLS session with the target site, with a notary taking part in it. The node relays the encrypted bytes between your browser and the site. The notary co-signs the session. Your browser builds a presentation that reveals chosen parts of the transcript. When you store it, the network verifies it.
+
+- **What is public.** What you reveal is stored on chain. By default that includes the response body.
+- **Cost.** 1 DEM for the request and 1 DEM plus 1 DEM per started 1024 characters of proof for the store, plus each transaction's fee.
+- **Runtime.** Browser or Web Worker only.
+
+See the [TLSNotary overview](/sdk/web2/tlsnotary/overview) for the flow, the limits and the mainnet status.
+
+## Compared
+
+| | DAHR | TLSNotary |
+|---|---|---|
+| Who fetches | The node you are connected to | Your browser, through a node relay, with a notary |
+| What the network checks | The receiving node compares the result with its own fetch | Nodes verify the presentation when you store it |
+| What goes on chain | URL, method, headers, status and hashes | The revealed transcript; by default the response body |
+| What it costs | One `web2Request` transaction fee per request | Request and store charges, plus transaction fees |
+
+## What it does not do
+
+- DAHR does not prove that the site sent the response. It records what one node says the site sent.
+- DAHR gives no privacy from the node you use. That node sees the request, the token and the response.
+- DAHR does not store the response body, and does not follow redirects.
+- TLSNotary is selective disclosure by revealed byte ranges. It is not a zero-knowledge proof, and what you reveal is public.
+
+## Related pages
+
+- [DAHR quickstart](/sdk/web2/quick-start)
+- [DAHR reference](/sdk/web2/dahr-reference)
+- [TLSNotary overview](/sdk/web2/tlsnotary/overview)
+- [Web2 proxy (DAHR)](/operators/services/web2-proxy)
+- [Fees and units](/concepts/fees-and-units)
+- [SDK errors](/sdk/errors)

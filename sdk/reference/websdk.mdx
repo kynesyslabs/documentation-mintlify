@@ -1,0 +1,318 @@
+---
+title: "WebSDK: Demos and DemosTransactions"
+description: "Members of the Demos class and the DemosTransactions functions in @kynesyslabs/demosdk 4.0.33, with signatures, defaults and errors."
+icon: "code"
+---
+
+This page lists the public members of `Demos` and `DemosTransactions` in `@kynesyslabs/demosdk` 4.0.33, from the published type declarations (`build/websdk/demosclass.d.ts`, `build/websdk/DemosTransactions.d.ts`). Members whose name starts with `_` are internal and are not listed. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+
+```javascript
+import { Demos, DemosTransactions } from "@kynesyslabs/demosdk/websdk"
+```
+
+The package root has no `Demos`. See [Subpaths and imports](/sdk/reference/overview).
+
+Amounts on the wire are in OS. 1 DEM = 1 000 000 000 OS. See [Fees and units](/concepts/fees-and-units).
+
+## Create an instance
+
+| Member | Signature | Notes |
+| --- | --- | --- |
+| constructor | `new Demos()` | Creates an instance with no node and no wallet. |
+| `Demos.instance` | `static get instance(): Demos` | A shared instance, created on first access. The `demos` export of `./websdk` is this instance. |
+| `Demos.start` | `static start(rpc_url, wallet?, walletOptions?, connectOptions?): Promise<Demos>` | Calls `start` on `Demos.instance`. |
+| `start` | `start(rpc_url: string, wallet?: string, walletOptions?, connectOptions?): Promise<this>` | Runs `connect(rpc_url, connectOptions)`, then `connectWallet(wallet, walletOptions)` if `wallet` is given. Passing `Uint8Array` seed bytes is deprecated. |
+| `connect` | `connect(rpc_url: string, options?: { expectedChainId?: number }): Promise<boolean>` | Sends one GET to `rpc_url`. Returns `true` and sets `connected` only on HTTP 200. |
+| `disconnect` | `disconnect(): void` | Clears the node URL, the local nonce counters and the wallet keys. Sets `crypto` to `null`. |
+| `connected` | `boolean` | `true` after a successful `connect`. |
+| `toJSON` | `toJSON(): { algorithm, connected, walletConnected, dual_sign }` | What `JSON.stringify(demos)` prints. It holds no key material. |
+
+`connect` throws:
+- `connect: expectedChainId must be a non-negative integer` when `expectedChainId` is not a non-negative safe integer.
+- `connect: the node answered HTTP <status>, so the connection was not established` for any status other than 200.
+- `GET <url> failed: ...` when the request fails, for example `connect ECONNREFUSED`.
+
+Set `expectedChainId` on each connection used to sign transactions. For chain ids, see [Networks and endpoints](/concepts/networks-and-endpoints).
+
+## Wallet
+
+| Member | Signature | Notes |
+| --- | --- | --- |
+| `newMnemonic` | `newMnemonic(strength?: 128 \| 256): string` | Default 128 bits: 12 words. 256 bits: 24 words. |
+| `connectWallet` | `connectWallet(mnemonic: string, options?: { algorithm?, dual_sign? }): Promise<string>` | Returns the address: `0x` and 64 hex characters. `algorithm` defaults to `"ed25519"`; `dual_sign` defaults to `false`. Passing `Uint8Array` seed bytes is deprecated and gives a different address. |
+| `connectWalletFromPrivateKey` | `connectWalletFromPrivateKey(privateKeyHex: string, options?): Promise<string>` | Takes 64 hex characters, with or without `0x`. The SDK uses them as a master seed and derives the keypair from it, so the result is not the ed25519 key of another tool. |
+| `walletConnected` | `get walletConnected(): boolean` | |
+| `getAddress` | `getAddress(): string` | The public key of the connected wallet as `0x` hex. |
+| `getEd25519Address` | `getEd25519Address(): Promise<string>` | The ed25519 address, also when the wallet signs with a post-quantum algorithm. |
+| `keypair` | `get keypair(): { publicKey: Uint8Array; privateKey: Uint8Array }` | The keys of the connected wallet's algorithm. |
+| `algorithm` | `SigningAlgorithm` | `"ed25519"`, `"falcon"` or `"ml-dsa"`. |
+| `dual_sign` | `boolean` | Adds the ed25519 signature next to the post-quantum one, for post-quantum keys not linked to the ed25519 address. |
+| `crypto` | `UnifiedCrypto` | The key store of this instance. See [Utils, encryption and denomination](/sdk/reference/utils-and-encryption). |
+| `generateMuid` | `generateMuid(): string` | 52 random hex characters. |
+
+Errors:
+- `connectWallet("")`: ``Master seed is required. Use `demos.newMnemonic()` to generate a new mnemonic.``
+- A string that is not a valid English BIP-39 phrase: `Invalid recovery phrase: not a valid English BIP-39 mnemonic. ...`
+- A phrase with non-canonical characters, such as full-width letters: `Invalid recovery phrase: it contains non-canonical characters ...`
+- `connectWalletFromPrivateKey` with the wrong length: `connectWalletFromPrivateKey: expected a 32-byte key as 64 hex chars (optionally 0x-prefixed).`
+- `getAddress()` with no wallet: `[REQUIRED] Wallet not connected`.
+
+```javascript
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+const demos = new Demos()
+const mnemonic = process.env.DEMOS_MNEMONIC ?? demos.newMnemonic()
+
+const address = await demos.connectWallet(mnemonic)
+console.log(address === demos.getAddress()) // true
+
+const signature = await demos.signMessage("hello", { personal: true })
+console.log(signature.type) // "ed25519"
+
+const valid = await demos.verifyMessage("hello", signature.data, address, {
+  personal: true,
+})
+console.log(valid) // true
+```
+
+Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 20.20.0, no network, 2026-12-14.
+
+## Messages
+
+| Member | Signature | Notes |
+| --- | --- | --- |
+| `signMessage` | `signMessage(message: string \| Buffer, options?: { algorithm?, personal?, raw? }): Promise<{ type, data }>` | `algorithm` defaults to the wallet's. Without `personal`, it signs the bytes as given. With `personal: true`, it signs `\x19Demos Signed Message:\n<byte length><message>`. |
+| `verifyMessage` | `verifyMessage(message, signature: string, publicKey: string, options?: { algorithm?, personal?, raw? }): Promise<boolean>` | Use the same `personal` value that signed. |
+
+`signMessage` refuses, unless you pass `raw: true`, a message whose bytes are a transaction's signing preimage or another protocol message. Use `personal: true` for any message a third party gives you.
+
+## Native transfers
+
+| Member | Signature | Notes |
+| --- | --- | --- |
+| `pay` | `pay(to: string, amount: number \| bigint, options?: { nonce? }): Promise<Transaction>` | Builds and signs. It does not send. `bigint` is OS; `number` is DEM and deprecated. |
+| `transfer` | same as `pay` | Alias of `pay`. |
+| `payAndWait` | `payAndWait(to, amount, options?: { nonce?, timeoutMs?, pollIntervalMs?, failFastOnBroadcastError? })` | Runs `pay`, `confirm`, then `broadcastAndWait`. Returns `{ hash, broadcast, status }`. |
+| `transferAndWait` | same as `payAndWait` | Alias of `payAndWait`. |
+
+Defaults for `payAndWait` are those of `broadcastAndWait`. `pay` throws `[REQUIRED] Wallet not connected` without a wallet. For a full walkthrough, see [Send DEM](/sdk/transactions/send).
+
+## Build, sign and submit
+
+| Member | Signature | Notes |
+| --- | --- | --- |
+| `sign` | `sign(raw_tx: Transaction, options?: { nonce?, l2ps?: { uid, chainId } }): Promise<Transaction>` | Signs a transaction you built. Needs a connected node: it reads the chain head as the reference block. |
+| `confirm` | `confirm(transaction: Transaction): Promise<RPCResponseWithValidityData>` | Asks the node to validate the transaction and quote its fee (`confirmTx`). It sends nothing to the chain. |
+| `broadcast` | `broadcast(validationData): Promise<RPCResponse>` | Submits the confirmed transaction once (`broadcastTx`). Check `result === 200`. |
+| `broadcastAndWait` | `broadcastAndWait(validationData, opts?: { timeoutMs?, pollIntervalMs?, failFastOnBroadcastError?, waitForResultCommitment? })` | Broadcasts, then polls `getTransactionStatus` until the state is `included` or `failed`. |
+| `store` | `store(bytes: Uint8Array, options?: { nonce? }): Promise<Transaction>` | Builds and signs a `storage` transaction. |
+| `storagePrograms.sign` | `(payload: StorageProgramPayload, options?: { nonce? }) => Promise<Transaction>` | Builds and signs a `storageProgram` transaction. See [Storage](/sdk/reference/storage). |
+| `storagePrograms.read` | `(address: string) => Promise<StorageProgramResponse>` | GET `/storage-program/<address>`. The node answers it as an anonymous read (public programs only). See [Storage](/sdk/reference/storage). |
+| `xm.createPayload` | `(xm_payload: XMScript, keypair?) => Promise<Transaction>` | Builds a `crosschainOperation` transaction. See [Cross-chain](/sdk/reference/xm). |
+
+`broadcastAndWait` defaults: `timeoutMs` 60000, `pollIntervalMs` 500, `failFastOnBroadcastError` false, `waitForResultCommitment` false. It throws:
+- `BroadcastTimeoutError` when no terminal state arrives before the timeout.
+- `[Broadcast] node refused the transaction (txHash=<hash>): ...` when the node refuses the broadcast.
+- `BroadcastFailedError` when `failFastOnBroadcastError` is true and the request never reached the node (`ECONNREFUSED`, `ENOTFOUND`, `EAI_AGAIN`).
+
+`confirm` throws `[Confirm] Transaction is not valid: <message>` when the node answers that the transaction is not valid. A valid answer from `confirm` is not a balance check for non-native transaction types. `broadcast` throws `[Broadcast] Transaction is not valid: <message>` if you pass it a refused `confirm` answer.
+
+The fee quote is in the `confirm` answer. `totalFeeOs(validityData)` from `./websdk` returns it in OS as a `bigint`.
+
+The next sample reads three environment variables: `DEMOS_RPC` (optional), `DEMOS_MNEMONIC` (the recovery phrase of a throwaway wallet) and `DEMOS_TO` (the receiving address).
+
+```javascript
+import { Demos, totalFeeOs } from "@kynesyslabs/demosdk/websdk"
+import { demToOs, osToDem } from "@kynesyslabs/demosdk/utils"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+const amount = demToOs("1")
+const signed = await demos.pay(process.env.DEMOS_TO, amount)
+const validity = await demos.confirm(signed)
+
+const fee = totalFeeOs(validity)
+console.log("amount:", amount, "OS =", osToDem(amount), "DEM")
+console.log("fee:", fee, "OS =", osToDem(fee), "DEM")
+
+const { hash, status } = await demos.broadcastAndWait(validity)
+console.log(hash, status.state)
+```
+
+This sample sends a transaction and spends testnet DEM. Use a throwaway wallet. See [Wallets and keys](/sdk/wallets-and-keys).
+
+## Low-level calls
+
+| Member | Signature | Notes |
+| --- | --- | --- |
+| `nodeCall` | `nodeCall<T>(message: string, args?: unknown): Promise<T>` | Sends a nodeCall and returns the inner `response`. |
+| `call` | `call(method: string, message?, data?, extra?, sender?, receiver?, options?: { signal? })` | Sends an RPC request. Every method except `nodeCall` is signed; without a wallet it throws `Error: Wallet not connected! ...`. |
+| `rpcCall` | `rpcCall(request: RPCRequest, isAuthenticated?: boolean, retries?: number, sleepTime?: number, allowedErrorCodes?: number[], options?: { signal? })` | Defaults: `isAuthenticated` false, `retries` 0, `sleepTime` 250. Retries apply to non-200 results, never to a transaction broadcast. |
+| `bodyBoundNodeCall` | `bodyBoundNodeCall(message: string, data?: Record<string, unknown>): Promise<RPCResponse>` | A nodeCall signed over its exact body for the connected node. Sent once. See [Signed requests](/reference/signed-requests). |
+
+`nodeCall`, `call` and `rpcCall` do not throw when the node cannot be reached. They return `{ result: 500, response: <error>, require_reply: false, extra: null }`. Check `result` before you use the answer. For the list of nodeCalls, see [Node calls](/reference/node-calls).
+
+## Read the chain
+
+| Member | Signature | Returns |
+| --- | --- | --- |
+| `getLastBlockNumber` | `(): Promise<number>` | The head height. |
+| `getLastBlockHash` | `(): Promise<string \| null>` | The head hash. |
+| `getBlocks` | `(start?: number \| "latest", limit?: number): Promise<Block[]>` | |
+| `getBlockByNumber` | `(blockNumber: number): Promise<Block>` | |
+| `getBlockByHash` | `(blockHash: string): Promise<Block>` | |
+| `getTxByHash` | `(txHash?: string): Promise<Transaction>` | |
+| `getTransactions` | `(start?: number \| "latest", limit?: number): Promise<RawTransaction[]>` | |
+| `getTransactionHistory` | `(address: string, type?: TransactionContent["type"] \| "all", options?: { start?, limit? }): Promise<Transaction[]>` | `type` defaults to `"all"`. |
+| `getMempool` | `(): Promise<Transaction[]>` | |
+| `getPeerlist` | `(): Promise<IPeer[]>` | |
+| `getAddressInfo` | `(address: string): Promise<AddressInfo \| null>` | `balance` is a `bigint` in OS. |
+| `getNetworkParameters` | `(): Promise<NetworkParameters \| null>` | |
+| `getNetworkInfo` | `(): Promise<NetworkInfo \| null>` | Fork status. See [Read the chain](/sdk/read-the-chain). |
+
+`getLastBlockNumber`, `getLastBlockHash`, `getBlocks`, `getBlockByNumber`, `getBlockByHash` and `getTxByHash` throw `<method>: the node returned an error envelope (result <code>): ...` when the node cannot be reached or answers with an error.
+
+`getAddressInfo` does not throw when the node cannot be reached. It returns the error envelope with `balance: 0n`. Check that `pubkey` is a string before you trust the balance. The sample reads `DEMOS_RPC` (optional) and `DEMOS_ADDRESS`:
+
+```javascript
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { osToDem } from "@kynesyslabs/demosdk/utils"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const demos = new Demos()
+await demos.connect(rpc)
+
+const head = await demos.getLastBlockNumber()
+const info = await demos.getAddressInfo(process.env.DEMOS_ADDRESS)
+if (!info || typeof info.pubkey !== "string") {
+  throw new Error("no answer from the node")
+}
+console.log(head, osToDem(info.balance), "DEM")
+```
+
+## Nonces
+
+| Member | Signature | Notes |
+| --- | --- | --- |
+| `getAddressNonce` | `(address: string): Promise<number>` | The confirmed nonce: the highest nonce the chain has included for the address. Throws `getAddressNonce: node returned no valid nonce for ...` when the answer is not a non-negative integer. |
+| `getNextNonce` | `(address: string): Promise<number>` | `getAddressNonce(address) + 1`. |
+| `waitForNonce` | `(address: string, target: number, opts?: { timeoutMs?, pollIntervalMs? }): Promise<number>` | Polls until the confirmed nonce reaches `target`. Defaults: 60000 ms and 500 ms. Throws `waitForNonce: nonce for <address> did not reach <target> within <ms>ms (...)`. |
+| `enableAutoNonce` | `(): void` | Builders take nonces from a local counter per address, seeded once from the node. Off by default. |
+| `disableAutoNonce` | `(): void` | Turns the counter off and clears it. |
+| `autoNonceEnabled` | `get autoNonceEnabled(): boolean` | |
+| `resetNonce` | `(address?: string, l2psUid?: string): void` | The next send reseeds from the node. No argument: every address. |
+| `getL2PSNonce` | `(address: string, l2psUid: string): Promise<number>` | The nonce of the last private transfer the address settled in that subnet. See [L2PS](/sdk/reference/l2ps). |
+| `getL2PSHistory` | `(l2psUid: string, options?: L2PSHistoryOptions): Promise<L2PSHistoryPage>` | See [L2PS](/sdk/reference/l2ps). |
+
+Every builder takes an optional `nonce`. If you leave it out, the builder resolves it. For the nonce rules the node applies, see [How a transaction works](/sdk/transactions/overview).
+
+## Validators
+
+| Member | Signature | Returns |
+| --- | --- | --- |
+| `getValidatorInfo` | `(address: string): Promise<ValidatorInfo \| null>` | `null` if the address never was a validator. |
+| `getValidators` | `(blockNumber?: number): Promise<ValidatorInfo[]>` | The validators the node records at that block. When the node cannot be reached, the error envelope comes back instead of an array. |
+| `getValidatorByMint` | `(mint: string): Promise<ValidatorInfo \| null>` | The validator whose seat the Solana NFT mint backs. |
+| `getStakedAmount` | `(address: string): Promise<string>` | The staked amount as a decimal string. `"0"` when the address has no validator record, and for any answer that is not a string. |
+
+See [Validator seats](/operators/validator-seats).
+
+## Finality and proofs
+
+These calls throw instead of returning an error envelope. A node refusal throws `NodeCallError` (fields `method`, `result`, `reason`, `response`, `extra`). A transport failure throws `TransportError`. With no node connected they throw `[REQUIRED] Not connected to a node`. They return what the connected node answers; they do not check a signature, a hash or a Merkle path.
+
+| Member | Signature | Returns |
+| --- | --- | --- |
+| `getChainIdentity` | `(): Promise<ChainIdentity>` | The chain id and genesis hashes the node enforces. |
+| `getFinalizedHead` | `(): Promise<FinalizedHead>` | The finalized head with its signatures. |
+| `getBlockSegment` | `(from: number, to: number): Promise<BlockSegment>` | Signed headers from `from` to `to`. |
+| `getValidatorSet` | `(blockNumber: number): Promise<ValidatorSet>` | The validator set after that block. |
+| `getTransactionStatus` | `(hash: string): Promise<TransactionStatus>` | A hash the node does not hold throws `NodeCallError` with `result` 404. |
+| `getTransactionProof` | `(hash: string): Promise<TransactionProof>` | |
+| `getStorageProof` | `(storageAddresses: string[], blockNumber?: number): Promise<StorageProof>` | |
+| `getStorageProgramLimits` | `(): Promise<StorageProgramLimits>` | |
+
+## Governance
+
+<Warning>
+Not active on mainnet: fork `networkGovernance` has no activation height.
+</Warning>
+
+| Member | Signature |
+| --- | --- |
+| `getActiveProposals` | `(): Promise<NetworkUpgradeProposal[]>` |
+| `getProposalVotes` | `(proposalId: string): Promise<ProposalVoteInfo \| null>` |
+| `getUpgradeHistory` | `(): Promise<NetworkUpgradeProposal[]>` |
+
+## Other members
+
+| Member | Notes |
+| --- | --- |
+| `run` | One call per transaction type: `pay`, `transfer`, `attest`, `tokens`, `storage`, `escrow`, `validator`, `governance`, `xm`, `bridge`, `demoswork`, `ipfs`, `d402`, `contracts`. It confirms and broadcasts within a fee cap (`DEFAULT_MAX_FEE_DEM` is 5). `tokens`, `escrow`, `ipfs` and `contracts` build transaction types the network does not accept. At this build the node refuses a `demoswork` script built with SDK 4.0.33 at broadcast; see [DemosWork](/sdk/demoswork/overview). See [Send transactions in one call with demos.run](/sdk/transactions/programmatic). |
+| `tx` | The `DemosTransactions` functions, with `tx.sign(raw_tx)` bound to this instance. |
+| `DemosTransactions`, `transactions` | The `DemosTransactions` object. Kept for old code; use `tx`. |
+| `web2` | `createDahr()`, `getTweet(url)`, `getDiscordMessage(url)`, `getDomainProof(url)`. See [DAHR reference](/sdk/web2/dahr-reference). |
+| `tlsnotary` | `tlsnotary(config?): Promise<TLSNotary>`. See [TLSNotary](/sdk/reference/tlsnotary). |
+| `DemosWebAuth` | The `DemosWebAuth` class. |
+| `skeletons` | Empty request and transaction shapes. |
+
+## Deprecated and not served
+
+| Member | Status |
+| --- | --- |
+| `getPeerIdentity` | Deprecated. The node does not serve `getPeerIdentity`, so the call throws. Use `GET /publickey`; see [HTTP endpoints](/reference/http-endpoints). |
+| `getAllTxs` | Deprecated. Same as `getTransactions("latest", 50)`. |
+| `ipfs.quote` | Sends the nodeCall `ipfsQuote`, which the node does not serve. The network does not accept `ipfs` transactions. |
+
+## DemosTransactions
+
+`DemosTransactions` is a plain object of functions. Most take the `Demos` instance as an argument. The builders resolve the nonce when you leave out `options.nonce`, and throw `[REQUIRED] Wallet not connected` without a wallet.
+
+| Function | Signature | Notes |
+| --- | --- | --- |
+| `empty` | `(): Transaction` | A blank transaction: empty `type`, `nonce` 0, `amount` 0. |
+| `prepare` | `(data?: any): Promise<Transaction>` | |
+| `pay` | `(to, amount: number \| bigint, demos, options?: { nonce? }): Promise<Transaction>` | Signed `native` transfer. |
+| `transfer` | same as `pay` | |
+| `atomicWork` | `(payload: AtomicWorkPayload, demos, options?: { nonce? }): Promise<Transaction>` | Signed `atomicWork` transaction. |
+| `sign` | `(raw_tx, keypair, options: { algorithm, chainId?, referenceBlock }): Promise<Transaction>` | Low-level signing. `demos.sign` fills these for you. |
+| `signWithAlgorithm` | `(data: string, keypair, options: { algorithm }): Promise<{ type, data }>` | Throws `Unsupported algorithm: <name>`. |
+| `confirm` | `(transaction, demos): Promise<RPCResponseWithValidityData>` | Same as `demos.confirm`. |
+| `broadcast` | `(validationData, demos): Promise<RPCResponse>` | Same as `demos.broadcast`. |
+| `broadcastAndWait` | `(validationData, demos, opts?)` | Same as `demos.broadcastAndWait`. |
+| `store` | `(bytes: Uint8Array, demos, options?: { nonce? }): Promise<Transaction>` | Signed `storage` transaction. |
+| `createL2PSHashUpdate` | `(l2psUid, consolidatedHash, transactionCount, demos, options?: { nonce? }): Promise<Transaction>` | Signed `l2ps_hash_update` transaction. |
+| `stake` | `(amount: string, connectionUrl: string, demos, options?: { nonce?, nft? }): Promise<Transaction>` | Signed `validatorStake`. Under `nftValidatorGating` (from block 0 on mainnet) `amount` must be `"0"` and the stake that creates the seat carries `options.nft`. Otherwise it throws `Stake amount must be greater than 0` for zero. See [Validator seats](/operators/validator-seats). |
+| `unstake` | `(demos, options?: { nonce? }): Promise<Transaction>` | Signed `validatorUnstake`. |
+| `validatorExit` | `(demos, options?: { nonce? }): Promise<Transaction>` | Signed `validatorExit`. |
+| `challengeValidator` | `(validator, evidenceTx, proofTx, demos, options?: { nonce? }): Promise<Transaction>` | Signed `validatorChallenge`. Throws `validatorChallenge needs nftValidatorGating active on the network; this network refuses the transaction type` when the fork is not active. |
+| `proposeNetworkUpgrade` | `(params: { proposalId, proposedParameters, rationale, effectiveAtBlock }, demos, options?): Promise<Transaction>` | Not active on mainnet: fork `networkGovernance` has no activation height. |
+| `voteOnUpgrade` | `(proposalId: string, approve: boolean, demos, options?): Promise<Transaction>` | Not active on mainnet: fork `networkGovernance` has no activation height. |
+
+For staking and exits, see [Validator seats](/operators/validator-seats).
+
+## Other exports of `./websdk`
+
+| Export | Kind |
+| --- | --- |
+| `demos` | The shared `Demos.instance`. |
+| `TransportError`, `NodeCallError`, `BroadcastFailedError`, `BroadcastTimeoutError`, `BroadcastOutcomeUnknownError`, `FeeCapExceededError` | Error classes. See [SDK errors](/sdk/errors). |
+| `totalFeeOs`, `DEFAULT_MAX_FEE_DEM`, `createProgrammaticTx`, `runProgrammaticTx`, `createProgrammaticContext` and the `create*Namespace` functions | The `run` facade. |
+| `XMTransactions`, `prepareXMPayload`, `prepareXMScript` | Cross-chain builders. See [Cross-chain](/sdk/reference/xm). |
+| `GCRGeneration`, `HandleNativeOperations`, `VALIDATOR_SEAT_TX_TYPES`, `isGaslessTxType` | State-edit generation. |
+| `DemosWebAuth`, `RSA` | Key helpers. |
+| `DemosTokens`, `createTokensClient` | Token builders. The network does not accept token transaction types. |
+| `RubicBridge` | See [Bridge](/sdk/reference/bridge). |
+| `personalMessagePreimage`, `DEMOS_MESSAGE_PREFIX` | The prefixed message format of `signMessage({ personal: true })`. |
+| `bodyBoundAuthHeaders`, `httpAuthMessage`, `audienceKey` | Signed request headers. See [Signed requests](/reference/signed-requests). |
+| `sha256`, `bufferize`, `required`, `_required`, `forgeToString`, `stringToForge`, `uint8ArrayToHex`, `hexToUint8Array`, `skeletons` | Helpers. |
+
+## Related pages
+
+- [Subpaths and imports](/sdk/reference/overview)
+- [Send DEM](/sdk/transactions/send)
+- [Read the chain](/sdk/read-the-chain)
+- [SDK errors](/sdk/errors)

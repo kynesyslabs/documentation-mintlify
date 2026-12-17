@@ -1,0 +1,144 @@
+---
+title: "Signed requests"
+description: "The auth headers a Demos node reads, the two signed forms, the exact message each one signs, and which RPC calls and HTTP routes need the body-bound form."
+icon: "fingerprint"
+---
+
+Written from `src/libs/network/` of the node, in a build after `v1.0.0-rc.22`, and from `@kynesyslabs/demosdk@4.0.33`.
+
+A client proves which key sends a request by adding auth headers to it. The node reads the same headers on every route. It accepts two forms: the **timestamp form**, which signs the identity and a time, and the **body-bound form**, which also signs the exact body, the network and, optionally, the node the request is for. Some calls accept only the body-bound form.
+
+## Headers
+
+| Header | Value | Form |
+|---|---|---|
+| `identity` | `ed25519:<public key hex>`. A value with no `algorithm:` prefix is read as an ed25519 public key. The SDK writes the key with a `0x` prefix. | both |
+| `signature` | Hex of the ed25519 signature over the UTF-8 bytes of the message below. | both |
+| `timestamp` | Milliseconds since the Unix epoch, as a decimal string. | both |
+| `body-hash` | SHA-256 of the exact body bytes, 64 lowercase hex characters. Its presence selects the body-bound form. | body-bound |
+| `audience` | Public key of the node the request is for: lowercase hex, no `0x`. | body-bound, optional |
+
+The node verifies a signature only when both `identity` and `signature` are present. An `identity` header alone proves nothing, and the request counts as unsigned.
+
+## Timestamp form
+
+Headers: `identity`, `signature`, `timestamp`.
+
+The signed message is the hex SHA-256 of `<identity>:<timestamp>`:
+
+```text
+sha256_hex("ed25519:0x<public key hex>:<timestamp>")
+```
+
+Rules:
+
+- On mainnet the node requires this form, or the body-bound form, for every signed request from block 0 (fork `nonceEnforcement`). A signature over the bare public key with no `timestamp` header is refused.
+- The timestamp must be within 5 minutes of the node's clock, before or after.
+
+The SDK's `rpcCall` and `call` send this form for every signed call. Calls that need the body-bound form refuse it.
+
+## Body-bound form
+
+Headers: `identity`, `signature`, `timestamp`, `body-hash`, and `audience` when the call must name the node.
+
+Use `bodyBoundAuthHeaders` to create authentication headers for the request body and intended node.
+
+Rules:
+
+- The body the node receives must hash to `body-hash`. Send the body as the exact bytes you hashed.
+- The timestamp must be within 5 minutes of the node's clock, before or after.
+- Generate fresh authentication headers for each request, including retries.
+- The node refuses a body-bound request dated before the node last started.
+- With `audience`, the node serves the request only if the key named is its own. Send the request to the node whose key you signed for. A URL that spreads requests over several nodes can deliver it to another node, which refuses it.
+- `audience` without `body-hash` is refused.
+
+## Calls that need the body-bound form
+
+| Call | Needs | If the request does not meet it |
+|---|---|---|
+| Peer methods `hello_peer`, `mempool`, `consensus_routine` (node to node) | body-bound form with `audience` | `401`, `<method> requires a body-bound signature`, or `<method> must be signed for this node: name its public key as the audience` |
+| SUDO methods `rate-limit/unblock`, `getCampaignData`, `awardPoints` | body-bound form with `audience`, signed by the genesis `sudoPubkey`; see below | `401` with the same texts as peer methods |
+| `nodeCall` message `requestTLSNproxy` | body-bound form with `audience` | `401`, `requestTLSNproxy requires a body-bound signature naming this node as the audience` |
+| Storage program reads that check an ACL: `nodeCall` messages `getStorageProgram`, `getStorageProgramAll`, `getStorageProgramFields`, `getStorageProgramFieldType`, `getStorageProgramItem`, `getStorageProgramValue`, `getStorageProgramsByOwner`, `hasStorageProgramField`, `searchStoragePrograms`; `gcr_routine` methods `getStorageProgram`, `getStorageProgramsByOwner`, `searchStoragePrograms`; every `GET /storage-program/...` route | body-bound form with `audience`; on `GET` routes, signed over the empty body | the read is served as anonymous: public programs only |
+| Any other signed call | timestamp form or body-bound form | — |
+
+### SUDO calls
+
+A SUDO call also passes these checks:
+
+- The signer is the `sudoPubkey` of the network's genesis.
+- Its timestamp is later than the timestamp of the last SUDO call this node accepted. The node keeps that value on disk next to its identity file, so the rule holds across restarts. A call that fails it gets `401` with a message that starts `sudo call dated`.
+- Its timestamp is at most 5 seconds ahead of the node's clock.
+
+Each node keeps its own record, so call each node separately, with a request signed for that node.
+
+## Refusals from the auth check
+
+When a signature fails a rule above, the node answers HTTP `401` with this body:
+
+```json
+{ "error": "Invalid signature", "details": "<reason>" }
+```
+
+On mainnet (`nonceEnforcement` from block 0), a request that sends `identity` and `signature` but no `timestamp` gets the reason `Missing timestamp header — update your SDK (auth now requires a timestamp-bound signature)`.
+
+On the RPC route (`POST /`), a body that does not match `body-hash` gets `401` with `{ "error": "Request body does not match the signed body hash" }`.
+
+## Tools
+
+- **`bodyBoundAuthHeaders`**, exported from `@kynesyslabs/demosdk/websdk`, returns the five headers for a body. It takes `genesisHash`, `identity`, `body`, `sign`, and optionally `audience` and `timestamp`. Without `timestamp` it uses the current time, raised by 1 ms if needed so that no two requests from one process carry the same value. `httpAuthMessage` and `audienceKey` from the same entry point return the message and the normalised audience.
+- **`demos.bodyBoundNodeCall(message, data)`** sends one `nodeCall` in the body-bound form with `audience`. It reads the node's public key and genesis block hash from the connected RPC URL, signs with the wallet's ed25519 key, and sends the request once, with no retry. It needs `demos.connect()` and `demos.connectWallet()` first. A refusal by the auth check (for example HTTP `401`) throws an error that carries the node's reason. A refusal by the call's handler comes back as the reply's `result` code and `response`.
+- **`scripts/sudo-call.ts`** in the node repository signs and sends a SUDO method call for the holder of the sudo key. It runs with Bun. It takes `--rpc`, `--method`, optional `--params` (JSON), and the recovery phrase from `SUDO_MNEMONIC` or `--mnemonic-file`. It refuses plain `http` to a remote node unless `SUDO_CALL_ALLOW_HTTP=1`.
+
+## Example: build body-bound headers
+
+This builds the headers for one `nodeCall` body. It sends nothing. Before you run it:
+
+- Use a throwaway wallet. Create a recovery phrase with `new Demos().newMnemonic()` and keep it out of logs.
+- Read `DEMOS_GENESIS_HASH` from the `hash` field of `GET <rpc>/genesisBlock`, and `DEMOS_NODE_PUBKEY` from `GET <rpc>/publickey`, both on the node you will send to. RPC URLs are in [Networks and endpoints](/concepts/networks-and-endpoints).
+
+```js sign-request.mjs
+// ESM file (top-level await). Run: node sign-request.mjs
+import { Demos, bodyBoundAuthHeaders } from "@kynesyslabs/demosdk/websdk"
+import { uint8ArrayToHex } from "@kynesyslabs/demosdk/encryption"
+
+const mnemonic = process.env.DEMOS_MNEMONIC // throwaway wallet
+const genesisHash = process.env.DEMOS_GENESIS_HASH // "hash" field of GET /genesisBlock
+const audience = process.env.DEMOS_NODE_PUBKEY // answer of GET /publickey
+if (!mnemonic || !genesisHash || !audience) {
+    throw new Error("set DEMOS_MNEMONIC, DEMOS_GENESIS_HASH and DEMOS_NODE_PUBKEY")
+}
+
+const demos = new Demos()
+await demos.connectWallet(mnemonic)
+const { publicKey } = await demos.crypto.getIdentity("ed25519")
+const identity = "ed25519:" + uint8ArrayToHex(publicKey)
+
+// Send these exact bytes as the request body.
+const body = JSON.stringify({
+    method: "nodeCall",
+    params: [{ message: "getLastBlockNumber", data: {} }],
+})
+
+const headers = await bodyBoundAuthHeaders({
+    genesisHash,
+    identity,
+    body,
+    audience,
+    sign: async bytes => (await demos.crypto.sign("ed25519", bytes)).signature,
+})
+console.log(headers)
+```
+
+It prints an object with the keys `identity`, `signature`, `timestamp`, `body-hash` and `audience`. To send the request, `POST` the same `body` string to the node's RPC URL with these headers and `Content-Type: application/json`, within 5 minutes of signing.
+
+Tested with `@kynesyslabs/demosdk@4.0.33` on Node.js 20.20.0 and 22.23.3, offline (no network), 2026-12-14. The signature was checked against the message format the node verifies.
+
+## Related pages
+
+- [RPC methods](/reference/rpc-methods)
+- [Sudo endpoints](/reference/sudo-endpoints)
+- [nodeCall messages](/reference/node-calls)
+- [HTTP endpoints](/reference/http-endpoints)
+- [Storage program access control](/sdk/storage-programs/access-control)
+- [Configure TLSNotary on a node](/operators/services/tlsnotary)

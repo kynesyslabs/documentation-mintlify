@@ -1,308 +1,146 @@
 ---
-title: "Solana"
-description: "Solana runs on the following core concepts:"
+title: "Send transactions on Solana"
+description: "Sign a SOL transfer or a program call with the SDK's SOLANA class, then have a Demos node send it as a cross-chain (XM) operation."
 icon: "circle-s"
 ---
 
-# Solana
+The `SOLANA` class signs Solana transactions on your machine. To send one, you put the signed transaction in an XM script and broadcast a Demos `crosschainOperation` transaction. For Solana concepts (accounts, programs, blockhashes), see the Solana documentation.
 
-[Solana](https://solana.com/) is a "high performance" network with roots in finance, smart contracts and NFTs. Solana has roots in other areas like gaming, but those won't be covered in this guide.
+## Before you start
 
-### Core Concepts
+- SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 22, ES modules (`"type": "module"` or `.mjs` files).
+- A throwaway Demos wallet, funded with testnet DEM. See [Networks and endpoints](/concepts/networks-and-endpoints) and [Fees and units](/concepts/fees-and-units).
+- A throwaway Solana devnet key with devnet SOL on it. `connectWallet` takes a base58 secret key or a mnemonic.
+- A Solana devnet RPC URL.
 
-Solana runs on the following core concepts:
-
-1. [Accounts](https://solana.com/docs/core/accounts)
-2. [Transactions](https://solana.com/docs/core/transactions)
-3. [Programs (smart contracts)](https://solana.com/docs/core/programs)
-
-#### Accounts
-
-In Solana, accounts are used to store data. Each account has a unique address which can be used to access the stored data.
-
-There are 3 types of accounts:
-
-1. Data accounts - they store data.
-2. Program accounts - they host program code
-3. Native accounts - native Solana programs, eg. the System account which is responsible for creating all accounts.
-
-An account in Solana is like a file in a normal operating system, and it can contain any data as defined by a program.
-
-The account you create via a wallet is categorized as a data account owned by the System program. An account hosting your program code is a program account owned by you (your account).
-
-An account stores data that looks like this:
-
-```ts
-{
-  data: bytes,
-  executable: boolean,
-  lamports: number, // balance
-  owner: PublicKey
-}
+```bash
+npm install @kynesyslabs/demosdk@4.0.33
 ```
 
-A lamport is the smallest unit of SOL (1 SOL = 1 billion lamports)
+Use these values in the XM script:
 
-[[Accounts - Solana Cookbook](https://solanacookbook.com/core-concepts/accounts.html#facts)] | [[Accounts - Solana Docs](https://solana.com/docs/core/accounts)]
+| `chain` | `subchain` | Task types |
+|---|---|---|
+| `solana` | `mainnet`, `testnet`, `devnet` | `pay`, `contract_write` |
 
-#### Programs
+## Send SOL
 
-A program is a smart contract running on the Solana network.
+Set these environment variables first:
 
-Programs do not store data themselves, instead they store data in acccounts.
+- `DEMOS_RPC`: the Demos RPC URL. The script falls back to `https://omnipoint.demos.network/rpc`.
+- `DEMOS_MNEMONIC`: the throwaway Demos wallet.
+- `SOL_RPC`: a Solana devnet RPC URL.
+- `SOL_KEY`: the throwaway Solana key (base58 secret key or mnemonic).
+- `SOL_TO`: the recipient address.
 
-### How Solana Handles Nonces
+<Steps>
+  <Step title="Connect to Demos">
+    Call `demos.connect` before you sign.
+  </Step>
+  <Step title="Connect to Solana">
+    `SOLANA.create(rpcUrl)` connects to the RPC. `connectWallet(key, accountIndex?)` takes a base58 secret key, or a mnemonic. A mnemonic is derived on the path `m/44'/501'/{accountIndex}'/0'`; `accountIndex` defaults to 0.
+  </Step>
+  <Step title="Sign the transfer">
+    `preparePay(to, amountSol)` returns a signed, serialized version 0 transaction as a `Uint8Array`. The amount is in SOL, as a string, and must come to a whole number of lamports.
+  </Step>
+  <Step title="Wrap it in an XM script">
+    `prepareXMScript` builds a script with one operation. Each `pay` or `contract_write` operation carries exactly one signed transaction.
+  </Step>
+  <Step title="Build, confirm and broadcast the Demos transaction">
+    `prepareXMPayload(script, demos)` signs the Demos transaction with your confirmed nonce plus one. Pass `{ nonce }` as a third argument to choose it yourself. `confirm` returns the fee quote and sends nothing. `broadcast` runs the operation.
+  </Step>
+</Steps>
 
-Contrary to other networks like Ethereum, Solana does not use an integer nonce. Instead, a recent block hash is used to invalidate old transactions (those signed more than 150 blocks ago). While this works well for most cases, it makes signing offline transactions impossible.
+The Solana transaction carries a recent blockhash, and the Demos transaction carries a reference block. Both expire. Sign both right before you broadcast.
 
-Enter durable nonces.
+```js solana-pay.mjs
+import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
+import { SOLANA } from "@kynesyslabs/demosdk/xmcore"
+import { formatDem } from "@kynesyslabs/demosdk/utils"
 
-Durable nonces are 32-byte base58 encoded strings used in place of the recent block hash when signing a transaction. Durable nonces can only be advanced by broadcasting a transaction instruction to advance it. When signing a transaction using durable nonces, the first instruction is supposed to be the advance nonce instruction.
+const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const { DEMOS_MNEMONIC, SOL_RPC, SOL_KEY, SOL_TO } = process.env
 
-How do they work?
+const demos = new Demos()
+await demos.connect(DEMOS_RPC)
+await demos.connectWallet(DEMOS_MNEMONIC)
 
-Durable nonces requires a separate nonce account which stores the current nonce value. The account can be created using the `@solana/web3.js` sdk [as shown here](https://solana.com/developers/guides/advanced/introduction-to-durable-nonces#create-nonce-accounts).
+const solana = await SOLANA.create(SOL_RPC)
+await solana.connectWallet(SOL_KEY)
+console.log("balance (lamports):", await solana.getBalance(solana.getAddress()))
 
-While durable nonces fix the initial problem of offline transactions, since these nonces are strings, we can't advance them locally and thus we lose the ability to sign multiple offline transactions at the same time using nonces.
+// Sign 0.01 SOL to SOL_TO. Nothing is sent yet.
+const signedTx = await solana.preparePay(SOL_TO, "0.01")
 
-Since a transaction needs to be broadcasted to advance the nonce, signing multiple transactions using a durable nonce would use the same value for all transactions causing only the first to be valid.
-
-[[More on Durable Nonces](https://solana.com/developers/guides/advanced/introduction-to-durable-nonces)]
-
-### Setting up your wallet
-
-Install the [Phantom wallet extension](https://phantom.app/) to create a new wallet. Then export your Solana secret key by going to `Settings > Manage Accounts > {Wallet Name} > Show Private Key`.
-
-Airdrop some test SOL from the [Solana Faucet](https://solfaucet.com) for testing.
-
-> The testnet faucet is empty (at the time of this writing), so you might need to use the devnet.
-
-### Using the Sdk
-
-The solana sdk provides a utility function to get the [rpc url](https://solana.com/rpc).
-
-```ts
-import { clusterApiUrl } from "@solana/web3.js"
-import { SOLANA } from "@kynesyslabs/demosdk/xm-websdk"
-
-const testnet = clusterApiUrl("testnet")
-// const devnet = clusterApiUrl("devnet")
-// const mainnet = clusterApiUrl("mainnet-beta")
-
-const instance = await SOLANA.create(testnet)
-```
-
-### Connecting your wallet
-
-Pass the base58 representation of your private key to `.connectWallet`:
-
-```ts
-await instance.connectWallet("25WecT1ApBVs9PEpNgsgEYJEjDMG...")
-```
-
-On the browser, you can also try to connect to the [Phantom](https://phantom.app) browser extension by calling `.connectWallet` without any argument.
-
-```ts
-await instance.connectWallet()
-
-// instance.wallet: PhantomProvider
-```
-
-### Sending SOL
-
-```ts
-const signed_tx = await instance.preparePay(
-    "tKeYE4wtowRb8yRroZShTipE18YVnqwXjsSAoNsFU6g",
-    "0.1",
-)
-```
-
-The signed transaction is a serialized form of itself (`Uint8Array`) that can now be sent to a DEMOS node for broadcasting.
-
-### Multi token send
-
-```ts
-const signed_txs = await instance.preparePays([
-    {
-        address: "tKeYE4wtowRb8yRroZShTipE18YVnqwXjsSAoNsFU6g",
-        amount: "1",
-    },
-    {
-        address: "CU3pJe9E3NxyBMWbTAJYjoahut9juerfmmjCin2g8ipG",
-        amount: "2",
-    },
-])
-```
-
-The signed transactions will be signed using the recent block hash and therefore are only valid for the next few minutes.
-
-### Signing messages
-
-```javascript
-const message = "Hello, world!"
-
-// Signing
-const signature = await instance.signMessage(message)
-
-// Verifying signature
-const verified = await instance.verifyMessage(
-    message,
-    signature,
-    instance.getAddress(),
-)
-
-expect(verified).toBe(true)
-```
-
-## Programs
-
-To execute a program on solana, you need to have its address (program Id) and IDL.
-
-On Solana, an IDL (interface definition language) is what an ABI is to an EVM smart contract. It is a programs's public interface. It define its methods, inputs and types.
-
-### When the IDL is available
-
-Here's an example IDL of a program running on the Solana Mainnet: https://explorer.solana.com/address/MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD/anchor-program
-
-```ts
-// Getting the IDL
-const idl = await instance.getProgramIdl(
-    "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD",
-)
-```
-
-You can use the IDL to collect and convert user input to the type specified in the IDL.
-
-#### The structure of the IDL
-
-A typical IDL looks like this:
-
-```ts
-type Idl = {
-    version: string
-    name: string
-    instructions: IdlInstruction[]
-    accounts?: IdlAccountDef[]
-    errors?: IdlErrorCode[]
-    types?: IdlTypeDef[]
-    constants?: IdlConstant[]
-}
-
-type IdlInstruction = {
-    name: string
-    accounts: IdlAccount[]
-    args: IdlField[]
-}
-
-type IdlAccount = {
-    name: string
-    isMut: boolean
-    isSigner: boolean
-}
-```
-
-The `instructions` are a list of the methods defined on the program. An instruction can require arguments which are declared on the `args` property. When the instruction is reading data or modifying dadta, the data account's address is needed. If data is being modified, the private key of the account's owner is required to sign the transaction.
-
-You can determine the number of signers required by checking how many accounts have a `isSigner` flag.
-
-Invoking a program:
-
-```ts
-const programId = "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD"
-const programParams = {
-    instruction: "deposit",
-    idl: idl,
-    args: {
-        lamports: 100,
-    },
-    accounts: {
-        // example account:
-        receiver: "address",
-        // other accounts here ...
-    },
-    feePayer: publicKey,
-    signers: [Keypair, Keypair], // all signers
-}
-
-const signedTx = await instance.runAnchorProgram(programId, programParams)
-```
-
-After broadcasting the transaction to the network, you can await its confirmation and then read an account data.
-
-```ts
-await instance.provider.confirmTransaction(txhash, "finalized")
-
-// account affected by program invocation
-const modifiedAccount = new PublicKey(
-    "5dDANLFBcmFyFQonFcJsE9i3YqK74JPAMAiL1WXmWKSL",
-)
-
-const account = await instance.fetchAccount(modifiedAccount, {
-    idl: idl,
-    name: "newAccount", // account name
-    programId: "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD", // optional
+const script = prepareXMScript({
+    chain: "solana",
+    subchain: "devnet",
+    type: "pay",
+    signedPayloads: [signedTx],
 })
 
-console.log(account.data)
+const tx = await prepareXMPayload(script, demos)
+const validity = await demos.confirm(tx)
+const fee = validity.response.data.transaction.content.transaction_fee
+const feeOs = BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+console.log("Demos fee:", feeOs.toString(), "OS =", formatDem(feeOs))
+
+const res = await demos.broadcast(validity)
+console.log("result:", res.result)
+console.log(JSON.stringify(res.response, null, 2))
 ```
 
-The IDL and `accountName` are needed to deserialize the account data
+Versions: `@kynesyslabs/demosdk` 4.0.33, a node build after `v1.0.0-rc.22`, Node.js 22, 2026-12-14.
 
-### When the IDL is not available
+## Check it worked
 
-When you don't have the IDL, you need to know:
+`res.result` is `200`, `res.response.message` is `all_ops_ok`, and the operation's entry in `res.response.results` has `result: "success"` and the Solana transaction signature in `hash`. The reply format is described in [XM scripts](/sdk/cross-chain/the-xmscript).
 
-1. The name of the instruction
-2. The index of the instruction on the program definition
-3. The proper format and type of the instruction parameters
-4. The accounts needed
-5. The signers needed by the instruction.
+For a `pay` operation, the node first simulates the transaction on Solana. If the simulation fails, the node does not send it, and the operation's result is `error` with the simulation error.
 
-With all that in place, you can do the following:
+## Other calls
 
-```ts
-const programId = "yourProgramId"
-const account = new Keypair()
+| Call | What it does |
+|---|---|
+| `getBalance(address)` | The balance in lamports, as a string. A direct RPC read, not a Demos transaction. |
+| `createWallet()` | A new key pair: `{ address, secretKey, keypair }`, with `secretKey` in base58. |
+| `signMessage(message)` | An Ed25519 signature, base64-encoded. |
+| `verifyMessage(message, signature, address)` | `true` if `signature` is valid for `address`. |
 
-// accounts
-const accounts = [
-    {
-        pubkey: account.publicKey,
-        isSigner: true,
-        isWritable: true,
-    },
-]
+In a browser, the class from `@kynesyslabs/demosdk/xm-websdk` connects the Phantom wallet when you call `connectWallet()` with no argument. With an argument, it takes a base58 secret key only.
 
-// parameters
-const params = {
-    space: 100,
-}
+## Call an Anchor program
 
-const instructionIndex = 8
-const instructionName = "ixName"
+These calls use `@project-serum/anchor` 0.26 and its IDL format.
 
-// the signed tx
-const signedTx = await instance.runRawProgram(programId, {
-    instructionName,
-    instructionIndex,
-    params,
-    keys: accounts,
-    feePayer: account.publicKey,
-    signers: [account],
-})
-```
+- `getProgramIdl(programId)` fetches a program's IDL from the RPC.
+- `fetchAccount(address, { name, idl?, programId? })` reads and decodes an account of the program.
+- `runAnchorProgram(programId, { idl, instruction, args?, accounts, feePayer, signers })` builds the instruction from the IDL, signs it with `signers` and returns the serialized transaction. Pass the program's `idl`. Without it the call throws, unless you set `allowRpcIdl: true` to use the IDL the RPC serves.
 
+Send the result as a `contract_write` operation on `chain: "solana"`, with `signedPayloads: [new Uint8Array(signedTx)]`.
 
+## Call a program without an IDL
 
-## Resources
+`runRawProgram(programId, { instructionName, instructionIndex, params, keys, feePayer, signers })` encodes exactly two fields as instruction data:
 
-1. [The Solana Cookbook](https://solanacookbook.com/)
-2. [The Solana Program Library](https://spl.solana.com/)
-3. [ANCHOR - Solana Sealevel Framework](https://www.anchor-lang.com/)
-4. [Javascript Client](https://solana.com/docs/clients/javascript)
-5. [Known Programs [Github]](https://github.com/solana-labs/explorer/blob/master/app/utils/programs.ts)
-6. [Interacting with Custom Programs](https://solana.com/docs/clients/javascript#interacting-with-custom-programs)
+1. `instructionIndex`, as an unsigned 32-bit integer.
+2. One signed 64-bit integer, read from `params[instructionName]`.
 
-## API Reference
+Nothing else in `params` is encoded. If your instruction needs other data, build the transaction yourself.
 
-[https://kynesyslabs.github.io/demosdk-api-ref/classes/xmwebsdk.SOLANA.html](https://kynesyslabs.github.io/demosdk-api-ref/classes/xmwebsdk.SOLANA.html)
+## If it fails
+
+| Error | Cause and fix |
+|---|---|
+| `[Confirm] Transaction is not valid: [Tx Validation] [NONCE ERROR] Transaction nonce error. Expected >=N, got: M` | The Demos nonce is not above your confirmed nonce. Let `prepareXMPayload` set it, or pass `{ nonce: N }`. |
+| `SOL payment amount must be a positive whole number of lamports in the u64 range` | The amount has more decimals than lamports allow, or is zero or negative. |
+| `Invalid signedPayloads length: expected 1, got N` | Use one operation per signed transaction. |
+| A simulation error in the operation's result | Solana's simulation refused the transfer. Read the error, fix the cause and sign again. |
+
+For other SDK errors, see [SDK errors](/sdk/errors).
+
+## Related pages
+
+- [XM scripts](/sdk/cross-chain/the-xmscript)
+- [Cross-chain overview](/sdk/cross-chain/overview)
+- [Send DEM (guide)](/sdk/transactions/send)

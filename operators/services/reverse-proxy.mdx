@@ -1,0 +1,143 @@
+---
+title: "Put the node behind a reverse proxy"
+description: "Serve the node's RPC, WebSocket and monitoring routes over HTTPS on one domain with the bundled Caddy proxy, and set the basic-auth hashes the node requires."
+icon: "network-wired"
+---
+
+The node ships a Caddy reverse proxy as the `proxy` Compose profile. Caddy gets a TLS certificate for your domain and serves the node's HTTP and WebSocket routes on ports 80 and 443. This page shows how to turn it on, what it changes, and how to check it.
+
+## Before you start
+
+- **Install path.** The signed release image with Docker Compose, in the checkout of the release tag ([Install with Docker](/operators/install-docker)). The checkout holds the files this page uses: `docker-compose.yml`, `docker-compose.proxy.yml` and `monitoring/caddy/`. Every setting below goes in `.env` in that checkout.
+- **Build.** A node build after `v1.0.0-rc.22`.
+- **A domain name** whose DNS record points at this host. Caddy proves control of it over port 80 to get the certificate.
+- **Free ports.** Caddy publishes `80` and `443` (TCP, and UDP 443 for HTTP/3) on every interface. These are fixed, so only one install per host can run the `proxy` profile.
+- **Firewall.** Open inbound `80/tcp`, `443/tcp` and `443/udp`. Keep OmniProtocol (`OMNI_PORT`, default `53551`) and gossip (`GOSSIP_PORT`, default `9095`) open: Caddy does not carry them, and the node keeps publishing both directly. See [Ports and exposure](/reference/ports-and-exposure).
+
+## What the proxy changes
+
+You turn the proxy on with two settings, and you need both:
+
+- **The `proxy` profile** starts the `demos-caddy` container.
+- **The override file `docker-compose.proxy.yml`** changes the node:
+  - It stops publishing the node's RPC port and every other host port Caddy now serves. Only `OMNI_PORT` and `GOSSIP_PORT` stay published.
+  - It also stops publishing the ports of Prometheus, Grafana, node-exporter, Neo4j and the TLSNotary notary.
+  - It sets `PROXY_ENABLED=true` for the node, which makes the node check the basic-auth hashes at start (below).
+  - It sets `TRUSTED_PROXIES` for the node when `.env` leaves it unset.
+
+With the profile alone, the node trusts no proxy. It counts every client behind Caddy as Caddy's address, and logs `[Rate Limiter] X-Forwarded-For from <address> ignored: TRUSTED_PROXIES is empty` at most every 10 minutes.
+
+## Set up the proxy
+
+<Steps>
+  <Step title="Make a password hash for the metrics routes">
+    ```bash
+    docker run --rm caddy:2 caddy hash-password --plaintext '<password>'
+    ```
+
+    It prints a bcrypt hash that starts with `$2a$`. Keep the password: you use it with the user name `metrics` on `/metrics` and `/prometheus/`.
+  </Step>
+  <Step title="Edit .env">
+    ```env
+    COMPOSE_PROFILES=proxy
+    COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml
+    PROXY_DOMAIN=node.example.com
+    ACME_EMAIL=ops@example.com
+    METRICS_BASIC_AUTH_HASH='<the hash from step 1>'
+    ```
+
+    - Add `proxy` to the profiles you already run. Example: `COMPOSE_PROFILES=monitoring,proxy`.
+    - Setting `COMPOSE_FILE` stops compose from reading `docker-compose.override.yml` by itself. If you keep that file, as in [Install with Docker](/operators/install-docker) where it mounts the genesis files, add it last: `COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml:docker-compose.override.yml`.
+    - `PROXY_DOMAIN` is your domain. With the shipped value `localhost`, Caddy uses its own self-signed certificate, for local tests only.
+    - `ACME_EMAIL` is the contact Let's Encrypt sends certificate warnings to.
+    - Use the proxy configuration supplied with the release, and check `TRUSTED_PROXIES` when changing the proxy setup.
+    - If you set `MCP_ENABLED=true`, also set `MCP_BASIC_AUTH_HASH` the same way.
+  </Step>
+  <Step title="Point EXPOSED_URL at the domain">
+    With the override, the RPC port is no longer published, so clients reach the RPC only at `https://<PROXY_DOMAIN>`. Set `EXPOSED_URL=https://<PROXY_DOMAIN>`. A validator's address is also listed in the network's genesis: read [Join a network](/operators/join-network) before you change it.
+  </Step>
+  <Step title="Start the services">
+    ```bash
+    docker compose up -d --no-build
+    ```
+
+    Caddy requests the certificate on first start. Port 80 must be reachable from the internet, and the DNS record must point at this host.
+  </Step>
+</Steps>
+
+## Routes Caddy serves
+
+All routes are on `https://<PROXY_DOMAIN>`. The routes come from `monitoring/caddy/Caddyfile` in the checkout.
+
+| Path | Goes to | Access |
+|---|---|---|
+| `/` and every path not listed below | node RPC, port `53550` | open; request bodies up to `RPC_MAX_BODY_BYTES` (default `4194304` bytes) |
+| `/signaling/` | node signaling server, `RPC_SIGNALING_PORT` (default `3005`) | open |
+| `/messaging/` | node L2PS messaging, `L2PS_MESSAGING_PORT` (default `3006`) | open; nothing answers while L2PS messaging is off |
+| `/tlsn/<port>/`, `/tlsnotary/` | TLSNotary proxy sessions and notary | see [Configure TLSNotary on a node](/operators/services/tlsnotary) |
+| `/metrics` | node metrics | basic auth, user `metrics`, `METRICS_BASIC_AUTH_HASH` |
+| `/prometheus/` | Prometheus (`monitoring` profile) | basic auth, same credential as `/metrics` |
+| `/grafana/` | Grafana (`monitoring` profile) | Grafana login |
+
+The standard health and version routes remain available through the proxy.
+
+`RPC_MAX_BODY_BYTES` is passed to Caddy and to the node from the same `.env` value. If you change it, both use the new value.
+
+For Grafana, `.env.example` already sets `GRAFANA_ROOT_URL=https://${PROXY_DOMAIN}/grafana/` and `GRAFANA_SERVE_FROM_SUB_PATH=true`. Change both together or neither.
+
+## Check it worked
+
+1. The Caddy container is healthy:
+
+   ```bash
+   docker compose ps caddy
+   ```
+
+   The status shows `healthy`.
+
+2. The RPC answers over HTTPS:
+
+   ```bash
+   curl -sS https://<PROXY_DOMAIN>/version
+   ```
+
+   It prints a JSON object with `version` and `commit`.
+
+3. The metrics credential works:
+
+   ```bash
+   curl -sS -o /dev/null -w '%{http_code}\n' -u metrics:'<password>' https://<PROXY_DOMAIN>/metrics
+   ```
+
+   It prints `200`. A `401` means the hash in `.env` does not match the password, or did not reach Caddy unchanged.
+
+4. Only the expected host ports are published:
+
+   ```bash
+   docker compose ps
+   ```
+
+   `demos-caddy` shows `80`, `443` and `443/udp`. The node shows only `OMNI_PORT` and `GOSSIP_PORT`.
+
+## If it fails
+
+- **The node stops at start with `[PROXY] Proxy mode is enabled but METRICS_BASIC_AUTH_HASH is unset or still the placeholder, so the proxy would reject every caller.`** Set `METRICS_BASIC_AUTH_HASH` as in step 1 and start again. The same message names `MCP_BASIC_AUTH_HASH` when `MCP_ENABLED=true` and that hash is missing. The node skips the metrics hash when `METRICS_ENABLED=false`. `PROXY_ALLOW_PLACEHOLDER_AUTH=true` (exactly `true` or `1`) skips the check and keeps the route closed: Caddy's shipped placeholder hash rejects every password.
+- **The node stops at start with `TRUSTED_PROXIES entry "<entry>" has prefix length 0 and matches every address`.** Remove that entry, or remove `TRUSTED_PROXIES` from `.env`.
+- **Caddy gets no certificate.** Check that port 80 is reachable from the internet and that the DNS record points at this host. Read `docker compose logs caddy`.
+- **Every client is throttled together.** The node is not using the override. Check that `COMPOSE_FILE` in `.env` names `docker-compose.proxy.yml`, then run `docker compose up -d --no-build` again.
+
+Other start-up refusals are in [Boot refusals](/reference/boot-refusals).
+
+## Turn the proxy off
+
+Remove `proxy` from `COMPOSE_PROFILES`, remove `:docker-compose.proxy.yml` from `COMPOSE_FILE`, and remove any `TRUSTED_PROXIES` line from `.env`. Then run `docker compose up -d --no-build`. Compose recreates the services whose ports changed, and the node's RPC port is published again. Stopping the Caddy container alone is not enough: while the override stays in `COMPOSE_FILE`, the RPC port stays unpublished.
+
+## Related pages
+
+- [Configure TLSNotary on a node](/operators/services/tlsnotary)
+- [Ports and exposure](/reference/ports-and-exposure)
+- [Environment variables](/reference/environment-variables)
+- [Boot refusals](/reference/boot-refusals)
+- [Health and readiness](/operators/health-and-readiness)
+
+Written for a node build after `v1.0.0-rc.22`, Docker Compose install, 2026-12-14.

@@ -1,0 +1,78 @@
+---
+title: "Networks and endpoints"
+description: "The public RPC URL, explorer, faucet and status page, the chain ids the node knows, and where to send transactions."
+icon: "globe"
+---
+
+This page lists the public endpoints that the samples on this site use. Other pages link here instead of repeating a URL.
+
+## Public endpoints
+
+| Endpoint | URL |
+|---|---|
+| RPC | `https://omnipoint.demos.network/rpc` |
+| Explorer | [https://explorer.demos.network](https://explorer.demos.network) |
+| Faucet | [https://faucet.demos.network](https://faucet.demos.network) |
+| Status page | [https://omnipoint.demos.network/status](https://omnipoint.demos.network/status) |
+
+The network is the Demos beta mainnet. Every node behind the RPC URL runs the current beta node release. Fees are charged as the node code defines them and are paid in testnet DEM. Testnet DEM has no market value.
+
+## The RPC URL
+
+The RPC URL is served by OmniPoint, a load balancer. It sends each request to the healthiest node in its list. You do not choose the node.
+
+In the SDK, pass the URL to `connect()`:
+
+```javascript
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+const demos = new Demos()
+await demos.connect(process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc")
+```
+
+Samples on this site read the URL from the `DEMOS_RPC` environment variable and use the URL above when it is not set. To use another node, set `DEMOS_RPC` to its URL.
+
+## Chain ids
+
+Once the fork `signatureDomain` is active, a transaction signature covers the chain id, so a transaction signed for one network is not valid on another.
+
+| Network | Chain id | Source |
+|---|---|---|
+| Mainnet | `8587492` | `properties.id` in the node's mainnet genesis |
+| Testnet | `1` | treated by the node as a test network |
+| Local devnet | `1337` | `properties.id` in the devnet genesis |
+
+A node treats every chain id other than `1` and `1337` as mainnet, or a network run like it.
+
+To see the chain id of a node you run, read `properties.id` from its `GET /genesis` answer.
+
+### Pin the chain id in the SDK
+
+Set `expectedChainId` to the network you intend to use when connecting the SDK.
+
+```javascript
+await demos.connect(rpc, { expectedChainId })
+```
+
+## Where to send transactions
+
+Only staked validators change network state. A production node that is not a staked validator refuses client transactions: its answer carries the error `NOT_A_VALIDATOR` and the message ends with "submit to a validator RPC". Send transactions to an RPC URL that a validator serves.
+
+## Check a node
+
+A node answers these HTTP GET routes. Use them for node monitoring and health checks.
+
+| Route | Answer |
+|---|---|
+| `GET /version` | `{ "version", "commit" }` of the running node |
+| `GET /health` | Readiness: HTTP 200 only when the node can serve the chain, 503 otherwise |
+| `GET /health/live` | Liveness: HTTP 503 only when the node is failing, 200 otherwise |
+| `GET /health/subsystems` | The state of each subsystem |
+| `GET /genesis` | The genesis data, including `properties.id` (the chain id) |
+
+## Related pages
+
+- [Quickstart](/introduction/quick-start)
+- [Fees and units](/concepts/fees-and-units)
+- [Network rules](/protocol/network-rules): which forks are active, and from which block
+- [Ports and exposure](/reference/ports-and-exposure)

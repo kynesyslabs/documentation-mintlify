@@ -1,45 +1,208 @@
 ---
-title: "The Xmscript"
-description: "The `XMScript` is a JSON script that dictates how a cross chain should be broadcasted to another blockchain from a DEMOS node."
+title: "XM scripts"
+description: "Fields, rules and limits of an XMScript, and how to submit one in a crosschainOperation transaction."
 icon: "file-xmark"
 ---
 
-# The XMScript
+An `XMScript` lists the operations a Demos node runs on other chains for you. You send it as the data of a `crosschainOperation` transaction. For how XM works and which chains run which tasks, see [Cross-chain operations (XM)](/sdk/cross-chain/overview).
 
-The `XMScript` is a JSON script that dictates how a cross chain should be broadcasted to another blockchain from a DEMOS node.
+Written from the `XMScript` type in `@kynesyslabs/demosdk` 4.0.33 and the node's checks at a build after `v1.0.0-rc.22`.
 
-The `XMScript` contains the following information:
-
-1. Blockchain identifier .eg. `eth`,`solana`, `xrpl`, etc
-2. Subchain identifier .eg. `sepolia`
-3. Signed payload
-4. Task parameters
-5. Task type. eg. `pay`, `contract_read`
-6. RPC URL (Optional)
-
-A single `XMScript` can contain multiple blockchain payloads. The order of execution of these payloads is controlled using an `operation_order` list.
-
-
-
-Here's an example `XMScript`
+## `XMScript`
 
 ```typescript
-import { XMScript } from "@kynesyslabs/demosdk/types"
+import type { XMScript } from "@kynesyslabs/demosdk/types"
+```
 
-const xmscript: XMScript = {
-    operations: {
-        "0": {
-            chain: "eth",
-            is_evm: true,
-            rpc: null,
-            subchain: "sepolia",
-            task: {
-                params: null,
-                signedPayloads: ["0x02f87583aa36a76a84237ef1..."],
-                type: "pay",
-            },
-        },
-    },
-    operations_order: ["0"],
+| Field | Type | Rule |
+|---|---|---|
+| `operations` | object: operation name → `IOperation` | 1 to 32 entries. Each name is at most 128 characters. The node runs the operations in the key order of this object. |
+| `operations_order` | `string[]` | Required by the SDK type. The node checks it is a list of strings and does not read it otherwise. |
+
+The node runs operations one after another and does not stop at a failure. The script is not atomic: an operation that already went out stays on its chain when a later one fails.
+
+## `IOperation`
+
+| Field | Type | Rule |
+|---|---|---|
+| `chain` | string | A chain key the node knows: `egld`, `solana`, `ton`, `xrpl`, `ibc`, `atom`, `near`, `btc`, `aptos`, or an EVM name such as `eth`. Anything else is refused. |
+| `subchain` | string or integer | A non-empty string or an integer. See [Subchains](#subchains). |
+| `is_evm` | boolean | `true` for EVM chains. |
+| `rpc` | string or `null` | Ignored unless the node operator lists the host in `XM_RPC_ALLOWLIST`, which is empty by default. The node uses its own RPC URL for the chain. |
+| `task.type` | string | `pay`, `contract_write`, `contract_read` or `balance_query`. |
+| `task.signedPayloads` | list | For `pay` and `contract_write`: exactly one signed transaction. On EVM chains and Aptos it is a hex string; on other chains a non-empty string or object, as the SDK chain class returns it. |
+| `task.params` | object or `null` | Depends on the task; see below. |
+
+## Tasks
+
+### `pay`
+
+Sends one signed transfer. Build it with the chain class's `preparePay` and put it in `signedPayloads`. Use one operation per transfer.
+
+### `contract_write`
+
+Sends one signed contract call. On EVM chains, `EVM.writeToContract` returns the signed raw transaction to use; it does not broadcast it. The node runs `contract_write` on EVM chains, `solana`, `egld`, `ton` and `aptos`.
+
+### `contract_read`
+
+Reads a contract and sends nothing signed. `signedPayloads` can be empty.
+
+- EVM: `params` is `{ address, abi, method, params }`. `method` must be a `view` or `pure` function in `abi`. `params` is a list or an object of arguments. The node reads through its own RPC URL only.
+- Aptos: `params` is `{ moduleAddress, moduleName, functionName, args?, typeArguments? }`.
+
+### `balance_query`
+
+Aptos only. `params` is `{ address, coinType }`, for example `coinType: "0x1::aptos_coin::AptosCoin"`.
+
+## Subchains
+
+For EVM chains, `subchain` is a name or the numeric chain id. The node has an RPC URL and a chain id for these:
+
+| `chain` | `subchain` names |
+|---|---|
+| `eth` | `mainnet`, `sepolia`, `goerli` |
+| `bsc` | `mainnet`, `testnet` |
+| `arbitrum` | `mainnet`, `sepolia` |
+| `polygon` | `mainnet`, `amoy` |
+| `base` | `mainnet`, `sepolia` |
+
+For other chains, the node has an RPC URL for these subchains:
+
+| `chain` | `subchain` names |
+|---|---|
+| `solana`, `egld`, `aptos` | `mainnet`, `testnet`, `devnet` |
+| `xrpl`, `ton`, `ibc`, `atom`, `near`, `btc` | `mainnet`, `testnet` |
+
+An operation for a chain and subchain without an RPC URL fails at broadcast with `RPC URL not found for <chain>.<subchain>`.
+
+## Build a script with `prepareXMScript`
+
+`prepareXMScript` from `@kynesyslabs/demosdk/websdk` builds a script with one operation.
+
+```typescript
+prepareXMScript({ chain, subchain, type, signedPayloads, rpc?, is_evm?, params? })
+```
+
+- `type` is `"pay"` or `"contract_write"`.
+- The operation gets a random 32-character name, which is also the only entry of `operations_order`.
+- `is_evm` is set to `true` automatically only when `chain` is `"eth"`. For other EVM names, such as `base`, pass `is_evm: true`.
+
+To run several operations in one script, merge the `operations` objects in the order you want them to run.
+
+## Submit a script
+
+`prepareXMPayload(script, demos, { nonce? })` builds and signs the `crosschainOperation` transaction. Without `nonce`, the SDK picks the next nonce (by default the confirmed nonce + 1). A nonce you pass is used as given and must be above the confirmed nonce. Then confirm and broadcast. The node runs the script during the broadcast.
+
+### Example: pay on Ethereum Sepolia
+
+```typescript
+import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
+import { EVM } from "@kynesyslabs/demosdk/xmcore"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+// Sign a Sepolia transfer with your own Sepolia RPC and key.
+const evm = await EVM.createForChain(process.env.EVM_RPC, 11155111)
+await evm.connectWallet(process.env.EVM_PRIVATE_KEY)
+const signedTx = await evm.preparePay(process.env.EVM_TO, "0.001")
+
+const script = prepareXMScript({
+    chain: "eth",
+    subchain: "sepolia",
+    type: "pay",
+    signedPayloads: [signedTx],
+})
+
+const tx = await prepareXMPayload(script, demos)
+const validity = await demos.confirm(tx)
+console.log("fee quote:", validity.response.data.transaction.content.transaction_fee)
+
+const reply = await demos.broadcast(validity)
+console.log(reply.result, JSON.stringify(reply.response, null, 2))
+```
+
+### Example: pay on Solana devnet
+
+Only the signing step and the script change.
+
+```typescript
+import { SOLANA } from "@kynesyslabs/demosdk/xmcore"
+
+const solana = await SOLANA.create(process.env.SOL_RPC)
+await solana.connectWallet(process.env.SOL_KEY) // base58 secret key or recovery phrase
+const signedTx = await solana.preparePay(process.env.SOL_TO, "0.01") // amount in SOL
+
+const script = prepareXMScript({
+    chain: "solana",
+    subchain: "devnet",
+    type: "pay",
+    signedPayloads: [signedTx],
+})
+```
+
+### Short path
+
+`demos.run.xm.submit(script)` signs, confirms and broadcasts in one call. It broadcasts only when the fee is within a ceiling (5 DEM unless you pass `maxFee`). Pass `{ confirm: "manual" }` to stop after confirm and broadcast later with `demos.broadcast(result.validityData)`.
+
+```typescript
+const result = await demos.run.xm.submit(script)
+console.log(result.broadcasted, result.hash, result.feeDem)
+```
+
+SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 22, a node build after `v1.0.0-rc.22`, 2026-12-14. `prepareXMScript` ran offline. Signing on the other chain, confirm and broadcast were not run.
+
+## Read the result
+
+The broadcast reply's `response` holds `message`, `results` and `outcomes`:
+
+```typescript
+const { message, results, outcomes } = reply.response as {
+    message: string
+    results: Record<string, { hash?: string; error?: string }>
+    outcomes?: Record<string, "ok" | "failed" | "unknown">
+}
+console.log(message) // all_ops_ok, partial_success or all_ops_failed
+for (const [name, outcome] of Object.entries(outcomes ?? {})) {
+    if (outcome === "unknown") {
+        console.log(name, "may have landed; look up", results[name].hash, "before you retry")
+    } else {
+        console.log(name, outcome, results[name])
+    }
 }
 ```
+
+- `ok`: a `pay` or `contract_write` returned a hash; a read returned its data.
+- `failed`: the operation did not go out, or its chain refused it. `results[name].error` says why.
+- `unknown`: the node submitted the transaction but cannot tell whether it landed. Look up `results[name].hash` on the target chain before you sign a new transaction.
+
+The node admits the Demos transaction unless every operation failed. Do not broadcast the same Demos transaction again to retry; sign a new one.
+
+## Errors
+
+At confirm, `demos.confirm` throws `[Confirm] Transaction is not valid: <message>`. The node's messages for a script start with `[Tx Validation] [STRUCTURE ERROR]`:
+
+| Message | Cause |
+|---|---|
+| `XM script refused: operations must be an object of at most 32 entries` | `operations` is missing, not an object, or has more than 32 entries. |
+| `XM script has no operations` | `operations` is empty. |
+| `XM script operations_order is not a list of operation names` | `operations_order` is not a list of strings. |
+| `XM script has an operation name over 128 characters` | A name is too long. |
+| `XM script operation "<name>" names an unknown chain` | `chain` is not a key the node knows, for example `tron`. |
+| `XM script operation "<name>" has no subchain` | `subchain` is empty or missing. |
+| `XM script operation "<name>" has an unknown task type` | `task.type` is not one of the four. |
+
+When the operator turned XM off, confirm says `[Tx Validation] [FEATURE DISABLED] Cross-chain (XM) operations are disabled on this node (XM_ENABLED=false)`.
+
+At broadcast, an operation fails with an error in `results[name].error`, for example `Invalid signedPayloads length: expected 1, got <n>`, `signed payload is not a hex string`, `Invalid chain or subchain` or `Chain: <chain> not supported`. The node can also refuse the broadcast with `Too many XM operations from this account; retry in <n>s`, or with `This node already ran the outbound operations of this transaction; they are not sent twice. Sign a new transaction to try again.`
+
+See [SDK errors](/sdk/errors) for errors the SDK raises.
+
+## Related pages
+
+- [Cross-chain operations (XM)](/sdk/cross-chain/overview)
+- Chain pages: [EVM](/sdk/cross-chain/evm), [Solana](/sdk/cross-chain/solana), [MultiversX](/sdk/cross-chain/multiversx-egld), [TON](/sdk/cross-chain/ton), [Aptos](/sdk/cross-chain/aptos), [XRP Ledger](/sdk/cross-chain/xrpl), [IBC](/sdk/cross-chain/ibc), [NEAR](/sdk/cross-chain/near), [Bitcoin](/sdk/cross-chain/btc)
+- [Fees and units](/concepts/fees-and-units)

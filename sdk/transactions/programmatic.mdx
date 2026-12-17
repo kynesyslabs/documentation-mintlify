@@ -1,0 +1,221 @@
+---
+title: "Send transactions in one call with demos.run"
+description: "Build, sign, confirm and broadcast a transaction with one demos.run call, under a fee cap you set."
+icon: "wand-magic-sparkles"
+---
+
+`demos.run` has one method per transaction type. Each method builds and signs the transaction, asks the node to confirm it, and then broadcasts it if the fee is within your cap. The step-by-step methods (`demos.pay`, `demos.confirm`, `demos.broadcast`) are separate and unchanged. Use them when you want to handle each stage yourself; see [Send DEM](/sdk/transactions/send). Written for SDK 4.0.33 and a node build after `v1.0.0-rc.22`.
+
+## Before you start
+
+- SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 20.19.0 or later.
+- A connected client with a wallet: `new Demos()`, then `connect`, then `connectWallet`. See [What the SDK contains](/sdk/overview).
+- A throwaway wallet with testnet DEM. Every transaction pays a fee; see [Fees and units](/concepts/fees-and-units).
+- The RPC URL of the network, from [Networks and endpoints](/concepts/networks-and-endpoints). The samples read it from `DEMOS_RPC`.
+
+## Send DEM in one call
+
+<Steps>
+  <Step title="Set the inputs">
+    Set `DEMOS_MNEMONIC` to the recovery phrase of a throwaway wallet, and `DEMOS_TO` to the receiver's address (`0x` and 64 hex characters).
+  </Step>
+  <Step title="Run the script">
+    ```typescript
+    import { denomination } from "@kynesyslabs/demosdk"
+    import { Demos, FeeCapExceededError } from "@kynesyslabs/demosdk/websdk"
+
+    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    const to = process.env.DEMOS_TO
+    if (!mnemonic || !to) throw new Error("Set DEMOS_MNEMONIC and DEMOS_TO")
+
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(mnemonic)
+
+    const amount = denomination.demToOs(1) // 1 DEM = 1000000000n OS
+    console.log("amount", amount, "OS =", denomination.osToDem(amount), "DEM")
+
+    try {
+        const result = await demos.run.pay(to, amount, { maxFee: 3, wait: true })
+        console.log("fee", result.feeOs, "OS =", result.feeDem, "DEM")
+        console.log("hash", result.hash, "state", result.broadcast.status.state)
+    } catch (error) {
+        if (!(error instanceof FeeCapExceededError)) throw error
+        console.log("not sent: the fee is", error.info.feeDem, "DEM, over the 3 DEM cap")
+    }
+    ```
+    `demos.run.pay` signs the payment, confirms it with the node, and broadcasts it only if the fee is at most 3 DEM. With `wait: true` it returns after the transaction is in a block.
+  </Step>
+  <Step title="Check it worked">
+    The script prints the fee in OS and DEM, the transaction hash, and `state included`.
+  </Step>
+</Steps>
+
+`demos.run.transfer` is the same as `demos.run.pay`. The amount is an OS `bigint` or a DEM `number`. Use `bigint`; see [Fees and units](/concepts/fees-and-units).
+
+## Options
+
+Every method that goes through the fee cap takes the same options object. For `pay` and `transfer` it is the third argument. For the identity methods it comes after the method's own arguments.
+
+| Option | Default | What it does |
+|---|---|---|
+| `maxFee` | `5` (DEM) | The fee cap, in DEM, as a number or a string. `null` or `Infinity` turns the cap off. `NaN`, a negative number or a string such as `"abc"` throws. |
+| `confirm` | `"auto"` | When to broadcast. See [Choose when to broadcast](#choose-when-to-broadcast). |
+| `wait` | `false` | `true` waits for the transaction to be in a block, with `broadcastAndWait`. |
+| `waitOptions` | `{ timeoutMs: 60000, pollIntervalMs: 500 }` | How long to wait, and how often to check. |
+| `nonce` | read from the node | Sign with this nonce. See [Nonces](#nonces). |
+
+## Choose when to broadcast
+
+- `confirm: "auto"` (the default) broadcasts when the fee is within `maxFee`. When it is not, the call throws `FeeCapExceededError` and nothing is broadcast.
+- `confirm: "manual"` builds, signs and confirms, and broadcasts nothing. The result has `broadcasted: false` and `skippedReason: "manual"`. To send it later, pass `result.validityData` to `demos.broadcast`.
+- `confirm: (info) => boolean` calls your function after the node confirms the transaction. Return `true` to broadcast. Return `false` and the result has `skippedReason: "rejected"`. In this mode `maxFee` is not enforced. `info.withinFeeCap` tells you whether the fee is within it.
+
+This script confirms a payment, prints the fee, and sends it only when you set `SEND=yes`:
+
+```typescript
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const mnemonic = process.env.DEMOS_MNEMONIC
+const to = process.env.DEMOS_TO
+if (!mnemonic || !to) throw new Error("Set DEMOS_MNEMONIC and DEMOS_TO")
+
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(mnemonic)
+
+// Builds, signs and confirms. Sends nothing.
+const quote = await demos.run.pay(to, 1_000_000_000n, { confirm: "manual" })
+console.log("fee", quote.feeOs, "OS =", quote.feeDem, "DEM")
+
+if (process.env.SEND === "yes") {
+    const sent = await demos.broadcast(quote.validityData)
+    if (sent.result !== 200) throw new Error(`not accepted: ${JSON.stringify(sent.response)}`)
+    console.log("sent", quote.hash)
+}
+```
+
+`demos.broadcast` does not throw when the node refuses the transaction. Check `result`, as the script does.
+
+## What the fee cap compares
+
+The cap is checked against `feeOs`, the total cost the SDK reads from the node's confirm reply:
+
+- For a native send, it is the node's fee quote, `transaction.attrs.total_fee`.
+- For other transactions, it is the sum of `network_fee`, `rpc_fee` and `additional_fee`.
+- Added to that is any balance the signed transaction removes and credits to no account, for example the size fee of a storage program.
+
+In `"auto"` mode with a finite cap, the call throws instead of broadcasting when the cost cannot be checked. When the node's reply leaves out a fee field, the error is `[programmatic-tx] confirm response did not report a fee to check against maxFee`. It also throws when the transaction has no upper bound on what it may be charged.
+
+Set `maxFee: null` only if you accept any fee.
+
+## The result
+
+Every method that goes through the fee cap returns a `ProgrammaticTxResult`:
+
+| Field | What it holds |
+|---|---|
+| `broadcasted` | `true` only when the node accepted the broadcast (HTTP 200), or when `wait` saw the transaction in a block. |
+| `skippedReason` | `"manual"` or `"rejected"`, when `broadcasted` is `false`. |
+| `transaction` | The signed, confirmed transaction. |
+| `hash` | The transaction hash. |
+| `validityData` | The node's confirm reply. Pass it to `demos.broadcast` to send later. |
+| `broadcast` | With `wait: false`, the broadcast reply. With `wait: true`, `{ hash, broadcast, status }`, where `status.state` is `"included"` or `"failed"`. |
+| `feeOs`, `feeDem` | The total cost, in OS (`bigint`) and in DEM (string). |
+
+When the node does not accept the broadcast, the call throws instead of returning. With `wait: true`, it throws `BroadcastTimeoutError` if the transaction is not in a block before `timeoutMs`, and throws when the node refuses it. See [SDK errors](/sdk/errors).
+
+## Nonces
+
+Each transaction from an address carries a nonce. On mainnet (fork `nonceIntegrity`, from block 0) the node accepts a transaction when:
+
+- its nonce is above the address's confirmed nonce, and at most 16 above it;
+- no other pending transaction from the address has the same nonce;
+- the address has fewer than 64 transactions pending.
+
+A block applies an address's transactions in nonce order.
+
+By default each `demos.run` call reads the confirmed nonce from the node and signs with the next one. Two calls made before the first is in a block then sign the same nonce, and the node accepts only one of them.
+
+To send several transactions at once, turn on auto-nonce. The client then counts nonces itself, starting from the node's value:
+
+```typescript
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const mnemonic = process.env.DEMOS_MNEMONIC
+const to = process.env.DEMOS_TO
+if (!mnemonic || !to) throw new Error("Set DEMOS_MNEMONIC and DEMOS_TO")
+
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(mnemonic)
+demos.enableAutoNonce()
+
+const amounts = [1_000_000_000n, 2_000_000_000n, 3_000_000_000n]
+const results = await Promise.all(
+    amounts.map(amount => demos.run.pay(to, amount, { maxFee: 3 })),
+)
+for (const r of results) {
+    console.log("nonce", r.transaction.content.nonce, "hash", r.hash, "fee", r.feeDem, "DEM")
+}
+```
+
+- Auto-nonce is off by default, and it applies only to the `Demos` instance you turn it on for. `demos.autoNonceEnabled` tells you its state. `demos.disableAutoNonce()` turns it off and clears the counters.
+- Connecting the instance to another RPC URL clears the counters.
+- If the same wallet also sends from another process, or the node refuses a transaction for its nonce, call `demos.resetNonce(address)`. The next send reads the nonce from the node again.
+
+To set a nonce yourself, pass `nonce` in the options. A nonce you pass is used as is:
+
+- `await demos.getNextNonce(address)` returns the confirmed nonce plus 1: the nonce for your next transaction when you have none pending.
+- `demos.getAddressNonce(address)` returns the confirmed nonce itself. Signing with that value is refused.
+- `await demos.waitForNonce(address, target)` waits until the confirmed nonce reaches `target`. It throws after `timeoutMs` (default 60 000 ms). Use it to send a transaction only after an earlier one is in a block.
+
+## Link identities and attest web requests
+
+`demos.run.attest` has one method per identity type: `github`, `twitter`, `discord`, `telegram`, `domain`, `xm`, `pqc`, `ud`, `nomis`, `humanpassport`, `ethos` and `tlsn`. Each has a matching remove method: `removeWeb2`, `removeXm`, `removePqc`, `removeUd`, `removeNomis`, `removeHumanpassport`, `removeEthos` and `removeTlsn`. See [Identities](/sdk/identities/overview) for what each one needs.
+
+On mainnet, GitHub, Discord and X accounts link through TLSNotary (fork `keylessWeb2Identity`, from block 0). There `attest.github`, `attest.twitter` and `attest.discord` throw before they sign:
+
+```text
+github accounts link through TLSNotary on this network (keylessWeb2Identity); use addWeb2IdentityViaTLSN.
+```
+
+Use `demos.run.attest.tlsn` for these accounts. See [Web2 accounts](/sdk/identities/web2-accounts).
+
+`demos.run.attest.dahr(params)` works differently. It makes a web request through the node's web relay, then signs, confirms and broadcasts a `web2Request` transaction itself. It does not go through the fee cap, ignores the options above, and returns the web result with its `txHash`, not a `ProgrammaticTxResult`. It throws when the node does not accept the broadcast. See [DAHR reference](/sdk/web2/dahr-reference).
+
+## What each namespace sends
+
+| Namespace | Methods | On mainnet |
+|---|---|---|
+| `pay`, `transfer` | | Native send. |
+| `attest` | see above | Identity transactions; `dahr` sends a `web2Request`. |
+| `storage` | `store`, `program` | See [Storage programs](/sdk/storage-programs/overview). |
+| `validator` | `stake`, `challenge`, `unstake`, `exit` | Validator seat transactions. See [Validator seats](/operators/validator-seats). |
+| `governance` | `propose`, `vote` | Not active on mainnet: fork `networkGovernance` has no activation height. |
+| `xm` | `submit` | Takes an `XMScript` you build. See [Cross-chain](/sdk/cross-chain/overview). |
+| `bridge` | `submit` | Takes a compiled bridge operation. See [Bridges](/sdk/bridges/overview). |
+| `demoswork` | `submit` | At this build the node refuses a script built with SDK 4.0.33 at broadcast. See [DemosWork](/sdk/demoswork/overview). |
+| `d402` | `pay` | Sends a `d402_payment` transaction. See [d402](/sdk/d402). |
+| `tokens` | `create`, `transfer`, `approve`, `mint`, `burn` and others | The network does not accept this transaction type. |
+| `escrow` | `send`, `claim`, `refund` | The network does not accept this transaction type. |
+| `ipfs` | `add`, `pin`, `unpin` | The network does not accept this transaction type. |
+| `contracts` | `deploy`, `at`, `call` and others | The node does not serve the RPC method these use. They also skip the fee cap and the options above. |
+
+## Use the runner directly
+
+`runProgrammaticTx(demos, source, options)` is the function behind every method above. It is exported from `@kynesyslabs/demosdk/websdk`. `source` is a transaction (signed or not), a confirm reply, or a function that returns one of them. It refuses an already-confirmed native send that carries a fee quote: pass the transaction instead, so the runner confirms it itself.
+
+## The shared instance
+
+`start` connects and loads the wallet in one call. Pass the network's `expectedChainId` in `connectOptions` when calling `start`. The static form starts and returns the shared instance, `Demos.instance`. Every call to `Demos.start` in a process uses that same instance. To keep two wallets apart, create two clients with `new Demos()` and call `start` on each.
+
+## Related pages
+
+- [Send DEM](/sdk/transactions/send): the step-by-step flow.
+- [Fees and units](/concepts/fees-and-units)
+- [SDK errors](/sdk/errors)
+- [WebSDK reference](/sdk/reference/websdk)

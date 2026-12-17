@@ -1,0 +1,94 @@
+---
+title: "Networking: RPC, OmniProtocol and gossip"
+description: "The three channels Demos nodes use to talk to each other, the one clients use, and the ports and settings behind them."
+icon: "satellite-dish"
+---
+
+A Demos node talks to other nodes over three channels: HTTP JSON-RPC, OmniProtocol and a gossip layer. Clients such as the SDK, wallets and explorers use only HTTP JSON-RPC. This page describes each channel and the settings that control it in a build after `v1.0.0-rc.22`.
+
+## Clients
+
+Clients send JSON-RPC requests over HTTP to the node's RPC port (`RPC_PORT`, 53550 in the Compose file). They never use OmniProtocol or gossip.
+
+Messaging clients also open WebSocket connections to the messaging servers. See [Messaging server](/operators/services/messaging-server).
+
+## Node to node
+
+| Channel | Transport | What it carries | Port |
+|---|---|---|---|
+| HTTP JSON-RPC | HTTP | Peer handshake (`hello_peer`), mempool exchange (`mempool`), consensus messages (`consensus_routine`) | `RPC_PORT`, 53550 |
+| OmniProtocol | TCP, binary, length-framed | The same peer requests in a binary form | `OMNI_PORT`, 53551 |
+| Gossip | libp2p gossipsub over TCP | Blocks, transactions and chain heights | `GOSSIP_PORT`, 9095 |
+
+### HTTP JSON-RPC between peers
+
+Peer methods (`hello_peer`, `mempool`, `consensus_routine`) need a signed request that is bound to the body and to the receiving node. The request carries the headers `identity`, `signature`, `timestamp`, `body-hash` and `audience`:
+
+- `body-hash` is the SHA-256 of the exact request body.
+- `audience` is the public key of the node the request is for. Another node refuses it.
+- The signature covers the genesis hash, the identity, the timestamp, the body hash and the audience, under the domain `DEMOS_HTTP_AUTH_V2`.
+
+The full format is in [Signed requests](/reference/signed-requests).
+
+### OmniProtocol
+
+OmniProtocol is a binary protocol over TCP. Each message is a frame with a header, a payload and a checksum.
+
+| Setting | Compose default | Meaning |
+|---|---|---|
+| `OMNI_ENABLED` | `true` | Start the OmniProtocol server. |
+| `OMNI_PORT` | `53551` | TCP port. Peers dial the port the node advertises, so publish it on the same number. |
+| `OMNI_MODE` | `OMNI_PREFERRED` | How this node reaches its peers (see below). |
+
+`OMNI_MODE` takes three values:
+
+- `HTTP_ONLY`: reach every peer over HTTP JSON-RPC.
+- `OMNI_PREFERRED`: use OmniProtocol with peers that advertised an OmniProtocol port in their `hello_peer` reply, HTTP with the others.
+- `OMNI_ONLY`: use OmniProtocol with every peer.
+
+In both OmniProtocol modes, a peer whose OmniProtocol call failed is reached over HTTP for a cooldown period.
+
+OmniProtocol runs without TLS by default. The node setting `OMNI_TLS_ENABLED` defaults to `false`; when it is on, the default TLS mode is `self-signed`. The Compose file does not pass `OMNI_TLS_ENABLED` to the node.
+
+### Gossip
+
+The gossip layer is a separate process, the gossip sidecar, that runs next to the node. It uses libp2p gossipsub over TCP, with Noise encryption and yamux multiplexing. Peers dial the host in the node's `EXPOSED_URL` on `GOSSIP_PORT`.
+
+| Topic | Carries | Largest message |
+|---|---|---|
+| `demos/heights/1` | Chain heights | 1 KiB |
+| `demos/blocks/1` | Blocks | 1 MiB + 4 KiB |
+| `demos/txs/1` | Transactions | 256 KiB |
+
+`GOSSIP_ENABLED` (default `true`) and `GOSSIP_PORT` (default `9095`) control it.
+
+## Ports
+
+| Port | Setting | Open to the internet |
+|---|---|---|
+| 53550 | `RPC_PORT` | Yes |
+| 53551 | `OMNI_PORT` | Yes |
+| 9095 | `GOSSIP_PORT` | Yes |
+| 3005 | `RPC_SIGNALING_PORT` | No by default: published on `127.0.0.1` (`RPC_SIGNALING_BIND`) |
+
+Docker Compose publishes each port on the same number inside and outside the container, so if you change a setting, open the new number. The full list, with the ports that must stay closed, is in [Ports and exposure](/reference/ports-and-exposure).
+
+## What this page does not cover
+
+- How blocks are agreed: [Consensus](/protocol/consensus).
+- How a node catches up with the chain: [GCR sync](/protocol/gcr-sync).
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="Web2 proxy (DAHR)" icon="globe" href="/operators/services/web2-proxy">
+    Fetch web pages through a node with the `web2ProxyRequest` RPC method.
+  </Card>
+  <Card title="Messaging server" icon="comments" href="/operators/services/messaging-server">
+    The WebSocket servers for instant messaging.
+  </Card>
+</CardGroup>
+
+- [RPC methods](/reference/rpc-methods)
+- [Signed requests](/reference/signed-requests)
+- [Ports and exposure](/reference/ports-and-exposure)

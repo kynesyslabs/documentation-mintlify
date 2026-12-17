@@ -1,0 +1,343 @@
+---
+title: "Metrics and alert rules"
+description: "The Prometheus metrics a Demos node exports on /metrics, the settings that control the exporter, and the alert rules shipped with the node."
+icon: "chart-line"
+---
+
+This page lists the metrics registered in the node source and the alert rules in `monitoring/prometheus/alerts/`, for a node build after `v1.0.0-rc.22` (commit `c6fc601b5`).
+
+The node runs a Prometheus exporter on its own HTTP port, separate from the RPC server. It serves `GET /metrics`. Every metric name starts with `demos_`. The exporter also exports the default `prom-client` process and runtime metrics (memory, CPU, event loop, garbage collection), with the same `demos_` prefix.
+
+The install path described here is the release image with Docker Compose (`docker-compose.yml` in the node repository).
+
+## Settings
+
+| Variable | Node default | Value under Docker Compose | What it does |
+| --- | --- | --- | --- |
+| `METRICS_ENABLED` | `true` | `${METRICS_ENABLED:-true}`, from `.env` | Turns the exporter on or off. |
+| `METRICS_PORT` | `9090` | Fixed to `9090` inside the container | Port the exporter listens on. |
+| `METRICS_HOST` | `127.0.0.1` | Fixed to `0.0.0.0` inside the container | Address the exporter binds. |
+| `METRICS_BEARER_TOKEN` | empty | `${METRICS_BEARER_TOKEN:-}`, from `.env` | When set, `/metrics` requires this token. |
+| `METRICS_HOST_PORT` | none (Compose only) | `9090` | Host port that maps to the container's port `9090`. |
+| `METRICS_BIND` | none (Compose only) | `127.0.0.1` | Host interface the metrics port is published on. |
+| `METRICS_BASIC_AUTH_HASH` | none (proxy only) | empty | bcrypt hash for the `/metrics` route of the bundled Caddy proxy. |
+
+Under Docker Compose the node publishes the metrics port as `${METRICS_BIND:-127.0.0.1}:${METRICS_HOST_PORT:-9090}:9090`. The container binds `0.0.0.0`, so the host side decides who can reach it.
+
+- Leave `METRICS_BIND` at `127.0.0.1` when Prometheus runs on the same host. The bundled Prometheus scrapes `node:9090` over the Compose network and does not need the host port.
+- For a monitoring host on another machine, set `METRICS_BIND` to the address of a private interface or tunnel on this host.
+- Never set `METRICS_BIND` to `0.0.0.0`.
+- If port `9090` is already in use on the host, change `METRICS_HOST_PORT`. Compose fixes `METRICS_PORT` and `METRICS_HOST` inside the container, so setting them in `.env` has no effect there; the bundled scrape target is `node:9090`.
+
+For ports and binds of all node services, see [Ports and exposure](/reference/ports-and-exposure). For every variable, see [Environment variables](/reference/environment-variables).
+
+### Token for /metrics
+
+With `METRICS_BEARER_TOKEN` set, `/metrics` answers only requests that carry `Authorization: Bearer <token>`. `/health` and `/healthz` on the metrics port stay open.
+
+Give Prometheus the same token from a file. In `monitoring/prometheus/prometheus.yml`, add this to the `demos-node` job and mount the file into the Prometheus container:
+
+```yaml
+authorization:
+  credentials_file: /etc/prometheus/metrics_token
+```
+
+### Behind the bundled proxy
+
+With the proxy override (`docker-compose.proxy.yml`), Caddy serves `/metrics` behind basic auth. Set `METRICS_BASIC_AUTH_HASH` in `.env` to a bcrypt hash:
+
+```bash
+docker run --rm caddy:2 caddy hash-password --plaintext '<password>'
+```
+
+While `METRICS_BASIC_AUTH_HASH` is empty, a node started with the proxy override refuses to start. The check does not apply when `METRICS_ENABLED=false`. See [Boot refusals](/reference/boot-refusals) and [Reverse proxy](/operators/services/reverse-proxy).
+
+### Read the metrics
+
+On the node host, with the default bind and no token:
+
+```bash
+curl -s http://127.0.0.1:9090/metrics | grep '^demos_block_height'
+```
+
+## Health endpoints
+
+The metrics port also answers `GET /health` and `GET /healthz` with `{"status":"ok"}`. This only tells you the exporter is running. It says nothing about the chain.
+
+For probes, use the RPC server:
+
+- `GET /health` is readiness. It answers `503` while the node is failing, dormant, booting or not synced, and `200` otherwise.
+- `GET /health/live` is liveness. It answers `503` only when the node is failing. The container healthcheck uses this endpoint.
+
+See [Health and readiness](/operators/health-and-readiness).
+
+## Metrics
+
+Gauges from the collector are refreshed every 2.5 seconds. Counters change when their event happens.
+
+Some metrics appear in the output only after their first use: the gossip metrics once the gossip layer starts, the clock metrics after the first clock check, and `demos_mempool_rejected_total` after the first refusal.
+
+### System
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `demos_node_uptime_seconds` | gauge | none | Node uptime in seconds. |
+| `demos_node_info` | gauge | `version`, `node_id` | Node information. |
+
+### Consensus and chain
+
+| Metric | Type | Labels or buckets | Description |
+| --- | --- | --- | --- |
+| `demos_consensus_rounds_total` | counter | none | Consensus rounds completed. |
+| `demos_consensus_round_duration_seconds` | histogram | buckets `0.1, 0.5, 1, 2, 5, 10, 30` | Duration of consensus rounds. |
+| `demos_block_height` | gauge | none | Current block height. |
+| `demos_mempool_size` | gauge | none | Pending transactions. |
+
+### Consensus safety
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `demos_foreign_signature_total` | counter | none | Peer blocks carrying a signature by this node's key that this node never recorded. |
+| `demos_consensus_block_hash_mismatch_total` | counter | none | Peers whose candidate block hash for this node's height differed from its own, once per peer per round. |
+| `demos_conflicting_block_total` | counter | none | Blocks a peer holds at a height where this node holds a different block, both with a verified quorum. |
+| `demos_commit_lock_total` | counter | none | Commit locks this validator wrote. |
+| `demos_lock_moved_total` | counter | none | Commit locks this validator moved to another block on a proof of lock from a later round. |
+| `demos_precommit_equivocation_total` | counter | none | Committee members seen precommitting two different blocks at one height and round. |
+| `demos_consensus_missed_signatures_total` | counter | none | Blocks where this node was drawn into the committee but its signature is missing. |
+| `demos_storage_root_sync_mismatch_total` | counter | none | Synced blocks whose storage state root differs from the one this node computes before applying them. |
+| `demos_storage_proof_root_mismatch_total` | counter | none | Storage proofs refused because the rebuilt table did not give the anchor block's storage root. |
+| `demos_fork_schedule_mismatch` | gauge | none | `1` while the last fork-schedule comparison found a peer with a different schedule, else `0`. |
+| `demos_consensus_abstaining` | gauge | none | `1` while the node skips consensus rounds because its fork schedule differs from its peers, else `0`. |
+| `demos_signing_halted` | gauge | none | `1` while block signing is stopped on this node, else `0`. |
+| `demos_signing_halt_marker_present` | gauge | none | `1` while the signing stop is recorded on disk, so it holds after a restart, else `0`. |
+| `demos_committee_member_offline` | gauge | `identity` | For each committee member this node cannot reach while too few members are live to forge: the block height it holds up. Empty once enough members are live or the height commits. |
+
+### Mempool
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `demos_mempool_rejected_total` | counter | `reason` | Transactions the mempool refused or evicted, by reason. |
+
+### Network and peers
+
+| Metric | Type | Labels or buckets | Description |
+| --- | --- | --- | --- |
+| `demos_peers_connected` | gauge | none | Connected peers. |
+| `demos_peers_total` | gauge | none | Known peers. |
+| `demos_messages_sent_total` | counter | `type` | Messages sent. |
+| `demos_messages_received_total` | counter | `type` | Messages received. |
+| `demos_peer_latency_seconds` | histogram | buckets `0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5` | Peer latency, across all peers (no per-peer label). |
+
+### Gossip
+
+| Metric | Type | Labels or buckets | Description |
+| --- | --- | --- | --- |
+| `demos_gossip_ready` | gauge | none | `1` when the gossip layer is ready, else `0`. |
+| `demos_gossip_mesh_peers` | gauge | `topic` | Gossipsub subscribers per topic. |
+| `demos_gossip_block_first_seen_ms` | histogram | `source`; buckets `100, 250, 500, 1000, 2500, 5000, 10000` | Delay in milliseconds between a block's timestamp and its first local delivery. |
+| `demos_gossip_validator_verdicts_total` | counter | `topic`, `verdict` | Topic validator verdicts. |
+| `demos_gossip_publish_skipped_total` | counter | `reason` | Publishes skipped because gossip was not ready. |
+| `demos_gossip_heights_records_total` | counter | `result` | Heights records processed. |
+| `demos_gossip_tx_ingest_total` | counter | `result` | Gossiped transactions handed to the mempool. |
+| `demos_gossip_tx_rate_limited_total` | counter | `reason` | Gossiped transactions dropped by rate limiting. |
+| `demos_gossip_inbound_total` | counter | `topic` | Messages received from the mesh per topic. |
+| `demos_gossip_silence_probe_total` | counter | `result` | Outcomes of the HTTP cross-check run during gossip silence. |
+| `demos_gossip_sidecar_restarts_total` | counter | `reason` | Gossip sidecar restarts by fault reason. |
+| `demos_gossip_sidecar_relaunch_failures_total` | counter | none | Sidecar launch attempts that failed and were scheduled for retry. |
+| `demos_gossip_sidecar_recoveries_total` | counter | none | Sidecar recoveries that ended with the sidecar up again. |
+| `demos_gossip_sidecar_degraded` | gauge | none | `1` while the sidecar is down and being relaunched; the node then runs on HTTP only. |
+| `demos_self_identity_seen_total` | counter | `source` | Messages from another process using this node's identity. |
+
+### Transactions
+
+| Metric | Type | Labels or buckets | Description |
+| --- | --- | --- | --- |
+| `demos_transactions_total` | counter | `type`, `status` | Transactions included in blocks this node stored. |
+| `demos_transactions_failed_total` | counter | `type`, `reason` | Failed transactions. |
+| `demos_tps` | gauge | none | Current transactions per second. |
+| `demos_transaction_processing_seconds` | histogram | `type`; buckets `0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5` | Transaction processing time. |
+
+### API
+
+| Metric | Type | Labels or buckets | Description |
+| --- | --- | --- | --- |
+| `demos_api_requests_total` | counter | `method`, `endpoint`, `status_code` | API requests. |
+| `demos_api_request_duration_seconds` | histogram | `method`, `endpoint`; buckets `0.001, 0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10` | API request duration. |
+| `demos_api_errors_total` | counter | `method`, `endpoint`, `error_code` | API errors. |
+
+### IPFS and GCR
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `demos_ipfs_pins_total` | gauge | none | Pinned content items. |
+| `demos_ipfs_storage_bytes` | gauge | none | IPFS storage used. |
+| `demos_ipfs_peers` | gauge | none | Connected IPFS swarm peers. |
+| `demos_ipfs_operations_total` | counter | `operation` | IPFS operations. |
+| `demos_gcr_accounts_total` | gauge | none | Accounts in the GCR. |
+| `demos_gcr_total_supply` | gauge | none | Total native token supply. |
+
+### Subsystems and boot
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `demos_subsystem_up` | gauge | `subsystem` | `1` when the subsystem is `ready` or `running`, else `0`. |
+| `demos_subsystem_skipped` | gauge | `subsystem` | `1` when the subsystem was skipped on purpose, else `0`. |
+| `demos_subsystem_uptime_seconds` | gauge | `subsystem` | Seconds since the subsystem entered its current state. |
+| `demos_subsystem_restart_total` | counter | `subsystem` | Times the subsystem moved to `running` after `failed` or `ready`. |
+| `demos_subsystem_error_total` | counter | `subsystem` | Errors recorded against the subsystem. |
+| `demos_boot_step_status` | gauge | `step` | `0` pending, `1` running, `2` ready, `3` failed, `4` skipped. |
+| `demos_boot_complete` | gauge | none | `1` when every boot step is ready or skipped, else `0`. |
+| `demos_dormant_mode` | gauge | none | `1` when the node skipped parts of startup, including the main loop, because its peer list was empty, else `0`. |
+| `demos_main_loop_heartbeat_seconds` | gauge | none | Seconds since the last main loop heartbeat. |
+| `demos_main_loop_iterations_total` | counter | none | Main loop iterations since boot. |
+| `demos_port_drift` | gauge | `subsystem` | Actual port minus requested port for a subsystem (`0` when they match). |
+| `demos_uncaught_exception_total` | counter | `source` | `uncaughtException` handler calls. |
+| `demos_unhandled_rejection_total` | counter | `source` | `unhandledRejection` handler calls. |
+
+### Database
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `demos_db_up` | gauge | none | `1` when the last `SELECT 1` through the node's Postgres pool answered within 5 seconds, else `0`. |
+| `demos_db_probe_duration_seconds` | gauge | none | Seconds the last successful Postgres check took. Stale while `demos_db_up` is `0`. |
+
+### Clock
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `demos_clock_offset_seconds` | gauge | none | Host clock minus the median of agreeing NTP servers, in seconds. Positive means the host is ahead. |
+| `demos_clock_probe_agreeing_servers` | gauge | none | NTP servers that agreed in the last check. Below `2`, the offset was not updated. |
+
+### Disk
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `demos_disk_free_bytes` | gauge | none | Bytes the node can still write on the filesystem of `DISK_SPACE_PATH`. Docker Compose sets it to `/app/data`, the node data volume. It does not cover the Postgres data volume. |
+
+### Last block
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `demos_last_block_tx_count` | gauge | none | Transactions in the last block. |
+| `demos_seconds_since_last_block` | gauge | none | Seconds since the last block. |
+| `demos_last_block_timestamp` | gauge | none | Unix timestamp of the last block. |
+
+### Host
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `demos_system_cpu_usage_percent` | gauge | none | CPU usage in percent. |
+| `demos_system_memory_used_bytes` | gauge | none | Memory used in bytes. |
+| `demos_system_memory_total_bytes` | gauge | none | Total memory in bytes. |
+| `demos_system_memory_usage_percent` | gauge | none | Memory usage in percent. |
+| `demos_system_load_average_1m` | gauge | none | 1-minute load average. |
+| `demos_system_load_average_5m` | gauge | none | 5-minute load average. |
+| `demos_system_load_average_15m` | gauge | none | 15-minute load average. |
+| `demos_system_network_rx_bytes_total` | gauge | `interface` | Bytes received. |
+| `demos_system_network_tx_bytes_total` | gauge | `interface` | Bytes sent. |
+| `demos_system_network_rx_rate_bytes` | gauge | `interface` | Bytes received per second. |
+| `demos_system_network_tx_rate_bytes` | gauge | `interface` | Bytes sent per second. |
+
+### Services and peers
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `demos_service_docker_container_up` | gauge | `container` | `1` when a TCP connect to the service at the address the node uses succeeds, else `0`. Values of `container`: `postgres`, `tlsn`, `ipfs`. The name is historical: the check does not ask Docker. |
+| `demos_service_port_open` | gauge | `port`, `service` | `1` when a TCP connect to the service port succeeds, else `0`. Values of `service`: `postgres`, `tlsn`, `omniprotocol`, `ipfs_swarm`, `ipfs_api`. |
+| `demos_peer_online_count` | gauge | none | Online peers. |
+| `demos_peer_offline_count` | gauge | none | Offline peers. |
+| `demos_peer_info` | gauge | `peer_id`, `url`, `status` | One series per peer, for at most 20 peers. |
+| `demos_node_http_health` | gauge | `endpoint` | `1` when the node HTTP endpoint responds, else `0`. |
+| `demos_node_http_response_time_ms` | gauge | `endpoint` | Node HTTP endpoint response time in milliseconds. |
+| `demos_node_metadata` | gauge | `version`, `version_name`, `identity` | Node version and identity as labels; the value is `1`. |
+
+## Alert rules
+
+The node repository ships 34 Prometheus alert rules in `monitoring/prometheus/alerts/`, in five files: `consensus.yml`, `node-health.yml`, `subsystems.yml`, `errors.yml` and `network.yml`.
+
+### How they are loaded
+
+- The Compose profile `monitoring` starts Prometheus (`prom/prometheus:v2.48.0`) and Grafana. Prometheus reads `monitoring/prometheus/prometheus.yml`, which loads `alerts/*.yml`. Compose mounts `./monitoring/prometheus/alerts` read-only into the container.
+- The rules match the scrape job named `demos-node`. If you add validators to the scrape configuration, keep that job name and give each target its own `instance` label, so an alert fires for that validator alone.
+- Prometheus rereads the rule files on `SIGHUP`. The bundled Prometheus does not enable the HTTP reload endpoint.
+- The root `docker-compose.yml` has no Alertmanager. Prometheus evaluates the rules there and only logs that the Alertmanager target is unreachable. `monitoring/docker-compose.yml` defines an Alertmanager (`prom/alertmanager:v0.27.0`), with routes in `monitoring/alertmanager/alertmanager.yml`.
+
+To reload the rules after you edit them (the container is `demos-prometheus` plus `INSTANCE_SUFFIX`, if you set one):
+
+```bash
+docker kill -s HUP demos-prometheus
+```
+
+### Node health (`node-health.yml`)
+
+| Alert | Severity | Fires when |
+| --- | --- | --- |
+| `NodeDown` | critical | The `demos-node` scrape target is down or missing, for 1 minute. |
+| `NodeFailing` | critical | The `main_loop` subsystem is down and not skipped after fast sync finished, for 2 minutes. |
+| `NodeDormant` | warning | `demos_dormant_mode` is `1` for 10 minutes. |
+| `BootIncomplete` | warning | `demos_boot_complete` is `0` for 5 minutes. |
+| `MempoolStuck` | warning | The mempool holds transactions and no transactions were included in the last 5 minutes, for 10 minutes. |
+| `PeersZero` | warning | `demos_peer_online_count` is `1` or less, for 5 minutes. |
+| `MainLoopHeartbeatStale` | warning | `demos_main_loop_heartbeat_seconds` is above 120, for 1 minute. |
+| `DiskSpaceLow` | warning | `demos_disk_free_bytes` is below 20 GiB, for 10 minutes. |
+| `DiskSpaceCritical` | critical | `demos_disk_free_bytes` is below 5 GiB, for 2 minutes. |
+| `DbDown` | critical | `demos_db_up` is `0` for 1 minute. |
+| `DeadMansSwitch` | none | Always. It is a heartbeat that shows the alert pipeline works end to end. |
+
+### Consensus (`consensus.yml`)
+
+| Alert | Severity | Fires when |
+| --- | --- | --- |
+| `HeightStalled` | critical | `demos_seconds_since_last_block` is above 300, for 2 minutes. |
+| `CommitteeMembersOffline` | critical | `demos_committee_member_offline` is above `0` for a member, for 1 minute. |
+| `BlockHashMismatch` | warning | `demos_consensus_block_hash_mismatch_total` grew by more than 3.5 in 10 minutes, for 5 minutes. |
+| `SigningHalted` | critical | `demos_signing_halted` is `1`. |
+| `MissedSignatures` | info | `demos_consensus_missed_signatures_total` grew by 3 or more in 15 minutes. |
+| `StorageRootSyncMismatch` | critical | `demos_storage_root_sync_mismatch_total` grew in the last 15 minutes. |
+| `ForkScheduleMismatch` | critical | `demos_fork_schedule_mismatch` is `1` for 5 minutes. |
+| `ConsensusAbstaining` | critical | `demos_consensus_abstaining` is `1` for 1 minute. |
+| `ClockOffset` | warning | The absolute value of `demos_clock_offset_seconds` is above 1, for 15 minutes. |
+| `MempoolBacklog` | warning | `demos_mempool_size` is above 8000, for 5 minutes. |
+| `ConflictingBlock` | critical | `demos_conflicting_block_total` grew at any time in the last 7 days. Latched. |
+| `ForeignSignature` | critical | `demos_foreign_signature_total` grew at any time in the last 7 days. Latched. |
+| `PrecommitEquivocation` | critical | `demos_precommit_equivocation_total` grew at any time in the last 7 days. Latched. |
+
+The three latched alerts do not resolve when the counter stops growing. Each one keeps firing for 7 days after the event, through restarts. Recording rules in the group `demos-consensus-latched` keep the 10-minute increase of each counter as its own series (`demos:conflicting_block:increase10m`, `demos:foreign_signature:increase10m`, `demos:precommit_equivocation:increase10m`), and the alert takes the maximum of that series over 7 days.
+
+The latch needs 7 days of stored samples. The bundled Prometheus keeps `${PROMETHEUS_RETENTION:-15d}`. Do not set `PROMETHEUS_RETENTION` below `7d`.
+
+### Subsystems (`subsystems.yml`)
+
+| Alert | Severity | Fires when |
+| --- | --- | --- |
+| `SubsystemDown` | warning | A subsystem that is not skipped reports down, for 2 minutes. `dtr` is never checked. `main_loop` and `l2ps` are checked only after fast sync finished or in dormant mode. |
+| `PortDriftDetected` | info | `demos_port_drift` is not `0` for a subsystem, for 5 minutes. |
+
+### Errors (`errors.yml`)
+
+| Alert | Severity | Fires when |
+| --- | --- | --- |
+| `UncaughtExceptionSpike` | warning | `demos_uncaught_exception_total` grew by more than 10 in 5 minutes, for 1 minute. |
+| `UnhandledRejectionSpike` | warning | `demos_unhandled_rejection_total` grew by more than 10 in 5 minutes, for 1 minute. |
+
+### Network (`network.yml`)
+
+These rules read `demos_watch_*` metrics. The node does not export them. They come from the public RPC watcher in `monitoring/network-watcher/`, which runs under the `network` profile of `monitoring/docker-compose.yml`. Without the watcher these rules never fire.
+
+| Alert | Severity | Fires when |
+| --- | --- | --- |
+| `NetworkHeadStalled` | critical | The network head has not advanced for more than 300 seconds, for 1 minute. |
+| `ChainForkAcrossEndpoints` | critical | The watched public RPC endpoints disagree on a block, for 2 minutes. |
+| `SignerCountLow` | critical | Block signers are below the signature threshold, for 5 minutes. |
+| `ValidatorNotSigning` | warning | A validator has no signatures in the observed window, for 10 minutes. |
+| `RpcEndpointDown` | warning | A watched public RPC endpoint is down, for 5 minutes. |
+| `RpcEndpointBehind` | warning | A watched endpoint is more than 10 blocks behind the highest head, for 5 minutes. |
+
+## Related pages
+
+- [Health and readiness](/operators/health-and-readiness)
+- [Ports and exposure](/reference/ports-and-exposure)
+- [Environment variables](/reference/environment-variables)
+- [Boot refusals](/reference/boot-refusals)
+- [Reverse proxy](/operators/services/reverse-proxy)
+- [Install with Docker](/operators/install-docker)

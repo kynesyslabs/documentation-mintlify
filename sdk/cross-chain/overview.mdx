@@ -1,30 +1,138 @@
 ---
-title: "Cross Chain"
-description: "The cross chain (XM) SDKs help you create payloads to interact with other blockchains from DEMOS. These SDKs are divided into 2:"
+title: "Cross-chain operations (XM)"
+description: "How a Demos node sends your signed transactions to other chains, which chains and tasks it runs, and the SDK classes that build them."
 icon: "link-simple"
 ---
 
-# Cross Chain
+A cross-chain operation (XM) lets you send transactions to other chains through a Demos node. You sign each transaction for the other chain yourself, put the signed transactions in an [XM scripts](/sdk/cross-chain/the-xmscript), and send the script in a Demos transaction of type `crosschainOperation`. The node that receives the broadcast submits each signed transaction to its chain and returns the results.
 
-The cross chain (XM) SDKs help you create payloads to interact with other blockchains from DEMOS. These SDKs are divided into 2:
+## How it works
 
-1. Web SDKs - For use in a browser environment
-2. Local SDKs - For use in a Node JS environment
+1. A chain class from the SDK (for example `EVM` or `SOLANA`) signs a transaction on the other chain with your key for that chain.
+2. You place the signed transaction in an XM script, one operation per signed transaction.
+3. `prepareXMPayload` wraps the script in a `crosschainOperation` transaction with `data: ["crosschainOperation", script]` and signs it with your Demos key.
+4. `demos.confirm` asks the node to check the transaction and quote the fee. The node checks the script's shape here and sends nothing to other chains.
+5. `demos.broadcast` sends the transaction. During the broadcast, the node runs the operations one by one against the other chains and puts the results in its reply.
 
-Under the hood, both these SDKs extend a core SDK that contains common functionality.
+`demos.run.xm.submit(script)` does steps 3 to 5 in one call.
 
-### Supported Blockchains
+The script runs at broadcast, not at confirm. The other chains see your transactions only after you broadcast.
 
-Here is a list of blockchains supported by DEMOS:
+## Chains and tasks
 
-1. [EVM networks (Ethereum, etc)](/sdk/cross-chain/evm)
-2. [MultiversX](/sdk/cross-chain/multiversx-egld)
-3. [Solana](/sdk/cross-chain/solana)
-4. [IBC networks](/sdk/cross-chain/ibc)
-5. [Bitcoin](/sdk/cross-chain/btc)
-6. [TEN.xyz](/sdk/cross-chain/ten)
-7. [TON](/sdk/cross-chain/ton)
-8. [XRPL](/sdk/cross-chain/xrpl)
-9. [NEAR](/sdk/cross-chain/near)
-10. [Aptos](/sdk/cross-chain/aptos)
-11. [TRON](/sdk/cross-chain/tron)
+The node runs four task types: `pay`, `contract_write`, `contract_read` and `balance_query`. The `chain` value in a script is the node's chain key, not the SDK class name.
+
+| Chain | `chain` key | `pay` | `contract_write` | `contract_read` | `balance_query` |
+|---|---|---|---|---|---|
+| EVM chains | a name such as `eth`, with `is_evm: true` | yes | yes | yes (view and pure functions) | no |
+| Solana | `solana` | yes | yes | no | no |
+| MultiversX | `egld` | yes | yes | no | no |
+| TON | `ton` | yes | yes | no | no |
+| Aptos | `aptos` | yes | yes | yes | yes |
+| XRP Ledger | `xrpl` | yes | no | no | no |
+| IBC chains | `ibc` or `atom` | yes | no | no | no |
+| NEAR | `near` | yes | no | no | no |
+| Bitcoin | `btc` | yes | no | no | no |
+
+An unsupported pair is not refused when you submit. The operation fails at broadcast with an error in its result.
+
+The cross-chain identity keys are different: identities use `evm` for EVM chains. See [Link a cross-chain address](/sdk/identities/cross-chain).
+
+The SDK's `TRON` class signs TRON transactions, but the node does not run TRON operations: a script with `chain: "tron"` is refused as naming an unknown chain. The SDK has no TEN class.
+
+## SDK classes and import paths
+
+Each chain has one class. All classes share a base with the same methods.
+
+| Import path | Classes |
+|---|---|
+| `@kynesyslabs/demosdk/xm-websdk` | `EVM`, `SOLANA`, `MULTIVERSX`, `IBC`, `TON`, `XRPL`, `NEAR`, `BTC`, `APTOS` |
+| `@kynesyslabs/demosdk/xm-localsdk` | the classes above and `TRON` |
+| `@kynesyslabs/demosdk/xmcore` | the classes above and `TRON`, plus the base class `DefaultChain`, error classes and fee-cap constants |
+| `@kynesyslabs/demosdk/xmcore/<chain>` | the class of one chain, with that chain's constants and helpers: `evm`, `ibc`, `multiversx`, `solana`, `ton`, `xrpl`, `btc`, `aptos`, `near`, `tron` |
+
+`import { EVM } from "@kynesyslabs/demosdk/xmcore"` and `import { EVM } from "@kynesyslabs/demosdk/xmcore/evm"` load the same class, and so does every other chain. The chain pages use either form. The classes in `xm-websdk` are not the same objects: `APTOS` is, and the other eight extend the `xmcore` class. `SOLANA`, `MULTIVERSX` and `NEAR` differ in use in `xm-websdk`; see their pages.
+
+`prepareXMScript` and `prepareXMPayload` come from `@kynesyslabs/demosdk/websdk`. The package root does not export them.
+
+### Methods every class has
+
+| Method | What it does |
+|---|---|
+| `await Chain.create(rpcUrl)` | Builds an instance and connects to `rpcUrl`. Without a URL, the instance has no provider and is not connected. |
+| `setRpc(rpcUrl)`, then `await connect()` | Changes the RPC URL. `connect()` returns `true` or `false`. |
+| `await connectWallet(privateKey)` | Loads the key that signs. |
+| `getAddress()` | The address of the loaded key. `getPublicKey()` returns the public key on classes that expose one, else `undefined` (as on `EVM`). |
+| `await getBalance(address)` | The balance of an address. |
+| `await preparePay(to, amount)`, `await preparePays([{ address, amount }])` | Build and sign transfers. `prepareTransfer` and `prepareTransfers` are aliases. Each signed transfer goes in its own XM operation. |
+| `await signMessage(message)`, `await verifyMessage(message, signature, publicKey)` | Sign and check a message. |
+| `await disconnect()` | Drops the provider and the key. |
+
+`JSON.stringify` and `console.log` of an instance show only `name`, `connected` and `walletConnected`. They do not show the key or the RPC URL.
+
+```typescript
+import { EVM } from "@kynesyslabs/demosdk/xmcore"
+
+const evm = await EVM.create(process.env.EVM_RPC)
+await evm.connectWallet(process.env.EVM_PRIVATE_KEY)
+console.log(evm.getAddress(), await evm.getBalance(evm.getAddress()))
+await evm.disconnect()
+```
+
+SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 22, 2026-12-14. Not run: it needs an EVM RPC.
+
+### Differences between classes
+
+- `APTOS`: the constructor takes `(rpcUrl, network)`.
+- `BTC`: the constructor takes `(rpcUrl, network)`, where `network` is a `bitcoinjs-lib` network object.
+- `XRPL`: `getBalance(address)` returns the list of balances of the account. `getBalance(address, false)` returns the XRP balance alone.
+- `EVM`: `EVM.createForChain(rpcUrl, chainId)` connects only when the RPC reports `chainId`.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Operations per script | 32 |
+| Operation name length | 128 characters |
+| Signed payloads per `pay` or `contract_write` operation | exactly 1 |
+
+Operations run in the key order of `operations`. The node does not read `operations_order`.
+
+## Results
+
+The broadcast reply's `response` has three fields:
+
+- `message`: `all_ops_ok` when every operation is `ok`, `all_ops_failed` when every operation failed, otherwise `partial_success`.
+- `results[name]`: what the executor returned for that operation. A sent transaction carries its `hash`.
+- `outcomes[name]`: `ok`, `failed` or `unknown`.
+
+`unknown` means the node submitted the transaction but cannot tell whether it landed. The result carries the hash. The node returns `unknown` for XRP Ledger, for example after 30 seconds without a validated result, and for Aptos, for example when the submit gets no answer within 10 seconds. Look up the hash on the target chain before you sign a new transaction.
+
+The node admits the Demos transaction unless every operation failed. When every operation failed, the broadcast is refused.
+
+## What XM does not do
+
+- It is not atomic. Operations go to independent chains one after another. When one fails, the ones before it may already be final, and the node cannot undo them.
+- It does not hold your keys for other chains. You sign every transaction on the other chain before you submit.
+- It does not pay the other chain's fees. The signed transaction pays them from your wallet on that chain.
+- It does not send a transaction twice. A node refuses to run the operations of a transaction it already ran: `This node already ran the outbound operations of this transaction; they are not sent twice. Sign a new transaction to try again.`
+
+## Status, cost and operator switches
+
+XM is not tied to a fork. Each node operator can turn it off:
+
+| Variable | Default | Effect |
+|---|---|---|
+| `XM_ENABLED` | `true` | When `false`, confirm refuses the transaction with `Cross-chain (XM) operations are disabled on this node (XM_ENABLED=false)`. |
+| `XM_RPC_ALLOWLIST` | empty | The node uses its own RPC URL for each chain and subchain. It uses an operation's `rpc` only when the host is in this list. |
+
+The mainnet parameter sheet sets `XM_ENABLED=true`.
+
+A `crosschainOperation` transaction carries a Demos fee, quoted by `confirm`; see [Fees and units](/concepts/fees-and-units).
+
+## Related pages
+
+- [XM scripts](/sdk/cross-chain/the-xmscript): fields, rules and the submit path.
+- Chain pages: [EVM](/sdk/cross-chain/evm), [Solana](/sdk/cross-chain/solana), [MultiversX](/sdk/cross-chain/multiversx-egld), [TON](/sdk/cross-chain/ton), [Aptos](/sdk/cross-chain/aptos), [XRP Ledger](/sdk/cross-chain/xrpl), [IBC](/sdk/cross-chain/ibc), [NEAR](/sdk/cross-chain/near), [Bitcoin](/sdk/cross-chain/btc), [TRON](/sdk/cross-chain/tron).
+- [Link a cross-chain address](/sdk/identities/cross-chain)
+- [Send DEM (guide)](/sdk/transactions/send)

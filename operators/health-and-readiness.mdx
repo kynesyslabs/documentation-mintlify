@@ -1,0 +1,188 @@
+---
+title: "Health and readiness"
+description: "The /health, /health/live, /health/subsystems, /version and /info endpoints of a Demos node: what each returns and which one to use for load balancers and restart checks."
+icon: "heart-pulse"
+---
+
+A node serves these `GET` endpoints on its RPC port (`RPC_PORT`, 53550 by default). They need no signed headers and return JSON.
+
+| Endpoint | Use it for |
+|---|---|
+| `GET /health` | Readiness: load balancers and traffic routing. |
+| `GET /health/live` | Liveness: restart policies and container healthchecks. |
+| `GET /health/subsystems` | Dashboards that only need subsystem states. |
+| `GET /version` | A cheap check of the running version. |
+| `GET /info` | Which node answered, and its peers. |
+
+These routes support monitoring probes; configure polling for your deployment.
+
+## `GET /health` and `GET /health/live`
+
+Both endpoints return the same body. Only the HTTP status code differs.
+
+- `/health` answers `200` only when `ready` is `true`. Otherwise it answers `503`, and `not_ready` says why.
+- `/health/live` answers `503` only when `status` is `failing`. Otherwise it answers `200`.
+
+### Status codes
+
+| Node state | `status` | `/health` | `/health/live` |
+|---|---|---|---|
+| Booted and synced | `ok` or `degraded` | `200` | `200` |
+| Still booting, or catching up with the chain | `ok` or `degraded` | `503` | `200` |
+| Dormant (no usable peer at start) | `dormant` | `503`, header `X-Demos-Dormant: true` | `200`, header `X-Demos-Dormant: true` |
+| Failing | `failing` | `503` | `503` |
+
+When the process is down, both refuse the connection.
+
+### What to probe
+
+- **Load balancers and routing:** use the status code of `/health`. A node that is booting, behind, dormant or failing answers `503`, so traffic goes elsewhere.
+- **Restarts and container healthchecks:** use `/health/live`. A node that is catching up, even for hours, still answers `200` and is not restarted.
+
+The node image and `docker-compose.yml` already define this healthcheck:
+
+```text
+curl -fsS http://localhost:${RPC_PORT:-53550}/health/live
+interval 30s, timeout 5s, start period 300s, retries 3
+```
+
+The start period is long because the RPC server listens only after block 0 and the genesis snapshot are in the database.
+
+Readiness follows the node's sync flag. Right after a restart, a node can report `ready: true` for a short time while it is still behind the network. In one test it answered `200` for about 20 seconds while 9 blocks behind.
+
+### `status` values
+
+Checked in this order; the first that applies wins:
+
+| `status` | When |
+|---|---|
+| `failing` | The database does not answer (`mempool_size` is `null`), the `chain` subsystem failed, or the main loop stopped (exited, or no heartbeat for 30 seconds or three loop intervals, whichever is longer) on a node that is not dormant. |
+| `dormant` | The peer list had no usable peer at start. The node skipped `signaling`, `mcp`, `tlsnotary`, `main_loop`, `dtr` and `l2ps`, and does not sync. |
+| `degraded` | At least one subsystem is `failed`, for example the gossip sidecar. |
+| `ok` | None of the above. |
+
+### `not_ready` values
+
+`not_ready` lists every reason that applies. `ready` is `true` only when the list is empty.
+
+| Value | Meaning |
+|---|---|
+| `failing` | `status` is `failing`. |
+| `dormant` | The node is in dormant mode. |
+| `booting` | Start-up has not finished. |
+| `not_synced` | The node is not synced with the network. |
+
+### Response fields
+
+| Field | Type | Meaning |
+|---|---|---|
+| `version` | string | Node version, from the node's `package.json`. |
+| `version_name` | string | Release name. |
+| `accepting` | boolean | `true` when the node is synced and not inside a sync pass. |
+| `mempool_size` | number or `null` | Pending transactions. The node counts them at most once a second and gives every request in that second the same count. `null` when the database count fails, which makes `status` `failing`. |
+| `uptime_s` | number | Seconds since the process started. |
+| `status` | string | `ok`, `degraded`, `dormant` or `failing`. |
+| `ready` | boolean | `true` when the node can serve the chain. Drives the `/health` status code. |
+| `not_ready` | array of strings | Reasons the node is not ready. Empty when `ready` is `true`. |
+| `dormant` | boolean | Dormant mode flag. |
+| `boot` | object | `complete`, `steps_total`, `steps_ready`, `steps_failed`, `steps_skipped`, and `current` (the step running now, or `null`). |
+| `subsystems` | object | One entry per subsystem; see below. |
+| `ports` | object | For each subsystem with a port: `requested`, `actual`, and `drifted` (`true` when the bound port differs from the requested one). |
+| `main_loop` | object | `heartbeat_age_s` (seconds since the last tick, or `null`), `iterations_total`, `exited`, `exit_reason` (operator requests only, see below). |
+| `errors` | object | `uncaught_total`, `unhandled_rejection_total`, and `last_uncaught` (`{ at, source, message }` or `null`; operator requests only, see below). |
+
+### Error details
+
+The node fills in three values only for an operator request: `errors.last_uncaught`, `main_loop.exit_reason`, and the `message` in each subsystem's `lastError`. An operator request is one it receives on its own loopback interface, not through a proxy, or one signed with the sudo key that the network's genesis declares (see [Sudo endpoints](/reference/sudo-endpoints)). Every other caller gets the same keys with `null` in their place. This applies to `/health`, `/health/live` and `/health/subsystems`.
+
+Under Docker Compose, a request from inside the node container is on its loopback interface:
+
+```bash
+docker compose exec node curl -s http://localhost:53550/health
+```
+
+Use your `RPC_PORT` if you changed it.
+
+### Subsystems
+
+The node always lists ten subsystems: `chain`, `rpc`, `metrics`, `signaling`, `mcp`, `tlsnotary`, `omni`, `dtr`, `l2ps`, `main_loop`. At start it adds `gossip` as `ready`, `failed` or `skipped`. A failed gossip sidecar makes `status` `degraded`.
+
+Each entry has:
+
+| Field | Meaning |
+|---|---|
+| `status` | `pending`, `running`, `ready`, `failed`, `skipped` or `dormant`. |
+| `since` | Unix time in milliseconds of the last status change, or `null`. |
+| `port` | Bound port, or `null`. |
+| `requestedPort` | Requested port, or `null`. |
+| `lastError` | `{ at, message, source }` for the last error, or `null`. Cleared when the subsystem is `ready` again. `message` is `null` except for operator requests. |
+| `enabled` | `true` when the subsystem is turned on. Absent when not set. |
+| `extra` | Optional details, for example `reason` for a `skipped` subsystem. |
+
+### Example
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:53550/health
+curl -s http://localhost:53550/health
+```
+
+The shape of the body, shortened, with `<…>` for values that depend on your node:
+
+```text
+{
+  "version": "1.0.0-rc.22",
+  "version_name": "Oxlong Michael",
+  "accepting": true,
+  "mempool_size": <number>,
+  "uptime_s": <seconds>,
+  "status": "ok",
+  "ready": true,
+  "not_ready": [],
+  "dormant": false,
+  "boot": { "complete": true, "steps_total": <n>, "steps_ready": <n>, "steps_failed": 0, "steps_skipped": <n>, "current": null },
+  "subsystems": {
+    "rpc": { "status": "ready", "since": <unix ms>, "port": 53550, "requestedPort": 53550, "lastError": null, "enabled": true },
+    …
+  },
+  "ports": { "rpc": { "requested": 53550, "actual": 53550, "drifted": false }, … },
+  "main_loop": { "heartbeat_age_s": <seconds>, "iterations_total": <n>, "exited": false, "exit_reason": null },
+  "errors": { "uncaught_total": 0, "unhandled_rejection_total": 0, "last_uncaught": null }
+}
+```
+
+## `GET /health/subsystems`
+
+The `subsystems` object of `/health` and the `dormant` flag, without the rest. Always `200`.
+
+```text
+{ "dormant": false, "subsystems": { "chain": { "status": "ready", … }, … } }
+```
+
+## `GET /version`
+
+```bash
+curl -s http://localhost:53550/version
+```
+
+Returns `{ "version": "<version>", "commit": "<commit>" }`. `commit` is the 40-character commit hash the node runs, after a label in angle brackets. On a release image the label is the release tag, for example `<vX.Y.Z>` and the hash. It is `null` when the node could not resolve its commit at start.
+
+## `GET /info`
+
+Which node answered and what it knows about the network:
+
+| Field | Meaning |
+|---|---|
+| `version`, `version_name` | As in `/health`. |
+| `commitHash` | Same value as `commit` in `/version`. |
+| `commitMessage` | First line of the commit message, or `null`. |
+| `identity` | The node's public key. |
+| `connectionString` | The URL the node gives to peers. |
+| `consensusInfo` | Empty object unless the node holds a current committee. Then: `blockRef`, `cvsa`, `cvsaBlockRef`, `secretary`, and `shard` (one `{ identity, url }` per committee member). |
+| `peerlist` | The peers the node knows. |
+
+## Related pages
+
+- [Node operator overview](/operators/overview)
+- [Configure the node](/operators/configure): the peer list and dormant mode
+- [Boot refusals](/reference/boot-refusals)
+- [Ports and exposure](/reference/ports-and-exposure)
