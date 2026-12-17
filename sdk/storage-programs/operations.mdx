@@ -1,231 +1,165 @@
 ---
-title: "Operations"
-description: "When to use each Storage Program operation, the pre-flight checks each one needs, and how it slots into the build / sign / confirm / broadcast flow."
+title: "Write, update and delete"
+description: "Change a storage program's data, fields, access rules, or delete it, and match the node's refusal messages."
 icon: "gears"
 ---
 
-# Storage Program Operations
+This page shows each operation that changes an existing storage program. To create one first, see [Create a storage program](/sdk/storage-programs/getting-started). Written for SDK 4.0.33 and a node build after `v1.0.0-rc.22`.
 
-This guide explains **when** to reach for each Storage Program operation in an end-to-end workflow. The mechanics (build payload → sign → confirm → broadcast) are covered in [Getting Started](./getting-started); full method signatures, payload shapes, and response types live in the [API Reference](./api-reference). Recipe-style end-to-end examples live in the [Storage Program Cookbook](/sdk/cookbook/storage-programs/examples).
+## Before you start
 
-Every write below assumes the same skeleton:
+- **SDK:** `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.19.0 or later. The samples are ES modules (`.mjs`).
+- **Network:** `DEMOS_RPC` set to the RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints).
+- **Wallet:** `DEMOS_MNEMONIC` holds the recovery phrase of an account that may run the operation (table below), funded with testnet DEM.
+- **Program:** `STORAGE_ADDRESS` holds the program's `stor-` address.
+- **Cost:** each operation is one transaction.
 
-```typescript
-import { Demos } from "@kynesyslabs/demosdk/websdk"
-import { StorageProgram } from "@kynesyslabs/demosdk/storage"
-
-const demos = new Demos()
-await demos.connect("https://node2.demos.sh")
-await demos.connectWallet(process.env.MNEMONIC!)
-
-// 1. Build payload via a StorageProgram.* static helper
-// 2. const tx = await demos.storagePrograms.sign(payload)
-// 3. const validityData = await demos.confirm(tx)
-// 4. await demos.broadcast(validityData)   // or demos.broadcastAndWait
-```
-
-Reads bypass the transaction lifecycle entirely — they go through `demos.storagePrograms.read(address)`.
-
-## Operation overview
-
-| Operation | Transaction? | Who can run it | Typical use |
+| Operation | SDK helper | Who can run it | Cost |
 | --- | --- | --- | --- |
-| `CREATE_STORAGE_PROGRAM` | Yes | Any funded address (becomes owner) | Provision a new `stor-` address and seed initial data |
-| `WRITE_STORAGE` | Yes | Owner, `allowed` addresses, group members with `write` | Replace the entire `data` field (full snapshots, binary blobs) |
-| `SET_FIELD` / `SET_ITEM` / `APPEND_ITEM` | Yes | Owner, `allowed`, group members with `write` | Surgical JSON updates without rewriting the document |
-| `DELETE_FIELD` / `DELETE_ITEM` | Yes | Owner, `allowed`, group members with `write` | Remove a single field or array element from a JSON program |
-| `READ_STORAGE` | No (RPC) | Determined by ACL mode + allowed/groups | Fetch program data via `demos.storagePrograms.read(address)` |
-| `UPDATE_ACCESS_CONTROL` | Yes | Owner only | Change ACL mode, allowlist, blacklist, or groups |
-| `DELETE_STORAGE_PROGRAM` | Yes | Owner, or group members with `delete` permission | Permanently remove the program and its data |
+| `WRITE_STORAGE` | `writeStorage` | The owner. In `restricted` mode, also members of a group with `write`. | Storage fee on the data sent, plus the transaction fee |
+| `SET_FIELD`, `SET_ITEM`, `APPEND_ITEM` | `setField`, `setItem`, `appendItem` | Same as `WRITE_STORAGE`. | Storage fee on `{ field: value }`, plus the transaction fee |
+| `DELETE_FIELD`, `DELETE_ITEM` | `deleteField`, `deleteItem` | Same as `WRITE_STORAGE`. | Transaction fee only |
+| `UPDATE_ACCESS_CONTROL` | `updateAccessControl` | The owner only. | Transaction fee only |
+| `DELETE_STORAGE_PROGRAM` | `deleteStorageProgram` | The owner. In any mode, also members of a group with `delete`. | Transaction fee only |
 
-The string identifiers above are the values of the `StorageProgramOperation` enum exported from `@kynesyslabs/demosdk/storage`. You rarely write them by hand — the `StorageProgram.*` helpers fill them in.
+The storage fee is 1 DEM per started 10 240 bytes, at least 1 DEM. The transaction fee is 2 DEM at the launch values (`network_fee` 1 DEM plus `rpc_fee` 1 DEM). So a small write costs 3 DEM, and a delete costs 2 DEM. See [Storage programs](/sdk/storage-programs/overview#limits-and-fees) and [Fees and units](/concepts/fees-and-units).
 
-## CREATE — provision a new program
+An address in `blacklisted`, other than the owner, cannot write or delete, whatever its groups grant. In `public` mode only the owner writes. The rules are on [Access control](/sdk/storage-programs/access-control).
 
-Use `StorageProgram.createStorageProgram` to mint a new deterministic `stor-` address and (optionally) seed initial data. The address is derived inside the helper from `sha256(deployer:programName:nonce:salt)`, so you don't need to call `deriveStorageAddress` yourself unless you want to know the address before signing.
+## Steps
 
-```typescript
-const ownerAddress = demos.getAddress()
-const nonce = await demos.getAddressNonce(ownerAddress)
+<Steps>
+  <Step title="Connect and define the helpers">
+    Create `storage-ops.mjs`:
 
-const payload = StorageProgram.createStorageProgram(
-    ownerAddress,
-    "userProfile",
-    { displayName: "Alice", stats: { posts: 0 } },
-    "json",                  // encoding: "json" | "binary"
-    { mode: "public" },      // ACL: { mode, allowed?, blacklisted?, groups? }
-    { nonce, salt: "v1" },   // options.nonce is required
-)
+    ```js
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+    import { StorageProgram } from "@kynesyslabs/demosdk/storage"
 
-const tx = await demos.storagePrograms.sign(payload)
-await demos.broadcast(await demos.confirm(tx))
+    const rpc = process.env.DEMOS_RPC
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    const address = process.env.STORAGE_ADDRESS
+    if (!rpc || !mnemonic || !address) throw new Error("Set DEMOS_RPC, DEMOS_MNEMONIC and STORAGE_ADDRESS")
+
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(mnemonic)
+
+    // Sign, quote, broadcast and wait for one storage operation.
+    async function send(payload) {
+        const tx = await demos.storagePrograms.sign(payload)
+        const validity = await demos.confirm(tx)
+        console.log(payload.operation, "fee quote:", validity.response.data.transaction.content.transaction_fee)
+        const { hash, status } = await demos.broadcastAndWait(validity)
+        if (status.state !== "included") {
+            throw new Error(`${payload.operation} ended as ${status.state} (${hash})`)
+        }
+        console.log(payload.operation, "included:", hash)
+    }
+
+    // Read the program; null when it does not exist or was deleted.
+    async function readProgram(storageAddress) {
+        try {
+            return await demos.storagePrograms.read(storageAddress)
+        } catch (error) {
+            const status = /HTTP (\d{3})/.exec(error.message)?.[1]
+            if (status === "404") return null
+            throw error
+        }
+    }
+    ```
+
+    `read` throws on any HTTP status other than 200. The message is `storage program read failed (HTTP <status>)`: 404 means not found or deleted, 403 means the read is refused, and 400 means the address does not start with `stor-`. `read` is an anonymous read, so a program that is not `public` answers 403; see [Read storage programs](/sdk/storage-programs/rpc-queries#who-can-read-what).
+  </Step>
+
+  <Step title="Replace the data">
+    ```js
+    await send(
+        StorageProgram.writeStorage(address, { title: "Notes", items: ["first"] }, "json"),
+    )
+    console.log((await readProgram(address))?.data)
+    ```
+
+    A write replaces the whole data. The program takes the encoding you send: `writeStorage` defaults to `"json"`, so pass `"binary"` (with a base64 string) for a binary program. `writeStorage` sends no metadata, so the stored metadata stays as it is.
+
+    The size limit of 1 048 576 bytes applies to the data after the write.
+  </Step>
+
+  <Step title="Change one field or array item">
+    The field and item operations work on the top-level fields of a JSON object. The node refuses them on a binary program.
+
+    ```js
+    await send(StorageProgram.setField(address, "title", "Team notes"))   // set or add a field
+    await send(StorageProgram.appendItem(address, "items", "second"))    // add to the end of an array
+    await send(StorageProgram.setItem(address, "items", 0, "first, edited")) // replace an item
+    await send(StorageProgram.deleteItem(address, "items", -1))          // remove the last item
+    await send(StorageProgram.deleteField(address, "title"))             // remove a field that exists
+    console.log((await readProgram(address))?.data)
+    ```
+
+    Item operations take an array field. A negative index counts from the end: `-1` is the last item. The storage fee of `setField` is priced on `{ field: value }`; for `setItem` and `appendItem` it is priced on `{ field: [value] }`. The size limit applies to the whole data after the change.
+  </Step>
+
+  <Step title="Change the access rules">
+    Only the owner can do this. The new ACL replaces the old one, so send it whole:
+
+    ```js
+    await send(StorageProgram.updateAccessControl(address, { mode: "owner" }))
+    ```
+
+    The modes and lists are explained on [Access control](/sdk/storage-programs/access-control). After this step the program is no longer `public`, so `readProgram` as defined above throws for it (HTTP 403). Read it with `demos.bodyBoundNodeCall`; see [Read storage programs](/sdk/storage-programs/rpc-queries#who-can-read-what).
+  </Step>
+
+  <Step title="Delete the program">
+    ```js
+    await send(StorageProgram.deleteStorageProgram(address))
+    console.log("after delete:", await readProgram(address)) // null
+    ```
+
+    A delete is soft. Reads then answer not found, and no further write, field change or ACL change is accepted. The address stays reserved to the original owner: only that account can create a program at this address again, with `createStorageProgram` and the same name, nonce and salt.
+  </Step>
+</Steps>
+
+## Check it worked
+
+Read the program after each step, as the samples do. Changes show after the block that includes them is applied, so read after `broadcastAndWait` returns. After the delete, `readProgram` returns `null` because `read` throws `storage program read failed (HTTP 404)`.
+
+## If it fails
+
+A storage operation can be refused at broadcast. If it is, `broadcastAndWait` throws an error with this message:
+
+```text
+[Broadcast] node refused the transaction (txHash=<hash>): Failed to apply GCREdit: <reason>
 ```
 
-### Pre-flight checks
+`<reason>` is one of these messages from the node:
 
-- **Nonce.** `options.nonce` is **required**. Fetch the sender's current nonce with `demos.getAddressNonce(ownerAddress)` — without it the helper throws `"nonce is required for storage program creation"`. The nonce is mixed into address derivation so two creates from the same deployer with the same `programName` produce different addresses.
-- **ACL choice.** Pick the mode you want now — you can change it later with `UPDATE_ACCESS_CONTROL`, but until you do, the default is `"owner"` (only the owner can read or write).
-- **Encoding.** `"json"` for structured `Record<string, any>`, `"binary"` for base64-encoded blobs. Granular operations (`setField`, `appendItem`, etc.) are **rejected** on `"binary"` programs.
-- **Size.** Validate against the 1 MB ceiling before signing:
-  ```typescript
-  if (!StorageProgram.validateSize(myData, "json")) {
-      throw new Error("Payload exceeds MAX_SIZE_BYTES (1 MB)")
-  }
-  if (!StorageProgram.validateNestingDepth(myData)) {
-      throw new Error("JSON nesting exceeds MAX_JSON_NESTING_DEPTH (64)")
-  }
-  ```
-- **Fee budget.** `StorageProgram.calculateStorageFee(data, encoding)` returns a `bigint` of the fee in **OS** (1 DEM = 10⁹ OS). Storage is billed at 1 DEM per 10 KB chunk, minimum 1 DEM.
-- **Predict the address up front (optional).**
-  ```typescript
-  const addr = StorageProgram.deriveStorageAddress(ownerAddress, "userProfile", nonce, "v1")
-  ```
-
-<Info>
-`storageLocation` defaults to `"onchain"`. The `"ipfs"` value is reserved for future hybrid storage and currently falls back to `"onchain"` on the node side — treat it as a forward-looking flag, not a working feature.
-</Info>
-
-## WRITE — replace the full document
-
-Use `StorageProgram.writeStorage` when you want to overwrite the entire `data` field in one shot. This is the right choice for:
-
-- **Binary programs.** Granular operations don't apply — every update is a full replacement.
-- **Full snapshots.** You're computing a new state from scratch (e.g. importing from another source) and don't need to reason about diffs.
-- **Atomic multi-field rewrites.** When you want every changed field to land in a single transaction even though there are no granular `WRITE_MANY` semantics.
-
-```typescript
-const writePayload = StorageProgram.writeStorage(
-    storageAddress,
-    { displayName: "Alice", bio: "Web3 builder", stats: { posts: 1 } },
-    "json",
-)
-const tx = await demos.storagePrograms.sign(writePayload)
-await demos.broadcast(await demos.confirm(tx))
-```
-
-`WRITE_STORAGE` replaces `data` wholesale — it does not deep-merge. If you only want to change a couple of keys in a large JSON document, prefer the granular operations below.
-
-## Granular operations — surgical JSON updates
-
-For JSON-encoded programs, five granular helpers let you change individual fields and array elements without rewriting (or paying to re-store) the whole document:
-
-| Helper | Operation | Use when |
+| Reason | Cause | Fix |
 | --- | --- | --- |
-| `StorageProgram.setField(addr, field, value)` | `SET_FIELD` | Setting / replacing a single top-level field |
-| `StorageProgram.setItem(addr, field, index, value)` | `SET_ITEM` | Replacing one element of an array (negative indices supported, `-1` = last) |
-| `StorageProgram.appendItem(addr, field, value)` | `APPEND_ITEM` | Pushing onto an array field |
-| `StorageProgram.deleteField(addr, field)` | `DELETE_FIELD` | Removing a top-level field entirely |
-| `StorageProgram.deleteItem(addr, field, index)` | `DELETE_ITEM` | Removing one array element by index |
+| `Storage program not found: <address>` | No program at this address. | Check the address. |
+| `Storage program has been deleted: <address>` | The program was deleted. | Only the original owner can create it again. |
+| `Storage program already deleted: <address>` | Delete sent twice. | Nothing to do. |
+| `Storage program already exists: <address>` | Create sent for an address in use. | Use another name, nonce or salt. |
+| `Storage program <address> was deleted by its owner; only that owner can create it again` | Create at a deleted address from another account. | Use another address. |
+| `No permission to write to this storage program` | The sender is not the owner and has no `write` group in `restricted` mode, or is in `blacklisted`. | Use the owner's wallet, or ask the owner to add you to a group. |
+| `No permission to delete this storage program` | The sender is not the owner and has no `delete` group, or is in `blacklisted`. | As above. |
+| `Only owner can update access control` | The sender is not the owner. | Use the owner's wallet. |
+| `Data size <n> bytes exceeds maximum 1048576 bytes (1MB)` | The data after the change is over 1 048 576 bytes. | Store less. |
+| `JSON nesting depth exceeds maximum 64 levels` | The data nests deeper than 64 levels. | Flatten the data. |
+| `Binary data must be valid base64 encoded string` | `"binary"` data that is not base64. | Encode the bytes as base64. |
+| `<OPERATION> operation not supported for binary encoding. Use WRITE_STORAGE instead.` | A field or item operation on a binary program. | Use `writeStorage`. |
+| `<OPERATION> needs the stored data to be a JSON object` | The stored data is not a JSON object. | Use `writeStorage`. |
+| `Field <field> does not exist` | `deleteField` on a missing field. | Check the field name. |
+| `Field <field> is not an array` | An item operation on a field that is not an array. | Check the field. |
+| `Index <i> out of bounds for array <field> (length: <n>)` | The index is outside the array. | Read the array first. |
+| `Field name is required for <OPERATION> operation` | The payload has no field name. | Pass a field name. |
+| `Value is required for <OPERATION> operation` | `setField`, `setItem` or `appendItem` with no value. | Pass a value. |
 
-```typescript
-const a = StorageProgram.setField(storageAddress, "bio", "Updated bio")
-const b = StorageProgram.appendItem(storageAddress, "posts", { id: 7 })
-const c = StorageProgram.setItem(storageAddress, "posts", -1, { id: 8 })
-const d = StorageProgram.deleteField(storageAddress, "legacyConfig")
-const e = StorageProgram.deleteItem(storageAddress, "posts", 0)
+Errors from the SDK itself, such as transport failures, are on [SDK errors](/sdk/errors).
 
-// Each returns a StorageProgramPayload — same sign / confirm / broadcast flow.
-```
+## Related pages
 
-**When to prefer granular ops over `writeStorage`:**
-
-- You're editing a small slice of a large document — fee is computed on the operation payload, not the whole stored document.
-- You want concurrent writers each touching different fields without overwriting each other's changes.
-- You want the transaction to fail loudly if the field doesn't have the shape you expect (e.g. `setItem` on a non-array).
-
-**When to fall back to `writeStorage`:**
-
-- The program is `"binary"` — granular operations are rejected for binary encoding.
-- You're rewriting most of the document anyway.
-- You need cross-field invariants (multiple fields must change atomically as one logical unit; granular ops are one-op-per-tx).
-
-## READ — fetch program data over RPC
-
-Reads do **not** go through the transaction lifecycle. Use the RPC accessor directly:
-
-```typescript
-const result = await demos.storagePrograms.read(storageAddress)
-
-if (result.success) {
-    console.log(result.data)         // the stored JSON object or base64 string
-    console.log(result.metadata)     // optional metadata
-    console.log(result.sizeBytes)
-} else {
-    console.error(result.error, result.errorCode)
-}
-```
-
-The response shape is `StorageProgramResponse` from `@kynesyslabs/demosdk/storage`. If the wallet is connected, the SDK automatically attaches an `identity`/`signature` header so the node can apply ACL rules to the requester.
-
-`StorageProgram.readStorage(address)` exists as a payload builder, but it's intended for transaction-validation flows — for normal reads use `demos.storagePrograms.read(address)`.
-
-For listings, by-owner queries, name search, and field-level lookups (`getFields`, `getValue`, `getItem`, `hasField`, `getFieldType`, `getAll`) see [RPC Queries](./rpc-queries).
-
-## UPDATE ACCESS CONTROL — owner-only ACL changes
-
-Only the program owner can change the ACL. Submit a full ACL object — it replaces the existing one rather than merging.
-
-```typescript
-const aclPayload = StorageProgram.updateAccessControl(
-    storageAddress,
-    {
-        mode: "restricted",
-        allowed: ["demos1user1...", "demos1user2..."],
-        blacklisted: ["demos1spam..."],
-        groups: {
-            editors: { members: ["demos1ed1..."], permissions: ["read", "write"] },
-            viewers: { members: ["demos1view..."], permissions: ["read"] },
-        },
-    },
-)
-const tx = await demos.storagePrograms.sign(aclPayload)
-await demos.broadcast(await demos.confirm(tx))
-```
-
-### Pre-flight checks
-
-- **Owner-only.** Anyone else gets denied at the ACL check before the transaction lands. There is no "deputy" or co-owner concept.
-- **Mode is required.** Valid values are `"owner"` (default — only the owner can read or write), `"public"` (anyone reads, only the owner / allowed / writers in groups can write), and `"restricted"` (only `allowed` and matching group members get any access).
-- **Blacklist beats allowlist.** An address that appears in both `blacklisted` and `allowed` (or in a group) is denied. Use this to revoke without rebuilding the allow set.
-- **Opening up data.** Going from `"owner"` or `"restricted"` to `"public"` exposes everything currently stored — audit the data first if there's any chance of secrets.
-
-The convenience helpers `StorageProgram.publicACL()`, `privateACL()`, `restrictedACL(allowed)`, `groupACL(groups)`, and `blacklistACL(mode, blacklisted, allowed?)` all return ready-made `StorageProgramACL` objects. Full coverage in [Access Control](./access-control).
-
-<Note>
-The legacy `accessControl: "private" | "public" | "restricted" | "deployer-only"` field on the payload (and the `createStorageProgramLegacy` / `updateAccessControlLegacy` helpers) is kept for backward compatibility but is **deprecated**. Use the `acl` object with `mode` for all new code.
-</Note>
-
-## DELETE — irreversible teardown
-
-```typescript
-const delPayload = StorageProgram.deleteStorageProgram(storageAddress)
-const tx = await demos.storagePrograms.sign(delPayload)
-await demos.broadcast(await demos.confirm(tx))
-```
-
-### Pre-flight checks
-
-- **Permission.** The owner can always delete. Other addresses can delete **only** if they are members of an ACL group with the `"delete"` permission.
-- **Irreversible.** There is no undo, no soft delete, no archival snapshot. The address itself remains derivable from `(deployer, programName, nonce, salt)`, but the data is gone.
-- **Downstream cleanup.** Invalidate caches, notify collaborators, and remove references from indexes before submitting the delete — by the time the transaction lands the data is unrecoverable.
-
-## Resource limits at a glance
-
-| Limit | Value | Constant on `STORAGE_PROGRAM_CONSTANTS` |
-| --- | --- | --- |
-| Max payload size | 1 MB (1,048,576 bytes) | `MAX_SIZE_BYTES` |
-| Max JSON nesting depth | 64 | `MAX_JSON_NESTING_DEPTH` |
-| Pricing chunk size | 10 KB (10,240 bytes) | `PRICING_CHUNK_BYTES` |
-| Fee per chunk | 1 DEM (= 10⁹ OS) | `FEE_PER_CHUNK` |
-
-```typescript
-import { STORAGE_PROGRAM_CONSTANTS } from "@kynesyslabs/demosdk/storage"
-```
-
-## Cross-references
-
-- [Getting Started](./getting-started) — the four-step build / sign / confirm / broadcast flow with a worked example.
-- [Access Control](./access-control) — `owner` / `public` / `restricted` modes, allowlists, blacklists, and group permissions.
-- [RPC Queries](./rpc-queries) — listings, by-owner lookups, name search, and granular field-level reads via `StorageProgram.getFields`, `getValue`, `getItem`, `hasField`, `getFieldType`, and `getAll`.
-- [API Reference](./api-reference) — every `StorageProgram` static method, the full `StorageProgramPayload` schema, ACL types, and the `StorageProgramResponse` shape.
-- [Cookbook — Storage Programs](/sdk/cookbook/storage-programs/examples) — end-to-end recipes for public profiles, team workspaces, and binary attachments.
+- [Storage programs](/sdk/storage-programs/overview)
+- [Access control](/sdk/storage-programs/access-control)
+- [Create a storage program](/sdk/storage-programs/getting-started)
+- [Read storage programs](/sdk/storage-programs/rpc-queries)

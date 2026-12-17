@@ -1,0 +1,140 @@
+---
+title: "Inspect the database"
+description: "Open a read-only psql session on your node's Postgres database and run a few useful queries."
+icon: "database"
+---
+
+Your node keeps the chain, the mempool and the global state (GCR) in PostgreSQL. This page shows how to open `psql` on that database and read from it.
+
+## Before you start
+
+- **Install path:** the signed release image run with Docker Compose. See [Install with Docker](/operators/install-docker).
+- **Where to run the commands:** on the node host, in the folder that holds your `docker-compose.yml` and `.env`.
+- **Node build:** a build after `v1.0.0-rc.22`.
+- The stack is running (`docker compose up -d`).
+
+## Where the credentials come from
+
+The `postgres` service in `docker-compose.yml` takes its user, password and database name from your `.env`:
+
+| `.env` key | Used as | Default when unset |
+|---|---|---|
+| `PG_USER` | `POSTGRES_USER` | `demosuser` |
+| `PG_PASSWORD` | `POSTGRES_PASSWORD` | set in `docker-compose.yml` |
+| `PG_DATABASE` | `POSTGRES_DB` | `demos` |
+
+The commands below use the defaults. If you set `PG_USER` or `PG_DATABASE` in `.env`, use your values instead.
+
+## Where the database is reachable
+
+The default `docker-compose.yml` publishes no host port for the `postgres` service. Postgres is reachable on the compose network, by the node and by `docker compose exec`. Use `docker compose exec` as shown below.
+
+## Steps
+
+<Steps>
+  <Step title="Open psql">
+    ```bash
+    docker compose exec postgres psql -U demosuser -d demos
+    ```
+
+    This runs the `psql` client that ships in the Postgres image, inside the `postgres` service, and opens the `demos` database.
+  </Step>
+  <Step title="List the tables">
+    ```text
+    \dt
+    ```
+  </Step>
+  <Step title="Run a query">
+    Pick one from [Sample queries](#sample-queries).
+  </Step>
+  <Step title="Leave psql">
+    ```text
+    \q
+    ```
+  </Step>
+</Steps>
+
+For a single query without an interactive session, add `-c`:
+
+```bash
+docker compose exec postgres psql -U demosuser -d demos -c '\dt'
+```
+
+## Check it worked
+
+`\dt` lists the tables below. If `blocks` is missing, the schema was never created: see [If it fails](#if-it-fails).
+
+## Tables
+
+| Group | Table | What it holds |
+|---|---|---|
+| Chain | `blocks` | One row per block, by `number`, with `hash`, `status`, `proposer` and the block `content`. |
+| Chain | `transactions` | Transactions included in blocks, with `hash`, `type`, `from`, `to`, `amount`, fees and `blockNumber`. |
+| Mempool | `mempooltx` | Transactions waiting for a block. |
+| GCR | `gcr_main` | One row per account: `pubkey`, `nonce`, `balance`, `identities`, `points`, `referralInfo`, `l2psNonces`. |
+| GCR | `gcr_assigned_txs` | Which transactions were assigned to which account. |
+| GCR | `gcr_subnets_txs` | L2PS subnet transactions recorded on chain. |
+| GCR | `gcr_tlsnotary` | TLSNotary tokens and stored proofs. |
+| GCR | `gcr_storageprogram` | Storage programs. |
+| GCR | `storage_program_history` | Earlier versions of storage program records, kept for recent blocks only. |
+| GCR | `gcr_atomic_works` | One row per Work that ran, with its receipt. |
+| GCR | `gcr_resource_slots` | Contended resource slots used by Work. |
+| GCR | `genesis_imported_identities` | Identities carried over by the genesis snapshot, written with block 0. |
+| ZK | `identity_commitments` | ZK identity commitments. |
+| ZK | `used_nullifiers` | Nullifiers already used by ZK attestations. |
+| ZK | `merkle_tree_state` | State of the ZK commitment Merkle tree. |
+| L2PS | `l2ps_mempool` | Subnet transactions waiting on this node. |
+| L2PS | `l2ps_transactions` | Subnet transaction history on this node. |
+| L2PS | `l2ps_executed_hashes` | Hashes of subnet transactions whose history rows were pruned. |
+| L2PS | `l2ps_proofs` | Subnet proofs with their GCR edits, applied at consensus. |
+| L2PS | `l2ps_hashes` | Subnet uid to hash mappings that validators keep. |
+| Messaging | `l2ps_messages` | Messages held by the L2PS messaging server. |
+| Messaging | `offline_messages` | Messages the signaling server holds for offline recipients. |
+| Validators | `validators` | The current validator set. |
+| Validators | `validator_set_snapshots` | The validator set after block 0 and after each block that changed it. |
+| Governance and forks | `network_upgrades` | Network upgrade proposals. |
+| Governance and forks | `network_upgrade_votes` | Votes on those proposals. |
+| Governance and forks | `fork_state` | One row per fork, recording whether its state change was applied. |
+| Governance and forks | `accepted_fork_schedule` | The fork schedule this node accepted. |
+| Unused | `gcr_hashes`, `consensus`, `pgp_key_server` | Created by the schema; the node does not write them. |
+
+The schema belongs to the node. Column names and JSON shapes can change between releases.
+
+## Sample queries
+
+```sql
+-- Latest 10 blocks
+SELECT number, hash, status FROM blocks ORDER BY number DESC LIMIT 10;
+
+-- Validator set
+SELECT * FROM validators;
+
+-- Recent transactions
+SELECT hash, type, "from" FROM transactions ORDER BY "blockNumber" DESC LIMIT 20;
+
+-- Number of accounts
+SELECT COUNT(*) FROM gcr_main;
+
+-- Ten largest balances, in DEM
+SELECT pubkey, balance / 1e9 AS dem FROM gcr_main ORDER BY balance DESC LIMIT 10;
+```
+
+`gcr_main.balance` is an integer column (`numeric(38,0)`). It holds OS once fork `osDenomination` is active, which on mainnet is from block 0. Dividing by `1e9` gives DEM. See [Fees and units](/concepts/fees-and-units).
+
+## Read only
+
+Use the database for reading. The node does not change the schema when it starts. Schema changes come from the one-off `migration:run` step that the install and upgrade pages run with the release image:
+
+```bash
+docker compose run --rm --no-deps --name demos-migrate node bun run migration:run
+```
+
+## If it fails
+
+- **The node stops at boot with `The database has migrations that are not applied, and the node no longer applies them at boot.`** The schema is missing or behind the release. Back up the database, run the `migration:run` step above, then start the node. See [Upgrade a node](/operators/upgrade).
+
+## Related pages
+
+- [Global state (GCR)](/protocol/state-gcr)
+- [Back up and restore](/operators/backup-and-restore)
+- [Ports and exposure](/reference/ports-and-exposure)

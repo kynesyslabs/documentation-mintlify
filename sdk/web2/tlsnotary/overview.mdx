@@ -1,153 +1,121 @@
 ---
 title: "TLSNotary"
-description: "Cryptographic attestation for sensitive web data using TLS session proofs. TLSNotary provides verifiable proofs of web content without revealing the full response to the network."
+description: "How TLSNotary attestation works on Demos: your browser proves an HTTPS session with a notary, you reveal chosen parts of it, and the network verifies and stores what you reveal on chain."
 icon: "shield-check"
 ---
 
-# TLSNotary
+TLSNotary lets you prove what an HTTPS site sent you. Your browser runs the TLS session with the site while a notary takes part in it and co-signs the result. You then reveal chosen byte ranges of the session, and the network verifies that proof and stores it on chain.
 
-### What is TLSNotary?
+## How it works
 
-TLSNotary is a cryptographic attestation system that allows you to prove the authenticity of web responses without revealing their contents to the network. Unlike DAHR (which provides fast proxied requests with hash attestation), TLSNotary generates cryptographic proofs from the TLS session itself.
+| Role | What it does |
+|---|---|
+| Your browser (the prover) | Runs the TLS session with the site, together with the notary, and builds the presentation: the proof with the parts you reveal. |
+| Notary | Takes part in the TLS session and signs the attestation. |
+| Demos node (the relay) | Relays the encrypted bytes between your browser and the site, for a paid request. It does not make the proof. |
+| Network | Verifies the presentation when you store it, and stores it. |
 
-### When to Use TLSNotary vs DAHR
+The SDK flow has three calls:
 
-| Feature | DAHR | TLSNotary |
-|---------|------|-----------|
-| **Purpose** | Fast proxied requests | Cryptographic proof generation |
-| **Speed** | Fast (~500ms) | Slower (2-5s) |
-| **Privacy** | Response hashes stored on-chain | Zero-knowledge proofs possible |
-| **Use Case** | General API calls | Confidential data attestation |
-| **Data on-chain** | Hashes of response | Proof metadata only |
-| **Cost** | 1 gas | 1 DEM + gas |
+1. `service.createTLSNotary({ targetUrl })` sends a `tlsn_request` transaction for an HTTPS URL and waits until it is in a block (60 seconds by default). The SDK then asks the node for a relay session for that token, and returns a `TLSNotary` instance set up for it.
+2. `tlsn.attest({ url })` runs the session in the browser. The request carries an `X-Demos-Bind` header that names your address and the request transaction. That header is always revealed. `attest` returns the `presentation`.
+3. `service.storeProof(tokenId, JSON.stringify(presentation), { storage: "onchain" })` sends a `tlsn_store` transaction. Nodes check the presentation, including the notary's signature, the bind header, its age and its size, and store the verified presentation in chain state. Only on-chain storage is accepted.
 
-**Use DAHR when:**
-- Speed is critical
-- You need simple hash attestation
-- Data is not sensitive
+## What is on at launch
 
-**Use TLSNotary when:**
-- You need cryptographic proofs of web content
-- Data is confidential (financial, identity, private APIs)
-- You want to prove something without revealing everything
+On the mainnet genesis, `tlsnVerified` is active from block 0: nodes verify each presentation themselves when it is stored. `keylessWeb2Identity` is active from block 0 too. `tlsnDisabled` has no activation height. See [Network rules](/protocol/network-rules).
 
-### How It Works
+<Warning>
+SDK 4.0.33 pins no mainnet notary. On a network with chain id `8587492` (the mainnet genesis), `createTLSNotary` throws before it sends anything: `This SDK build has no mainnet TLSNotary notary pinned yet (placeholders in tlsnotary/network.ts). Use a release that pins the notary from the key ceremony.` On other networks the SDK uses the notary that the node reports.
+</Warning>
 
-1. **Request**: Submit a `tlsn_request` transaction with target URL
-2. **Token**: A temporary access token is created for the proxy
-3. **Proxy**: Connect to the WebSocket proxy with your token
-4. **Notarization**: The proxy notarizes the TLS session
-5. **Proof**: Store the proof on-chain with `tlsn_store`
+## What is public
 
-```mermaid
-sequenceDiagram
-    participant User
-    participant SDK
-    participant Node
-    participant Proxy
-    participant Target
+What you reveal is stored on chain, in the `tlsn_store` transaction and in chain state. Anyone can read it.
 
-    User->>SDK: requestTlsn(url)
-    SDK->>Node: tlsn_request tx
-    Node->>Node: Create access token
-    SDK->>Proxy: Connect with token
-    Proxy->>Target: TLS handshake
-    Target->>Proxy: Response
-    Proxy->>Proxy: Generate proof
-    Proxy->>SDK: Proof data
-    SDK->>Node: tlsn_store tx
-    Node->>User: Proof hash + txHash
-```
+By default, `attest` reveals:
 
-### Basic Example
+- from the request: the request line, `Host` and the `X-Demos-Bind` header in full, a few structural headers in full, and every other header by name only. `Authorization` and `Cookie` are always revealed by name only. The request body stays hidden.
+- from the response: the status line, the headers (`Set-Cookie` by name only) and **the body**.
 
-```typescript
-import { Demos } from "@kynesyslabs/demosdk/websdk"
+To keep the body private, call `attest({ url, revealResponseBody: false })`, or pass your own commit ranges as the second argument. The SDK adds the request line, `Host` and the bind header to your ranges, and throws before notarisation if a range covers a credential value. An identity link needs the JSON body revealed, because the node reads the account from it.
+
+## Costs
+
+Each step is a transaction from your wallet:
+
+| Step | Charge | Plus |
+|---|---|---|
+| `tlsn_request` | 1 DEM | the transaction fee |
+| `tlsn_store` | 1 DEM, plus 1 DEM per started 1024 characters of the proof string | the transaction fee |
+
+`storeProof` returns `storageFee` as a `bigint` in OS. Convert it with `osToDem` before you show it. See [Fees and units](/concepts/fees-and-units).
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Token lifetime | 500 blocks after the `tlsn_request` |
+| Time to store | Within 3600 seconds of `attest`, and before the token expires; a later store is refused as `attestation is stale` |
+| Clock skew | An attestation more than 60 seconds in the future is refused |
+| Presentation size | 65536 bytes |
+| Relay sessions per token | 3, one at a time |
+| Relay session | Ends 5 minutes after it is granted, or after 60 seconds with no traffic |
+| Data per attestation | `maxSentData` and `maxRecvData` default to 16384 bytes each |
+| Target port | 443, unless the node's operator allows others |
+
+The time, skew and size values are the mainnet genesis values of `tlsnVerified`.
+
+## Example
+
+This browser module requests a token, attests, and stores the proof. TLSNotary needs Web Workers and WASM, so it runs in a browser or a Web Worker, not in Node.js. The `demos` argument is a `Demos` instance after `connect` and `connectWallet`.
+
+```javascript attest.mjs
 import { TLSNotaryService } from "@kynesyslabs/demosdk/tlsnotary"
+import { osToDem } from "@kynesyslabs/demosdk/utils"
 
-const demos = new Demos()
-await demos.connect("https://node2.demos.sh")
-await demos.connectWallet(mnemonic)
+export async function attestAndStore(demos, url) {
+    const service = new TLSNotaryService(demos)
 
-// Create the service
-const service = new TLSNotaryService(demos)
+    // Sends a tlsn_request and waits until it is in a block
+    const { tlsn, tokenId } = await service.createTLSNotary({ targetUrl: url })
+    try {
+        // Reveals the response body by default
+        const { presentation } = await tlsn.attest({ url })
+        const proof = JSON.stringify(presentation)
 
-// Step 1: Request attestation token and get ready-to-use TLSNotary instance
-const { tlsn, tokenId } = await service.createTLSNotary({
-    targetUrl: "https://api.example.com/private-data"
-})
+        // Store within 3600 seconds of attest()
+        const chargeOs = service.calculateStorageFee(Math.ceil(proof.length / 1024))
+        console.log("Store charge:", chargeOs.toString(), "OS =", osToDem(chargeOs), "DEM, plus the transaction fee")
 
-// Step 2: Perform attestation.
-// Commit ranges (what's included in the proof) are passed as the second argument.
-const result = await tlsn.attest(
-    { url: "https://api.example.com/private-data" },
-    {
-        sent: [{ start: 0, end: 100 }],
-        recv: [{ start: 0, end: 500 }]
+        const { txHash, storageFee } = await service.storeProof(tokenId, proof, { storage: "onchain" })
+        console.log("Stored in", txHash, "for", osToDem(storageFee), "DEM")
+        return txHash
+    } finally {
+        tlsn.destroy()
     }
-)
-
-// Step 3: Store proof on-chain (optional)
-const storeResult = await service.storeProof(
-    tokenId,
-    JSON.stringify(result.presentation),
-    { storage: "onchain" }
-)
-
-console.log("Proof stored:", storeResult.txHash)
-console.log("Fee:", storeResult.storageFee, "DEM")
+}
 ```
 
-### Wallet Extension Integration
+Written for SDK 4.0.33 and a node build after `v1.0.0-rc.22`.
 
-For production dApps, users connect via wallet extensions. The SDK provides `WithConfirmation` methods that implement the 3-step wallet flow:
+In a wallet extension, use `createTLSNotaryWithConfirmation` and `storeProofWithConfirmation`. They sign with the connected wallet and call your `onConfirm(details)` before they broadcast; return `true` to send or `false` to stop. `details.amount` is the charge in OS, as a `bigint`.
 
-1. **Generate Transaction**: Create the transaction
-2. **Sign & Confirm**: User approves in wallet extension
-3. **Broadcast**: Send to network
+## Linking web2 accounts
 
-```typescript
-import { TLSNotaryService } from "@kynesyslabs/demosdk/tlsnotary"
+On a network where `keylessWeb2Identity` is active, mainnet among them, GitHub, Discord and X (Twitter) accounts link only through TLSNotary, with `addWeb2IdentityViaTLSN`. Pass the account type as `purpose` to `createTLSNotary`; the default purpose `"store"` binds the proof to `storeProof`. See [Link GitHub, Discord and X accounts](/sdk/identities/web2-accounts).
 
-const service = new TLSNotaryService(demos)
+## What it does not do
 
-// With user confirmation for wallet extension apps
-const { tlsn, tokenId } = await service.createTLSNotaryWithConfirmation(
-    { targetUrl: "https://api.example.com/data" },
-    {
-        onConfirm: async (details) => {
-            // Show modal: "Burn 1 DEM for attestation?"
-            return await walletExtension.requestApproval(details.transaction)
-        }
-    }
-)
+- It is not a zero-knowledge proof. It is selective disclosure: you reveal byte ranges, and what you reveal is public.
+- It does not run in Node.js. `initialize` throws `TLSNotary initialization requires a browser or Web Worker runtime.`
+- The node does not notarise. It relays bytes; the notary and your browser make the proof.
+- It does not store proofs off chain. Nodes refuse storage other than `onchain`.
 
-const result = await tlsn.attest({ url: "https://api.example.com/data" })
+## Related pages
 
-await service.storeProofWithConfirmation(
-    tokenId,
-    JSON.stringify(result.presentation),
-    { storage: "onchain" },
-    {
-        onConfirm: async (details) => {
-            // Show modal: "Burn 6 DEM to store proof?"
-            return await walletExtension.requestApproval(details.transaction)
-        }
-    }
-)
-```
-
-### Architecture Overview
-
-TLSNotary in Demos Network consists of:
-
-- **WebSocket Proxy Manager**: Dynamically spawns domain-specific proxies
-- **Token Manager**: Creates and validates temporary access tokens
-- **Notary Service**: Performs TLS session notarization using WSTCP
-- **Proof Storage**: Stores proof metadata on-chain via GCR
-
-The system ensures that:
-- Each request gets a dedicated proxy instance
-- Tokens are single-use and time-limited
-- Proofs are cryptographically verifiable
-- Only proof metadata (not full content) is stored on-chain
+- [TLSNotary API](/sdk/web2/tlsnotary/api-reference)
+- [Build a TLSNotary web app](/sdk/web2/tlsnotary/build-tlsnotary-webapp)
+- [Web2 data: DAHR and TLSNotary](/sdk/web2/overview)
+- [Configure TLSNotary on a node](/operators/services/tlsnotary)
+- [Fees and units](/concepts/fees-and-units)

@@ -1,36 +1,171 @@
 ---
-title: "Quick Start"
-description: "The Web2 proxy system enables HTTP requests through the Demos network, providing privacy and attestation capabilities through DAHR (Data Agnostic HTTP..."
+title: "DAHR quickstart"
+description: "Fetch a web page through a Demos node with DAHR and record its hashes in a transaction: open a session, send GET and POST requests, pass a token, handle errors, and check the record."
 icon: "play"
 ---
 
-# Quick Start
+At the end of this page you will have fetched `https://example.com` through a Demos node and recorded the response hashes on chain in a `web2Request` transaction.
 
-The Web2 proxy system enables HTTP requests through the Demos network, providing privacy and attestation capabilities through DAHR (Data Agnostic HTTPS Relay).
+## What you need
 
-### Basic Setup
+- **Network.** The samples read the RPC URL from `DEMOS_RPC`. See [Networks and endpoints](/concepts/networks-and-endpoints) for the value.
+- **SDK and runtime.** `@kynesyslabs/demosdk@4.0.33` on Node.js 20.19.0 or later, as ES modules (`.mjs` files with top-level `await`).
+- **A throwaway wallet with testnet DEM.** Each request sends one transaction and pays its fee. See [Fees and units](/concepts/fees-and-units). `startProxy` does not show the fee before it pays.
 
-```typescript
-import { Demos } from "@kynesyslabs/demosdk/websdk"
-
-// Connect to demos
-const demos = new Demos()
-await demos.connect("https://node2.demos.sh")
-await demos.connectWallet(mnemonic)
+```bash
+npm install @kynesyslabs/demosdk@4.0.33
 ```
 
-### Making Your First Request
+## Steps
 
-```typescript
-// Create DAHR instance
-const dahr = await demos.web2.createDahr()
+<Steps>
+  <Step title="Create a throwaway wallet">
+    This file writes a new recovery phrase to `throwaway.mnemonic` (readable only by you) and prints the address. It does not print the recovery phrase.
 
-// Make request
-const response = await dahr.startProxy({
-    url: "https://api.example.com",
-    method: "GET",
-})
+    ```javascript new-wallet.mjs
+    import { writeFileSync } from "node:fs"
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
 
-// Do something with the response
-console.log("Response:", response)
-```
+    const demos = new Demos()
+    const mnemonic = demos.newMnemonic()
+    writeFileSync("throwaway.mnemonic", mnemonic + "\n", { mode: 0o600 })
+
+    await demos.connectWallet(mnemonic)
+    console.log("Address:", await demos.getEd25519Address())
+    ```
+
+    ```bash
+    node new-wallet.mjs
+    export DEMOS_MNEMONIC="$(cat throwaway.mnemonic)"
+    ```
+
+    Expected output: `Address: 0x` followed by 64 hex characters. Fund that address with testnet DEM before the next step.
+
+    Tested with SDK 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.
+  </Step>
+  <Step title="Connect, open a session and fetch a page">
+    Call `connect` before `connectWallet`. The SDK reads the network rules from the node before it signs, and throws `NetworkInfoUnavailableError` when it cannot.
+
+    ```javascript dahr-get.mjs
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+    // One session, reusable for many requests
+    const dahr = await demos.web2.createDahr()
+    console.log("Session:", dahr.sessionId)
+
+    // The node fetches the URL; the SDK then signs, confirms and broadcasts a web2Request tx
+    const res = await dahr.startProxy({ url: "https://example.com", method: "GET" })
+
+    console.log("Status:", res.status, res.statusText)
+    console.log("responseHash:", res.responseHash)
+    console.log("responseHeadersHash:", res.responseHeadersHash)
+    console.log("txHash:", res.txHash)
+    ```
+
+    The result has these fields:
+
+    | Field | Meaning |
+    |---|---|
+    | `status`, `statusText`, `headers` | The origin's answer. `headers` has no `Set-Cookie`. |
+    | `data` | The response body. It is not stored on chain. |
+    | `responseHash` | SHA-256 of the body, hex. |
+    | `responseHeadersHash` | Hash of the response headers. |
+    | `requestHash` | Present when the request had a body. |
+    | `txHash` | The `web2Request` transaction the SDK broadcast. |
+
+    Expected output: `Status: 200` with the status text, two 64-character hex hashes and a transaction hash.
+
+    Written for SDK 4.0.33 and a node build after `v1.0.0-rc.22`.
+  </Step>
+  <Step title="Send a POST with a body">
+    Bodies are sent with `POST`, `PUT` and `PATCH`. The node drops the body of a `GET` or `DELETE`. An object payload is sent as canonical JSON, and the SDK adds `Content-Type: application/json` when you did not set one. Point `TARGET_URL` at an endpoint of yours that answers `POST` with a 2xx status.
+
+    ```javascript
+    const posted = await dahr.startProxy({
+        url: process.env.TARGET_URL,
+        method: "POST",
+        options: {
+            headers: { Accept: "application/json" },
+            payload: { key: "value" },
+        },
+    })
+    console.log(posted.status, posted.requestHash, posted.txHash)
+    ```
+
+    The request body is not stored in the transaction; `requestHash` is.
+  </Step>
+  <Step title="Pass a token">
+    Put a bearer token in `options.authorization`, without the `Bearer ` prefix. The node sends it as `Authorization: Bearer <token>`. The token is not stored in the transaction, but the node you are connected to sees it.
+
+    ```javascript
+    const me = await dahr.startProxy({
+        url: process.env.TARGET_URL,
+        method: "GET",
+        options: { authorization: process.env.API_TOKEN },
+    })
+    ```
+
+    Keep credentials out of request headers and URLs; use `options.authorization` for bearer tokens.
+  </Step>
+  <Step title="Check the record">
+    Anyone can read the transaction by its hash. `getTxByHash` returns `null` until the transaction is in a block. To check a copy of the body, hash its UTF-8 bytes with SHA-256 and compare with `responseHash`.
+
+    ```javascript check-record.mjs
+    import { createHash } from "node:crypto"
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const demos = new Demos()
+    await demos.connect(rpc)
+
+    const tx = await demos.getTxByHash(process.env.TX_HASH)
+    if (!tx) throw new Error("Not in a block yet; try again shortly")
+
+    const recorded = tx.content.data[1].message.web2Request
+    console.log("URL:", recorded.raw.url, recorded.raw.method)
+    console.log("Status:", recorded.result.status)
+    console.log("responseHash:", recorded.result.responseHash)
+
+    const body = await (await fetch(recorded.raw.url)).text()
+    const hash = createHash("sha256").update(Buffer.from(body, "utf8")).digest("hex")
+    console.log("Body matches the record:", hash === recorded.result.responseHash)
+    ```
+
+    A page that changes between fetches gives a different hash. The match shows that the body you have is the one the node fetched, not that the site sent it.
+  </Step>
+</Steps>
+
+## If it fails
+
+| Error | Cause and fix |
+|---|---|
+| `No keypair provided and no wallet connected` | `createDahr` ran before `connectWallet`. |
+| `Failed to create proxy session` | The node gave no session. It may be unreachable, have DAHR switched off (`WEB2_ENABLED=false`), or be at its session cap. Check `DEMOS_RPC` and retry. |
+| `Web2InvalidUrlError`: `Invalid URL provided to startProxy. Only http(s) URLs are allowed.` | Use an `http` or `https` URL. |
+| `Web2InvalidUrlError`: `… Only http(s) URLs without embedded credentials are allowed.` | Remove `user:password@` from the URL. |
+| `Web2InvalidHeaderError` (`FORBIDDEN_HEADER`) | Move the credential to `options.authorization`. |
+| `Web2 proxy request was not accepted (502): Origin responded with HTTP 404 Not Found; …` | The origin did not answer 2xx; redirects count. Fix the URL, or set `allowNonSuccessStatus: true` to record the non-2xx answer. |
+| `Web2 proxy request was not accepted (400): DAHR instance not found` | The session expired (15 minutes after its last use, by default) or was closed. Call `createDahr` again. |
+| `Web2 proxy request was not accepted (400): Localhost targets are not allowed` | The node does not fetch `localhost`, loopback, private or link-local addresses. |
+| `Web2 proxy request was not accepted (429): web2 fetch refused: … Retry after <n> s.` | You hit a fetch cap. Wait the number of seconds in the message. |
+| `Web2 broadcast was not accepted (<result>) for <hash>: …` | The node refused the transaction, so nothing was recorded. Check the wallet balance and the message. |
+| `NetworkInfoUnavailableError` | The SDK could not read the network rules. Call `connect` first and check `DEMOS_RPC`. |
+
+For the limits behind the 429 answers, see [Web2 data: DAHR and TLSNotary](/sdk/web2/overview#limits).
+
+## What you did
+
+You fetched a page through a Demos node and recorded its hashes in a `web2Request` transaction. Then you read the record back and checked a copy of the body against it.
+
+## Next pages
+
+- [Web2 data: DAHR and TLSNotary](/sdk/web2/overview): trust model, what is public, limits.
+- [DAHR reference](/sdk/web2/dahr-reference)
+- [TLSNotary overview](/sdk/web2/tlsnotary/overview)
+- [SDK errors](/sdk/errors)

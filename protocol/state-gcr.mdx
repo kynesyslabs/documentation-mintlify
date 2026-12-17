@@ -1,0 +1,147 @@
+---
+title: "Global state (GCR)"
+description: "What the GCR holds, how its tables are laid out, how nodes keep their copies equal, and how identities are stored."
+icon: "diagram-project"
+---
+
+The GCR (Global Change Registry) is the node's current state: accounts, balances, nonces, identities, points, storage programs and more. Each node keeps its own copy in its PostgreSQL database. A node builds its copy by applying the transactions of each block in order, and checks it against the hashes each block carries.
+
+This page describes the GCR in a build after `v1.0.0-rc.22`.
+
+## What it holds
+
+- Accounts: balance, nonce, L2PS nonces.
+- Identities linked to an account.
+- Incentive points and referrals.
+- Storage programs.
+- TLSNotary tokens and proofs.
+- Work state (`atomicWork`).
+- ZK identity commitments and nullifiers.
+
+## Tables
+
+```mermaid
+flowchart LR
+  subgraph Accounts
+    gcr_main
+    gcr_assigned_txs
+  end
+  subgraph Features
+    gcr_subnets_txs
+    gcr_tlsnotary
+    gcr_storageprogram
+    storage_program_history
+    gcr_atomic_works
+    gcr_resource_slots
+  end
+  subgraph ZK
+    identity_commitments
+    used_nullifiers
+    merkle_tree_state
+  end
+  gcr_main --- gcr_assigned_txs
+  gcr_storageprogram --- storage_program_history
+  gcr_atomic_works --- gcr_resource_slots
+```
+
+| Table | What it holds |
+|---|---|
+| `gcr_main` | One row per account (columns below). |
+| `gcr_assigned_txs` | Which transactions were assigned to which account, with the block they were applied in. |
+| `gcr_subnets_txs` | L2PS subnet transactions recorded on chain, by hash, subnet, status and block. |
+| `gcr_tlsnotary` | TLSNotary tokens and the proofs stored for them. |
+| `gcr_storageprogram` | Storage programs. |
+| `storage_program_history` | A storage program's earlier record, kept for recent blocks so proofs can be served against committed roots. |
+| `gcr_atomic_works` | One row per Work that ran, with its receipt. |
+| `gcr_resource_slots` | Contended resource slots that Work uses. |
+| `identity_commitments` | ZK identity commitments. |
+| `used_nullifiers` | Nullifiers already used by ZK attestations. |
+| `merkle_tree_state` | State of the ZK commitment Merkle tree. |
+
+The validator set and network upgrade state live outside the GCR tables, in `validators`, `validator_set_snapshots`, `network_upgrades` and `network_upgrade_votes`.
+
+The database also has a table `gcr_hashes`. The node does not write it.
+
+For how to open these tables yourself, see [Inspect the database](/operators/database).
+
+## `gcr_main` columns
+
+| Column | Type | Meaning |
+|---|---|---|
+| `pubkey` | `text`, primary key | The account address. |
+| `nonce` | `integer` | The account's confirmed transaction nonce. |
+| `balance` | `numeric(38,0)` | Balance as an integer. In OS once fork `osDenomination` is active, which on mainnet is from block 0. See [Fees and units](/concepts/fees-and-units). |
+| `l2psNonces` | `jsonb` | Per-subnet L2PS nonce, subnet uid to nonce. A missing subnet is 0. Private transfers use these, not `nonce`. An account holds L2PS nonces in at most 32 subnets (fork `l2psSubnetCap`). See [L2PS](/protocol/l2ps). |
+| `identities` | `jsonb` | Linked identities (see [Identities](#identities)). |
+| `points` | `jsonb` | Incentive points: `totalPoints`, a per-source `breakdown`, `lastUpdated`, and optional `validatorPoints`. See [Points](/protocol/incentives/points). |
+| `referralInfo` | `jsonb` | `referralCode`, `referredBy`, `referrals`, `totalReferrals`. See [Referrals](/protocol/incentives/referrals). |
+| `flagged` | `boolean` | Whether the account is flagged. |
+| `flaggedReason` | `text` | `twitter_bot`, `evm_no_tx`, `solana_no_tx`, `web3_no_tx`, `only_evm_no_tx`, `manualFlag`, `referrerFlagged`, or empty. |
+| `reviewed` | `boolean` | Whether the flag was reviewed. |
+| `createdAt`, `updatedAt` | `timestamp` | Row timestamps. |
+
+The database driver returns `balance` as a string. Convert it with `BigInt(...)` if you read it with raw SQL from code.
+
+## How nodes keep their copies equal
+
+Every block carries `content.native_tables_hashes`: hashes of GCR tables, taken before the block's transactions are applied.
+
+| Key | Covers | On mainnet |
+|---|---|---|
+| `native_subnets_txs` | `gcr_subnets_txs` | From block 0 |
+| `native_tlsnotary` | `gcr_tlsnotary` | Compared from block 0 (fork `tlsnVerified`) |
+| `native_storage_programs` | A provable root over storage programs (fork `finalityProofs`) | From block 0 |
+| `native_atomic_work` | Work state (fork `atomicWork`) | Not active: `atomicWork` has no activation height |
+
+Under fork `finalityProofs` (mainnet, block 0) a block also commits to `number`, `parent_results_root` (the root of the previous block's transaction results) and `validator_set_hash`, after `native_tables_hashes`.
+
+Nodes compare the committed state hashes while syncing blocks.
+
+Fork heights are listed in [Network rules](/protocol/network-rules). Sync is described in [GCR sync](/protocol/gcr-sync).
+
+## Identities
+
+The `identities` column of `gcr_main` holds an object with these keys:
+
+| Key | Holds |
+|---|---|
+| `xm` | Cross-chain wallet identities, by chain and subchain. Chain keys: `evm`, `solana`, `egld`, `ton`, `xrpl`, `ibc`, `atom`, `near`, `btc`, `aptos`. |
+| `web2` | Web2 accounts, by platform. |
+| `pqc` | Post-quantum keys, by algorithm. |
+| `ud` | Unstoppable Domains. |
+| `nomis` | Nomis scores, by chain and subchain. Optional. |
+| `humanpassport` | Human Passport records. Optional. |
+| `ethos` | Ethos scores, by chain and subchain. Optional. |
+
+Identities change only through `identity` transactions. The node rebuilds the GCR edits of every transaction from its content and refuses a transaction whose edits differ. An identity edit must act on the sender's own account; the one exception is a Telegram link, which the Telegram bot signs on the user's behalf.
+
+Other transactions do not record identities. A `crosschainOperation` or `web2Request` transaction produces an `assign` edit, and applying an `assign` edit changes nothing.
+
+Rules active on mainnet from block 0:
+
+- `xmProofBinding`: a cross-chain identity proof must sign the `demos-xm:v1` message. Clients need SDK 4.0.21 or later.
+- `web2ProofBinding`: a web2 proof must sign the bound message built by `createWeb2ProofPayload` with a claim (SDK 4.0.20 or later).
+- `keylessWeb2Identity`: GitHub, Discord and X (Twitter) accounts link only through TLSNotary (`tlsn_identity_assign`); the `web2_identity_assign` path is refused for them.
+- `tlsnVerified`: the node verifies each TLSNotary presentation itself, against the notary keys in the genesis.
+- `zkEnrollmentBinding`: a ZK identity commitment enrols only from an account that holds a linked identity for the commitment's provider, one per account and provider.
+
+A web2 account linked through TLSNotary is stored in `identities.web2` with `proofType: "tlsn"`. The TLSNotary token and proof stay in `gcr_tlsnotary`.
+
+To read an account's identities, use the `getIdentities` call. See [Identities](/sdk/identities/overview).
+
+## What the GCR does not do
+
+- It does not implement these edit types; applying one changes nothing: `escrow`, `smartContract`, `assign`, `subnetsTx`.
+- It has no reputation score of its own. Third-party scores (Nomis, Ethos, Human Passport) are stored as linked identities.
+- It does not pay fees from linked accounts on other chains. A transaction's fee is charged to the sending account's `balance`; see [Fees and units](/concepts/fees-and-units).
+
+## Related pages
+
+- [Inspect the database](/operators/database)
+- [GCR sync](/protocol/gcr-sync)
+- [Network rules](/protocol/network-rules)
+- [L2PS](/protocol/l2ps)
+- [Identities](/sdk/identities/overview)
+- [Cross-chain identities](/sdk/identities/cross-chain)
+- [Web2 accounts](/sdk/identities/web2-accounts)
+- [ZK identity](/sdk/identities/zk-identity)

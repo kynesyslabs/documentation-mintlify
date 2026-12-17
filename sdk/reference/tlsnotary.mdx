@@ -1,0 +1,193 @@
+---
+title: "TLSNotary subpaths"
+description: "Values exported by @kynesyslabs/demosdk/tlsnotary and its /service, /webpack, /auto-init and /wasm/* subpaths in SDK 4.0.33."
+icon: "shield-check"
+---
+
+Generated from the `@kynesyslabs/demosdk` 4.0.33 exports map and `src/tlsnotary/` in the SDK source. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+
+| Subpath | Values |
+|---|---|
+| `@kynesyslabs/demosdk/tlsnotary` | 38, plus a default export (`TLSNotary`) |
+| `@kynesyslabs/demosdk/tlsnotary/service` | 2: `TLSNotaryService`, `calculateStorageFee` |
+| `@kynesyslabs/demosdk/tlsnotary/webpack` | 7 bundler helpers |
+| `@kynesyslabs/demosdk/tlsnotary/auto-init` | 5: `initTlsn`, `checkWasmAvailability`, `getWasmSourcePath`, `WASM_FILES`, `rawInit` |
+| `@kynesyslabs/demosdk/tlsnotary/wasm/*` | the WASM and loader files |
+
+For the attestation flow step by step, see [TLSNotary](/sdk/web2/tlsnotary/overview).
+
+<Warning>
+SDK 4.0.33 has no mainnet notary pinned. On chain id 8587492, `resolveNotary` and every flow that uses it throw: `This SDK build has no mainnet TLSNotary notary pinned yet (placeholders in tlsnotary/network.ts). Use a release that pins the notary from the key ceremony.`
+</Warning>
+
+## Runtime
+
+`TLSNotary` runs the prover in a Web Worker with WASM. It needs a browser or a Web Worker runtime. Elsewhere, `initialize()` throws `TLSNotary initialization requires a browser or Web Worker runtime.` The helpers on this page that do not touch the prover (bind header, reveal ranges, notary keys, fees) also run in Node.js.
+
+## `TLSNotary` class
+
+| Member | Signature | Notes |
+|---|---|---|
+| constructor | `new TLSNotary(config: TLSNotaryConfig)` | |
+| `initialize` | `() => Promise<void>` | Starts the worker and the WASM module. |
+| `attest` | `(request: AttestRequest, commit?: CommitRanges, onStatus?) => Promise<AttestResult>` | `maxSentData` and `maxRecvData` default to 16384 bytes. |
+| `attestQuick` | `(options: AttestOptions) => Promise<AttestResult>` | |
+| `verify` | `(presentation: PresentationJSON) => Promise<VerificationResult>` | Throws `NotaryKeyMismatchError` when a different notary signed the presentation. |
+| `getTranscript` | `(request: AttestRequest) => Promise<TranscriptInfo>` | |
+| `destroy` | `() => void` | Releases the worker. |
+| `isInitialized` / `getConfig` / `updateConfig` | | |
+
+A proxy session belongs to the account that paid for the `tlsn_request`. Get an instance bound to it from `TLSNotaryService.createTLSNotary`.
+
+## `TLSNotaryService` class
+
+`new TLSNotaryService(demos)` takes a connected `Demos` instance.
+
+| Method | Returns | What it does |
+|---|---|---|
+| `requestAttestation(options)` | `Promise<AttestationTokenResponse>` | Signs and broadcasts a `tlsn_request`, waits until it is in a block, then opens a proxy session with the signed request `requestTLSNproxy`. The token id is the hash of the included `tlsn_request`. |
+| `requestAttestationWithConfirmation(options, confirmOptions)` | same | As above, but first calls `confirmOptions.onConfirm(details)` and broadcasts only when it resolves to `true`; otherwise it throws `Transaction rejected by user`. |
+| `createTLSNotary(options, onStatus?)` | `Promise<{ tlsn, tokenId, ... }>` | `requestAttestation`, then a `TLSNotary` instance bound to the session. |
+| `createTLSNotaryWithConfirmation(options, confirmOptions, onStatus?)` | same | |
+| `storeProof(tokenId, proof, options)` | `Promise<StoreProofResponse>` | Signs and broadcasts a `tlsn_store` with the presentation. |
+| `storeProofWithConfirmation(tokenId, proof, options, confirmOptions)` | same | |
+| `calculateStorageFee(proofSizeKB)` | `bigint` | Same as the function below. |
+| `getToken(tokenId)` | `Promise<TLSNotaryToken \| null>` | nodeCall `tlsnotary.getToken`. |
+
+`requestAttestation` and `storeProof` send transactions and pay fees in testnet DEM. See [Fees and units](/concepts/fees-and-units).
+
+A store is refused when the attestation is older than `TLSN_ATTESTATION_MAX_AGE_SECONDS` at the time of the block it lands in, even while the `tlsn_request` token is still valid.
+
+## Sender binding
+
+The notarised request carries a header that names the sender and the `tlsn_request` that paid for it. The node checks it on a store and on an identity link.
+
+| Name | Kind | Value or signature |
+|---|---|---|
+| `TLSN_BIND_HEADER` | string | `"X-Demos-Bind"` |
+| `TLSN_BIND_DOMAIN` | string | `"demos-tlsn:v1"` |
+| `buildBindValue` | function | `({ purpose, sender, requestTxHash }) => string`. Returns `demos-tlsn:v1:<purpose>:<sender>:<requestTxHash>`. `purpose` is `github`, `discord`, `telegram`, `twitter` or `store`. `sender` is `0x` + 64 hex, lower-cased. `requestTxHash` is 64 hex, lower-cased, without `0x`. Throws on other input. |
+| `withBindHeader` | function | `(headers, bindValue) => headers`. Drops any header of the same name in any case, then sets `X-Demos-Bind`. |
+
+## Reveal policy
+
+A presentation stored on chain is public. These functions decide which transcript bytes a presentation reveals.
+
+| Name | Signature | What it does |
+|---|---|---|
+| `computeRevealRanges` | `(sent, recv, options?: { revealResponseBody?: boolean })` | Default ranges. Sent: the request line, `Host`, `X-Demos-Bind` and `Accept`, `Accept-Encoding`, `Connection`, `Content-Length`, `Content-Type`, `User-Agent` in full; every other header by name only; no request body. Received: status lines and headers of every response, `Set-Cookie` by name only, and the final body unless `revealResponseBody` is `false`. |
+| `enforceRevealPolicy` | `(sent, recv, commit)` | Adds the request line, `Host` and `X-Demos-Bind` to your ranges. Throws when a range is outside the transcript or covers the value of `Authorization`, `Proxy-Authorization`, `Cookie` or `Set-Cookie`. |
+| `bindHeaderFullyRevealed` | `(sent, ranges) => boolean` | True when exactly one `X-Demos-Bind` line is revealed in full. |
+| `mandatorySentRanges` | `(sent) => Range[]` | The request line, `Host` and `X-Demos-Bind` lines. |
+| `parseHttpMessage` | `(bytes) => HttpMessageSpans` | |
+| `parseHttpResponses` | `(bytes) => HttpMessageSpans[]` | |
+| `mergeRanges` | `(ranges) => Range[]` | |
+
+Error texts from `enforceRevealPolicy`:
+- `TLSNotary reveal ranges expose the value of the <header> request header; reveal its name only`
+- `TLSNotary reveal ranges expose the value of the <header> response header; reveal its name only`
+- `TLSNotary <sent|recv> range <range> is outside the <n>-byte transcript`
+
+## Notary pinning
+
+| Name | Kind | Value or signature |
+|---|---|---|
+| `TLSN_MAINNET_CHAIN_ID` | number | `8587492` |
+| `TLSN_MAINNET_NOTARY_URL` | string | Not set in 4.0.33 (`isTlsnPlaceholder` returns `true`). |
+| `TLSN_MAINNET_NOTARY_KEYS` | array | Two entries, `demos-notary-1` and `demos-notary-standby`, `alg: "k256"`. Not set in 4.0.33. |
+| `TLSN_PLACEHOLDER_PREFIX` | string | `"FILL:"` |
+| `isTlsnPlaceholder` | function | `(value) => boolean`. True when the trimmed value starts with `TLSN_PLACEHOLDER_PREFIX`. |
+| `resolveNotary` | function | `(host: { getNetworkInfo, nodeCall }) => Promise<ResolvedNotary>`. On chain id 8587492 it uses the pinned URL and keys and throws while they are not set. On other chains it uses the node's `tlsnotary.getInfo` answer and throws `Node does not support TLSNotary or tlsnotary.getInfo failed. Provide explicit config or use a node with TLSNotary enabled.` when that has no `notaryUrl`. |
+| `checkNotaryKey` | function | `(verifyingKey, trusted: string[]) => string`. Returns the trusted key that matches; throws `NotaryKeyMismatchError` when none does. |
+| `notaryKeyMatches` | function | `(presentationKey, configuredKey) => boolean`. Compares as lowercase hex; a configured PEM or DER key matches when it ends with the presented key. |
+| `normaliseNotaryKey` | function | `(value) => string \| null`. Hex or PEM to lowercase hex. |
+| `NotaryKeyMismatchError` | class | Has `presentationKey` and `expectedKey`. |
+| `isTlsnVerifiedActive` | function | `(networkInfo) => boolean`. True when the fork `tlsnVerified` is active. It is active from block 0 on mainnet. |
+| `TLSN_DEFAULT_MAX_PRESENTATION_BYTES` | number | `65536` |
+| `reportedMaxPresentationBytes` | function | `(info) => number`. The node's reported limit, else 65536. |
+| `TLSN_ATTESTATION_MAX_AGE_SECONDS` | number | `3600` |
+
+## Fee and size helpers
+
+| Name | Signature | Returns |
+|---|---|---|
+| `calculateStorageFee` | `(proofSizeKB: number) => bigint` | OS: 1 DEM plus 1 DEM per started KB. Throws on a negative or non-finite size. |
+| `presentationByteLength` | `(proof: string) => number` | Bytes of the decoded `data` hex of a presentation JSON; otherwise the UTF-8 length. The network's presentation size limit applies to this size. It does not set the store fee. |
+
+`TLSNotaryService.storeProof` prices a store on `Math.ceil(proof.length / 1024)`, where `proof` is the presentation JSON string. The fee follows the length of that string in characters. See [Fees and units](/concepts/fees-and-units).
+
+## WASM setup
+
+| Name | Subpath | What it does |
+|---|---|---|
+| `initTlsn` | `tlsnotary`, `tlsnotary/auto-init` | `(options?: { loggingLevel?, hardwareConcurrency? }) => Promise<void>`. Initialises the WASM module. The type also has `wasmBasePath`; `initTlsn` does not read it. |
+| `init`, `rawInit` | `tlsnotary`, `tlsnotary/auto-init` | The underlying `tlsn-js` initialiser. |
+| `checkWasmAvailability` | `tlsnotary`, `tlsnotary/auto-init` | `(basePath = "/")`. Sends `HEAD` requests for the WASM binary and loader; returns `{ available, missingFiles, error? }`. |
+| `getWasmSourcePath` | `tlsnotary`, `tlsnotary/auto-init` | The file-system path of the bundled WASM folder. |
+| `WASM_FILES` | `tlsnotary`, `tlsnotary/auto-init` | File names: `96d038089797746d7695.wasm`, `tlsn_wasm_bg.wasm`, `lib.js`, `tlsn_wasm.js`, `spawn.js`, `a6de6b189c13ad309102.js`. |
+| `getTlsnWebpackConfig`, `mergeTlsnWebpackConfig` | `tlsnotary/webpack` | Webpack settings that copy the WASM files (default output folder `tlsn-wasm`). Needs `copy-webpack-plugin` in your project. |
+| `getTlsnWasmPath`, `getTlsnWasmFile` | `tlsnotary/webpack` | Paths of the bundled files. |
+| `getCrossOriginHeaders` | `tlsnotary/webpack` | `{ "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" }` |
+| `getTlsnDevServerConfig` | `tlsnotary/webpack` | `(port = 8080)`. Dev server settings with those headers. |
+| `nodeFallbacks` | `tlsnotary/webpack` | `resolve.fallback` entries for browser builds. |
+
+The files themselves are under `@kynesyslabs/demosdk/tlsnotary/wasm/<file>`.
+
+The `tlsnotary` subpath also re-exports the `tlsn-js` classes `Prover`, `Presentation`, `NotaryServer` and `Transcript`. Call `init` or `initTlsn` before you use them.
+
+## Example
+
+```typescript
+import {
+    buildBindValue,
+    withBindHeader,
+    computeRevealRanges,
+    enforceRevealPolicy,
+    bindHeaderFullyRevealed,
+    calculateStorageFee,
+    presentationByteLength,
+} from "@kynesyslabs/demosdk/tlsnotary"
+
+const bind = buildBindValue({
+    purpose: "store",
+    sender: "0x" + "ab".repeat(32), // your account address
+    requestTxHash: "cd".repeat(32), // hash of your included tlsn_request
+})
+console.log(bind.split(":").slice(0, 3).join(":")) // demos-tlsn:v1:store
+
+const headers = withBindHeader({ Accept: "application/json", "x-demos-bind": "old" }, bind)
+console.log(Object.keys(headers)) // [ 'Accept', 'X-Demos-Bind' ]
+
+// A request and response transcript, as bytes.
+const enc = new TextEncoder()
+const sent = enc.encode(
+    "GET /user HTTP/1.1\r\nHost: api.example.com\r\n" +
+        `X-Demos-Bind: ${bind}\r\nAuthorization: Bearer secret\r\n\r\n`,
+)
+const recv = enc.encode('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"login":"me"}')
+
+const ranges = computeRevealRanges(sent, recv)
+const revealed = ranges.sent.map(r => new TextDecoder().decode(sent.slice(r.start, r.end))).join("")
+console.log(revealed.includes("secret")) // false: credential values stay hidden
+console.log(bindHeaderFullyRevealed(sent, ranges.sent)) // true
+
+try {
+    enforceRevealPolicy(sent, recv, { sent: [{ start: 0, end: sent.length }], recv: [] })
+} catch (e) {
+    console.log(e.message) // TLSNotary reveal ranges expose the value of the authorization request header; reveal its name only
+}
+
+const proof = "x".repeat(2500) // stands in for the presentation JSON string
+console.log(calculateStorageFee(Math.ceil(proof.length / 1024))) // 4000000000n (OS): 1 DEM + 3 DEM
+console.log(presentationByteLength(proof)) // 2500: the size the network limit applies to
+```
+
+Tested with SDK 4.0.33 on Node.js 22.23.3, offline, 2026-12-15. Save as an `.mjs` file. The token in the transcript is a dummy string.
+
+## Related pages
+
+- [TLSNotary](/sdk/web2/tlsnotary/overview)
+- [TLSNotary API reference](/sdk/web2/tlsnotary/api-reference)
+- [Web2 accounts](/sdk/identities/web2-accounts)
+- [Fees and units](/concepts/fees-and-units)
+- [Network rules](/protocol/network-rules)

@@ -1,0 +1,150 @@
+---
+title: "Subpaths and imports"
+description: "Every import path that @kynesyslabs/demosdk 4.0.33 exports, what each one holds, and the paths that do not load."
+icon: "sitemap"
+---
+
+This page lists the exports map of `@kynesyslabs/demosdk` 4.0.33 (`package.json`, field `exports`). You can import only the paths listed here. Any other path fails with `ERR_PACKAGE_PATH_NOT_EXPORTED`.
+
+## Install
+
+```bash
+npm install @kynesyslabs/demosdk@4.0.33
+```
+
+The package is ESM only (`"type": "module"`) and declares `"engines": { "node": ">=20.19.0" }`.
+
+## The package root
+
+`@kynesyslabs/demosdk` exports 19 namespaces and nothing else. It has no `Demos` class. Import `Demos` from `@kynesyslabs/demosdk/websdk`.
+
+| Root namespace | Same as subpath |
+| --- | --- |
+| `websdk` | `./websdk` |
+| `types` | `./types` |
+| `utils` | `./utils` |
+| `encryption` | `./encryption` |
+| `storage` | `./storage` |
+| `demoswork` | `./demoswork` |
+| `xmcore` | `./xmcore` |
+| `xmwebsdk` | `./xm-websdk` |
+| `xmlocalsdk` | `./xm-localsdk` |
+| `wallet` | `./wallet` |
+| `abstraction` | `./abstraction` |
+| `instantMessaging` | `./instant-messaging` |
+| `l2ps` | `./l2ps` |
+| `bridge` | `./bridge` |
+| `tlsnotary` | `./tlsnotary` |
+| `denomination` | none: root only |
+| `web2` | none: root only |
+| `escrow` | none: root only |
+| `ipfs` | none: root only |
+
+`denomination` holds the DEM and OS helpers, the denomination errors and the fork checks. See [Utils, encryption and denomination](/sdk/reference/utils-and-encryption).
+
+`escrow` and `ipfs` build transaction types that the network does not accept. See [Types](/sdk/reference/types#helpers-for-transaction-types-the-network-does-not-accept).
+
+```javascript
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { denomination } from "@kynesyslabs/demosdk"
+import { demToOs } from "@kynesyslabs/demosdk/utils"
+
+const demos = new Demos()
+console.log(typeof demos.connect) // "function"
+console.log(demToOs("1.5")) // 1500000000n
+console.log(denomination.OS_PER_DEM) // 1000000000n
+```
+
+Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 20.20.0, no network, 2026-12-14.
+
+## All subpaths
+
+The SDK has 38 entries in its exports map. "Value exports" are the names you can import at run time. Type-only exports are not counted.
+
+| Import path | Value exports | Reference |
+| --- | --- | --- |
+| `@kynesyslabs/demosdk` | 19 namespaces (see above) | this page |
+| `@kynesyslabs/demosdk/websdk` | 53, including `Demos`, `DemosTransactions`, `DemosWebAuth`, `XMTransactions`, `NodeCallError`, `TransportError`, `BroadcastFailedError`, `BroadcastTimeoutError`, `BroadcastOutcomeUnknownError`, `FeeCapExceededError` | [WebSDK](/sdk/reference/websdk) |
+| `@kynesyslabs/demosdk/types` | 35 helpers and enums | [Types](/sdk/reference/types) |
+| `@kynesyslabs/demosdk/utils` | 15 | [Utils, encryption and denomination](/sdk/reference/utils-and-encryption) |
+| `@kynesyslabs/demosdk/encryption` | 10 | [Utils, encryption and denomination](/sdk/reference/utils-and-encryption) |
+| `@kynesyslabs/demosdk/storage` | 7 | [Storage](/sdk/reference/storage) |
+| `@kynesyslabs/demosdk/wallet` | `Wallet` | [Wallet](/sdk/reference/wallet) |
+| `@kynesyslabs/demosdk/demoswork` | 14, including `DemosWork`, `WorkStep`, `prepareDemosWorkPayload` | [DemosWork](/sdk/reference/demoswork) |
+| `@kynesyslabs/demosdk/xmcore` | 28: the chain classes `APTOS`, `BTC`, `EVM`, `IBC`, `MULTIVERSX`, `NEAR`, `SOLANA`, `TON`, `TRON`, `XRPL`, their fee-cap constants and the chain errors | [Cross-chain](/sdk/reference/xm) |
+| `@kynesyslabs/demosdk/xmcore/aptos` | `APTOS` | [Cross-chain](/sdk/reference/xm) |
+| `@kynesyslabs/demosdk/xmcore/btc` | `BTC`, `BTC_DEFAULT_MAX_FEE_RATE`, `BTC_DEFAULT_MAX_TOTAL_FEE` | [Cross-chain](/sdk/reference/xm) |
+| `@kynesyslabs/demosdk/xmcore/evm` | `EVM`, `EVM_DEFAULT_MAX_FEE_PER_GAS`, `EVM_DEFAULT_MAX_PRIORITY_FEE_PER_GAS`, `EVM_DEFAULT_MAX_TOTAL_FEE` | [Cross-chain](/sdk/reference/xm) |
+| `@kynesyslabs/demosdk/xmcore/ibc` | `IBC`, `IBC_DEFAULT_MAX_GAS_LIMIT` | [Cross-chain](/sdk/reference/xm) |
+| `@kynesyslabs/demosdk/xmcore/multiversx` | `MULTIVERSX` | [Cross-chain](/sdk/reference/xm) |
+| `@kynesyslabs/demosdk/xmcore/near` | `NEAR` | [Cross-chain](/sdk/reference/xm) |
+| `@kynesyslabs/demosdk/xmcore/solana` | `SOLANA` | [Cross-chain](/sdk/reference/xm) |
+| `@kynesyslabs/demosdk/xmcore/ton` | `TON`, `TON_NETWORK_GLOBAL_ID` | [Cross-chain](/sdk/reference/xm) |
+| `@kynesyslabs/demosdk/xmcore/tron` | `TRON` | [Cross-chain](/sdk/reference/xm) |
+| `@kynesyslabs/demosdk/xmcore/xrpl` | `XRPL`, `xrplGetLastSequence` | [Cross-chain](/sdk/reference/xm) |
+| `@kynesyslabs/demosdk/xm-websdk` | `APTOS`, `BTC`, `EVM`, `IBC`, `MULTIVERSX`, `NEAR`, `SOLANA`, `TON`, `XRPL` (no `TRON`) | [Cross-chain](/sdk/reference/xm) |
+| `@kynesyslabs/demosdk/xm-localsdk` | `APTOS`, `BTC`, `EVM`, `IBC`, `MULTIVERSX`, `NEAR`, `SOLANA`, `TON`, `TRON`, `XRPL` | [Cross-chain](/sdk/reference/xm) |
+| `@kynesyslabs/demosdk/abstraction` | `Identities`, `CoinFinder`, `EvmCoinFinder`, `XM_PROOF_DOMAIN`, `XM_PROOF_MAX_AGE_MS`, `canonicalXmAddress`, `xmBoundProofMessage` | [Identity](/sdk/reference/identity) |
+| `@kynesyslabs/demosdk/identity` | `cci`, `humanpassport` | [Identity](/sdk/reference/identity) |
+| `@kynesyslabs/demosdk/identity/cci` | 11 | [Identity](/sdk/reference/identity) |
+| `@kynesyslabs/demosdk/identity/vlei` | 31 | [Identity](/sdk/reference/identity) |
+| `@kynesyslabs/demosdk/instant-messaging` | `MessagingPeer`, `L2PSMessagingPeer`, `PEER_MESSAGE_DOMAIN`, `PROOF_DOMAIN`, `historyProofMessage`, `peerMessagePreimage`, `registerProofMessage` | [Instant messaging](/sdk/reference/instant-messaging) |
+| `@kynesyslabs/demosdk/l2ps` | 22, including `L2PS` | [L2PS](/sdk/reference/l2ps) |
+| `@kynesyslabs/demosdk/bridge` | 13, including `RubicBridge` and the native bridge tables | [Bridge](/sdk/reference/bridge) |
+| `@kynesyslabs/demosdk/bridge/rubic` | Needs the optional dependency `rubic-sdk` | [Bridge](/sdk/reference/bridge) |
+| `@kynesyslabs/demosdk/d402` | `D402Client`, `D402Server`, `d402Required` | [d402](/sdk/reference/d402) |
+| `@kynesyslabs/demosdk/d402/client` | `D402Client` | [d402](/sdk/reference/d402) |
+| `@kynesyslabs/demosdk/d402/server` | `D402Server`, `d402Required` | [d402](/sdk/reference/d402) |
+| `@kynesyslabs/demosdk/keyserver` | `KeyServerClient`, `OAuthError`, `verifyAttestation`, `verifyOAuthAttestation` | [Key Server](/sdk/reference/keyserver) |
+| `@kynesyslabs/demosdk/tlsnotary` | 38, plus a default export (`TLSNotary`) | [TLSNotary](/sdk/reference/tlsnotary) |
+| `@kynesyslabs/demosdk/tlsnotary/auto-init` | `WASM_FILES`, `checkWasmAvailability`, `getWasmSourcePath`, `initTlsn`, `rawInit` | [TLSNotary](/sdk/reference/tlsnotary) |
+| `@kynesyslabs/demosdk/tlsnotary/service` | `TLSNotaryService`, `calculateStorageFee` | [TLSNotary](/sdk/reference/tlsnotary) |
+| `@kynesyslabs/demosdk/tlsnotary/webpack` | 7 webpack and dev-server config helpers | [TLSNotary](/sdk/reference/tlsnotary) |
+| `@kynesyslabs/demosdk/tlsnotary/wasm/*` | Files, not a module: the WebAssembly and worker files under `build/tlsnotary/wasm/` | [TLSNotary](/sdk/reference/tlsnotary) |
+
+## Node and browser builds
+
+Most subpaths have three targets: `types` (the `.d.ts` file), `browser` (a file under `build/browser/`) and `default` (the Node build). Your bundler picks `browser` when it resolves with the `browser` condition. The package root also has a `node` condition.
+
+These subpaths have one target for every condition and no separate browser file: `./xm-localsdk`, `./bridge/rubic`, `./d402/server`, `./tlsnotary/service`, `./tlsnotary/webpack` and `./tlsnotary/wasm/*`.
+
+## `./bridge/rubic` and `rubic-sdk`
+
+`./bridge/rubic` imports `rubic-sdk`, which is an optional dependency of the SDK. If `rubic-sdk` is not in your `node_modules`, the import fails:
+
+```text
+Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'rubic-sdk' imported from .../node_modules/@kynesyslabs/demosdk/build/bridge/rubic.js
+```
+
+## Paths that are not exported
+
+Older pages and examples used these paths. None of them load.
+
+| Path | Error | Use instead |
+| --- | --- | --- |
+| `@kynesyslabs/demosdk/denomination` | `ERR_PACKAGE_PATH_NOT_EXPORTED` | `import { denomination } from "@kynesyslabs/demosdk"`, or the conversion functions from `@kynesyslabs/demosdk/utils` |
+| `@kynesyslabs/demosdk/instant_messaging` | `ERR_PACKAGE_PATH_NOT_EXPORTED` | `@kynesyslabs/demosdk/instant-messaging` |
+| `@kynesyslabs/demosdk/types/abstraction` | `ERR_PACKAGE_PATH_NOT_EXPORTED` | `@kynesyslabs/demosdk/abstraction`, which exports the identity payload types such as `InferFromSignaturePayload` |
+| `@kynesyslabs/demosdk/wallet/passkeys/passkeys` | `ERR_PACKAGE_PATH_NOT_EXPORTED` | not exported in 4.0.33 |
+| `@/…` aliases such as `@/wallet/passkeys/passkeys` | `ERR_MODULE_NOT_FOUND` (`Cannot find package '@/wallet'`) | an import path from the table above |
+
+```javascript
+import * as sdk from "@kynesyslabs/demosdk"
+
+console.log(sdk.Demos) // undefined
+console.log(typeof sdk.websdk.Demos) // "function"
+
+try {
+  await import("@kynesyslabs/demosdk/denomination")
+} catch (err) {
+  console.log(err.code) // "ERR_PACKAGE_PATH_NOT_EXPORTED"
+}
+```
+
+Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 20.20.0, no network, 2026-12-14.
+
+## Related pages
+
+- [Install and connect](/sdk/getting-started)
+- [WebSDK reference](/sdk/reference/websdk)
+- [SDK errors](/sdk/errors)

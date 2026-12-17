@@ -1,0 +1,216 @@
+---
+title: "RPC methods"
+description: "The top-level methods a node serves at POST /: request shape, result codes, limits, who may call each method, and what each one answers."
+icon: "plug"
+---
+
+A node serves one JSON-RPC entry point: `POST /` on its RPC port. The `method` field picks one of 16 top-level methods. Reads of chain data go through one of them, `nodeCall`; its messages are listed in [nodeCall messages](/reference/node-calls). Plain HTTP routes are in [HTTP endpoints](/reference/http-endpoints).
+
+This page describes a node build after `v1.0.0-rc.22`.
+
+## Request and reply
+
+A request is a JSON object with a `method` string and a `params` array:
+
+```json
+{ "method": "ping", "params": [] }
+```
+
+The reply is an envelope:
+
+```json
+{ "result": 200, "response": "pong", "require_reply": false, "extra": null }
+```
+
+| Field | Meaning |
+|---|---|
+| `result` | The outcome as a number. It uses HTTP status numbers; see [Result codes](#result-codes). |
+| `response` | The answer, or the refusal. Its type depends on the method. |
+| `require_reply` | Used between nodes. Clients can ignore it. |
+| `extra` | Extra data or the reason for a refusal. Can be `null`. |
+
+The HTTP status of a dispatched call is 200, whatever `result` says. Read `result`, not the HTTP status.
+
+Some requests are refused before they reach a method. These come back with a non-200 HTTP status and a short JSON body instead of the envelope:
+
+| HTTP status | When |
+|---|---|
+| 400 | The body is not a JSON object, has no string `method` and array `params`, or is a `nodeCall` whose `message` is not a string. |
+| 401 | The signature headers do not verify, or a method that needs a signed request was sent without one. See [Who can call what](#who-can-call-what). |
+| 413 | The body is larger than the limit. See [Limits](#limits). |
+| 429 | The caller is over a rate limit, or too many large request bodies are in flight. The `Retry-After` header gives the wait in seconds. |
+| 503 | The node is too busy to check the request's signature. The `Retry-After` header gives the wait in seconds. |
+
+## Result codes
+
+| `result` | Meaning |
+|---|---|
+| 200 | Done. |
+| 400 | Bad input, or the call failed to run (for example a `gcr_routine` or `bridge` sub-method the node does not know). |
+| 401 | The caller may not use this method. |
+| 403 | Refused by a rule, for example an L2PS call while fork `l2psGate` is active, or a storage read the program's ACL does not allow. |
+| 404 | Not found, including an unknown `nodeCall` message. |
+| 410 | `auth`, which is retired. |
+| 429 | Rate limited inside a method, for example `verifyProof` or the reputation score reads in `gcr_routine`. |
+| 500 | The node failed while answering. |
+| 501 | Unknown top-level method (`Method not implemented: <method>`), or `nativeBridge`. |
+| 503 | The node is not ready to answer yet, for example `STATE_NOT_READY` early in boot or a node that is still syncing, or it is busy with other calls of the same kind. |
+
+## Limits
+
+- **Body size.** A request body can be up to 4 MiB (`RPC_MAX_BODY_BYTES`, default 4194304). Only the mempool merge between validators can be larger: up to 64 MiB (`RPC_PEER_MAX_BODY_BYTES`) when a validator that may merge mempools signs it for this node. Larger bodies get HTTP 413.
+- **Rate limits.** The node limits requests per client address. A dispatched reply carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset` headers when the node has a window for the caller. Over the limit, the node answers HTTP 429 with `Retry-After`.
+
+## Who can call what
+
+| Audience | Methods | What the node checks |
+|---|---|---|
+| Clients | `ping`, `execute`, `nodeCall`, `gcr_routine` (read sub-methods), `web2ProxyRequest`, `verifyProof`, `bridge`, `nativeBridge` | Nothing for most calls. A storage program read counts as yours only when it carries a body-bound signature naming this node; otherwise it is anonymous. |
+| Peers (other nodes) | `hello_peer`, `mempool`, `consensus_routine`, `peerlist`, `gcr_routine` sync sub-methods | `hello_peer`, `mempool` and `consensus_routine` need a body-bound signature naming this node. `peerlist` is taken only from a validator that may merge mempools. |
+| Operator | `rate-limit/unblock`, `getCampaignData`, `awardPoints` (SUDO methods) | A body-bound signature naming this node, made by the network's genesis `sudoPubkey`. |
+
+### Body-bound signatures
+
+`hello_peer`, `mempool`, `consensus_routine` and the three SUDO methods are served only to a request signed over its exact body and naming this node:
+
+- `identity`, `signature` and `timestamp` headers sign the request;
+- the `body-hash` header is the SHA-256 hex of the exact body bytes;
+- the `audience` header is this node's public key (lowercase hex, no `0x`), as `GET /publickey` serves it.
+
+How to build these headers is on [Signed requests](/reference/signed-requests).
+
+Without `body-hash`, the node answers 401 `<method> requires a body-bound signature`. Without an `audience` naming this node, it answers 401 `<method> must be signed for this node`. A body that does not match `body-hash` is refused with HTTP 401.
+
+The nodeCall message `requestTLSNproxy` needs the same form. See [nodeCall messages](/reference/node-calls#tlsnotary).
+
+### SDK calls and SUDO methods
+
+The SDK's `demos.call` signs with the older form (identity and timestamp only). The node refuses it for SUDO and peer methods with 401. To call a SUDO method, use `scripts/sudo-call.ts` from the node repository. It fetches the node's public key and genesis block, signs the exact body for that node, and sends it:
+
+```bash
+SUDO_MNEMONIC="..." bun scripts/sudo-call.ts --rpc URL --method NAME [--params JSON]
+```
+
+Call each node separately: a signature names one node. A SUDO call must be dated after the last SUDO call this node accepted; an older one is refused with 401.
+
+## Methods
+
+### `ping`
+
+- **Params:** none.
+- **Answer:** `result` 200, `response` `"pong"`.
+- **Audience:** anyone.
+
+### `execute`
+
+Submits a transaction. `params[0]` is the signed transaction bundle the SDK builds; its `extra` says `confirmTx` (validate and quote, nothing is stored) or `broadcastTx` (submit).
+
+- **Audience:** clients. On a production node that is not a staked validator, a valid transaction is refused with `extra.error` `NOT_A_VALIDATOR`: send it to a validator RPC.
+- **More:** the SDK's `confirm` and `broadcast` send this method. Fees are on [Fees and units](/concepts/fees-and-units).
+
+### `nodeCall`
+
+Runs one read from the node's handler registry. `params[0]` is `{ "message": <name>, "data": { ... }, "muid": <any id> }`.
+
+- **Answer:** the handler's envelope.
+- **Errors:** an unknown `message` gives `result` 404 with `response` `{ "error": "Unknown message", "message": <name> }`. A handler that throws gives 500.
+- **More:** every message is on [nodeCall messages](/reference/node-calls).
+
+### `gcr_routine`
+
+Reads from the GCR (Global Change Registry). `params[0]` is `{ "method": <sub-method>, "params": [ ... ] }`. An unknown sub-method gives 400.
+
+| Sub-method | `params` | Answer |
+|---|---|---|
+| `getIdentities` | `[address]` | All identities linked to the account. |
+| `getWeb2Identities` | `[address]` | Web2 identities. |
+| `getXmIdentities` | `[address]` | Cross-chain identities. |
+| `getUDIdentities` | `[address]` | Unstoppable Domains identities. |
+| `getPoints` | `[address]` | Incentive points of the account. |
+| `getTopAccountsByPoints` | `[]` | Accounts with the most points. |
+| `getReferralInfo` | `[address]` | The account's referral data. |
+| `validateReferralCode` | `[code]` | `{ isValid, referrerPubkey, message }`. |
+| `getAccountByIdentity` | `[identity]` | The account an identity is linked to. 400 without an identity. |
+| `getNomisScore` | `[{ walletAddress, chain?, subchain?, scoreType?, nonce?, deadline? }]` | Nomis score for a wallet linked to the signed caller. 400 without `walletAddress`; 429 with `extra.retryAfter` (seconds) when the caller is over its limit. |
+| `getNomisIdentities` | `[address?]` | Nomis identities of `address`, or of the signed caller when it is omitted. |
+| `getEthosScore` | `[{ walletAddress, chain?, subchain? }]` | Ethos score for a wallet linked to the signed caller. 400 without `walletAddress`; 429 with `extra.retryAfter` (seconds) when the caller is over its limit. |
+| `getEthosIdentities` | `[address?]` | Ethos identities of `address`, or of the signed caller when it is omitted. |
+| `getHumanPassportScore` | `[address]` or `[{ address }]` | Human Passport score. 400 without an address; 429 with `extra.retryAfter` (seconds) when the caller is over its limit. |
+| `getHumanPassportClaim` | `[address]` or `[{ address }]` | The full Human Passport claim. Same errors as the score. |
+| `getHumanPassportIdentities` | `[address?]` | Human Passport identities of `address`, or of the signed caller when it is omitted. |
+| `getStorageProgram` | `[storageAddress]` | The storage program, if the caller may read it. 404 when absent, 403 when the ACL refuses. |
+| `getStorageProgramsByOwner` | `[owner, _, { limit?, offset? }]` | Programs of an owner the caller may read. |
+| `searchStoragePrograms` | `[query, { limit?, offset?, exactMatch? }]` | Programs whose name matches. |
+| `syncNewBlock`, `updateSyncData` | | Used between nodes during sync. Not for clients. |
+
+Storage reads in `gcr_routine` check the ACL against the key a body-bound signature naming this node proves (see [Body-bound signatures](#body-bound-signatures)). A call that is unsigned, or signed in the older form, is anonymous and sees public programs only. The same reads as nodeCalls are on [nodeCall messages](/reference/node-calls#storage-programs).
+
+### `web2ProxyRequest`
+
+Runs a DAHR request: the node fetches a web2 URL for the caller. `params[0]` is the request the SDK's `Web2Proxy` class builds. Each caller is limited per client address. See [DAHR reference](/sdk/web2/dahr-reference).
+
+### `verifyProof`
+
+Checks a ZK identity attestation proof. `params[0]` is `{ "proof": ..., "publicSignals": [nullifier, context, merkleRoot] }`. `publicSignals` holds exactly these three values, each written as a canonical decimal string: digits only, no sign, no leading zero.
+
+- **Answer:** `{ valid, reason, nullifier, merkleRoot }`. `result` is 200 for a valid proof, 400 for an invalid one. A nullifier that was already used gives 200 with `valid: false`.
+- **Errors:** 400 when the proof is malformed or `publicSignals` is not three canonical values; 429 with `extra.retryAfterMs` when the caller's address is over its limit; 503 when the verifier is busy; 500 when the check fails to run.
+
+### `bridge`
+
+Proxies Rubic quote and swap data. `params[0]` is `{ "method": "get_trade" | "execute_trade", "params": [ ... ] }`. `get_trade` returns a quote; `execute_trade` returns the swap data for you to sign. The node sends nothing on chain for you. Any other sub-method gives 400.
+
+### `nativeBridge`
+
+Always answers `result` 501 with `Native bridge operations are not implemented on this node`.
+
+### `hello_peer`, `mempool`, `consensus_routine`
+
+Node-to-node methods for the peer handshake, the mempool merge and consensus rounds. Body-bound signature naming this node required.
+
+### `peerlist`
+
+A peer announces its peer list. The node takes it only from a validator that may merge mempools; anyone else gets `response` `false`.
+
+### `auth`
+
+Retired. Peers sign each request instead. The node always answers `result` 410.
+
+### `rate-limit/unblock`
+
+SUDO. `params` is an array of IP addresses to unblock on this node's rate limiter. A non-array gives 400.
+
+### `getCampaignData`
+
+SUDO. Returns the GCR campaign data.
+
+### `awardPoints`
+
+SUDO. `params[0]` is `{ "bucket": <name>, "message": [ { "address": ..., "points": ... } ] }`. Without `message` it gives 400.
+
+### Removed methods
+
+- `login_request`: removed. The node answers 501 `Method not implemented: login_request`.
+- `login_response`: removed. The node answers 501 `Method not implemented: login_response`.
+- `gcr_routine` sub-method `identity_assign_from_write`: removed. The node answers 400, as for any unknown sub-method.
+
+## Example
+
+```bash
+curl -s -X POST "$DEMOS_RPC" \
+  -H 'content-type: application/json' \
+  -d '{"method":"ping","params":[]}'
+```
+
+```json
+{"result":200,"response":"pong","require_reply":false,"extra":null}
+```
+
+Set `DEMOS_RPC` to an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints).
+
+## Related pages
+
+- [nodeCall messages](/reference/node-calls)
+- [HTTP endpoints](/reference/http-endpoints)
+- [Signed requests](/reference/signed-requests)
+- [Finality read API](/integrate/finality-read-api)

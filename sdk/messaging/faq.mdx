@@ -1,0 +1,122 @@
+---
+title: "Messaging FAQ"
+description: "Short answers about L2PSMessagingPeer and MessagingPeer: which server each needs, encryption, storage, reconnection, errors and fixes for common failures."
+icon: "circle-question"
+---
+
+The answers describe `@kynesyslabs/demosdk` 4.0.33 and a node build after `v1.0.0-rc.22`. Each links to the page that holds the details.
+
+## Choosing a class
+
+### Which import path do I use?
+
+Import from `@kynesyslabs/demosdk/instant-messaging`. The `instantMessaging` namespace of the package root gives the same classes. See [Import](/sdk/messaging/api-reference#import).
+
+### Which class talks to which server?
+
+`MessagingPeer` talks to the signaling server on port `3005`. `L2PSMessagingPeer` talks to the L2PS messaging server on port `3006`. The signaling server is on by default (`SIGNALING_ENABLED=true`), but a node on a mainnet chain id does not start it in the default `transitional` registration mode. The L2PS messaging server starts only if the operator sets `L2PS_MESSAGING_ENABLED=true`. See [The servers on the node](/sdk/messaging/api-reference#the-servers-on-the-node) and [Run the messaging servers](/operators/services/messaging-server).
+
+### Does L2PS messaging run while L2PS is off?
+
+No. The node does not start the L2PS messaging server while fork `l2psGate` is active. A server that is already running answers every frame with `L2PS_DISABLED`.
+
+### What does `l2psUid` do?
+
+A connection belongs to one `l2psUid`. Peer discovery, public-key lookups and delivery reach only peers registered with the same `l2psUid` on the same node. A node that does not host the `l2psUid` refuses the registration with `L2PS_NOT_FOUND`.
+
+### What identifies a peer on the L2PS messaging server?
+
+Its public key. The node checks the registration proof against that key. It treats `0xABCD`, `0Xabcd` and `abcd` as one peer. See [Proofs and signFn](/sdk/messaging/api-reference#proofs-and-signfn).
+
+## Encryption
+
+### Which class encrypts messages?
+
+Only `MessagingPeer`. It encrypts with `ml-kem-aes` to the recipient's pinned key and signs each message. `L2PSMessagingPeer` does not encrypt: `send()` takes an envelope you built and passes it on unchanged.
+
+### Is there forward secrecy?
+
+No. `MessagingPeer` encrypts to the recipient's long-term key, so the long-term key decrypts every message sent to it. `L2PSMessagingPeer` adds no encryption, so it adds no forward secrecy either.
+
+## Storage and delivery
+
+### Where are messages stored?
+
+For `L2PSMessagingPeer`, the node stores each message as a row in its database and submits the message to the L2PS mempool. A message for an offline peer stays in the database and is delivered when that peer registers. For `MessagingPeer`, the node turns each message into an `instantMessaging` transaction signed by the node and submits it to its mempool. See [On the node](/sdk/messaging/api-reference#on-the-node).
+
+### Can I read old messages?
+
+With `L2PSMessagingPeer`, call `history(peerKey)`. `MessagingPeer` has no history call. See [`history`](/sdk/messaging/api-reference#historypeerkey-options).
+
+### Does the client reconnect?
+
+Yes, both classes do, with the same schedule: waits of 1, 2, 4 and up to 30 seconds, at most 10 attempts in a row. After the socket re-opens, each class registers again by itself. A call that was in flight when the socket dropped is not sent again. See the reconnection sections for [`L2PSMessagingPeer`](/sdk/messaging/api-reference#reconnection) and [`MessagingPeer`](/sdk/messaging/api-reference#messagingpeer-reconnection).
+
+## Errors
+
+### How do I handle errors from `L2PSMessagingPeer`?
+
+An error that answers a call rejects that call. The rejection is an `Error` with the node's message text. `onError` receives errors that no waiting call owns, and local socket errors. The node uses 11 codes. See [Errors from L2PSMessagingPeer](/sdk/messaging/api-reference#errors-from-l2psmessagingpeer).
+
+### How do I handle errors from `MessagingPeer`?
+
+A server error goes to `onError` as `{ type, details }`, and it rejects the call that is waiting for the answer, if there is one. `onMessage` receives decrypted messages as `Uint8Array` values, and control frames as objects. See [Errors from MessagingPeer](/sdk/messaging/api-reference#errors-from-messagingpeer).
+
+## Troubleshooting
+
+### `connect()` ends with `Connection timeout (10s)`
+
+The node did not answer in 10 seconds. Check these in order:
+
+1. The server is enabled. `L2PS_MESSAGING_ENABLED` must be `true` for port `3006`. For port `3005`, `SIGNALING_ENABLED` must not be `false`.
+2. Docker publishes the port to an address you can reach. By default `RPC_SIGNALING_BIND` and `L2PS_MESSAGING_BIND` are `127.0.0.1`, so only the same host can connect. See [Ports and exposure](/reference/ports-and-exposure).
+3. The URL is the messaging URL, not the RPC URL. Behind the reverse-proxy profile the paths are `/messaging/` and `/signaling/`.
+
+`MessagingPeer.connect()` ends with `Connection timeout`, without `(10s)`.
+
+### `TypeError: remote messaging servers must use authenticated wss:`
+
+The constructor accepts `ws://` only for `localhost`, `127.x.x.x` and `[::1]`. Use a `wss://` URL for any other host.
+
+### `ReferenceError: WebSocket is not defined`
+
+The runtime has no global `WebSocket`. Node.js 20 has none. Use Node.js 22 or later, a browser, or assign a `WebSocket` class to `globalThis` before `connect()`. The `ws` package worked this way on Node.js 20.
+
+### `INVALID_PROOF`: `Register timestamp must be within 300s of the node clock`
+
+The proof carries the client clock. The node refuses it when that clock is more than 5 minutes from the node clock. Set the client clock right and connect again.
+
+### `INVALID_PROOF`: `Register proof already used`
+
+The node accepts each proof once inside the 5-minute window. Each registration needs a new proof. Sign the string you are given each time, and do not cache or resend a proof.
+
+### `L2PS_NOT_FOUND`
+
+The node does not host the `l2psUid` you passed. Use the uid of a network that node hosts.
+
+### `Refusing to sign a message that is a transaction's signing preimage or another protocol message`
+
+`demos.signMessage` refuses the proof string unless you pass `raw: true`. Use `signMessage(message, { algorithm: "ed25519", raw: true })`. See [Proofs and signFn](/sdk/messaging/api-reference#proofs-and-signfn).
+
+### `TypeError: Cannot read properties of null (reading 'privateKey')` from `MessagingPeer.connect()`
+
+The crypto provider has no identities yet. Call `await ucrypto.generateAllIdentities()` before `connect()`, and take `publicKey` from `ucrypto.getIdentity("ml-kem-aes")`. If you pass `crypto: demos.crypto`, call `await demos.crypto.generateAllIdentities()` instead. See [Keys](/sdk/messaging/api-reference#keys).
+
+### `No pinned keys for peer {id}`
+
+`sendMessage` needs the recipient's keys. Pin them with `pinPeer` or the `peerKeys` option. See [Keys](/sdk/messaging/api-reference#keys).
+
+### `Not registered. Call connect() first.`
+
+You called `send`, `history`, `discover` or `requestPublicKey` before `connect()` resolved, or after the socket dropped and before the client registered again. Wait for the `"connected"` state, or check `peer.isRegistered`.
+
+### A `MessagingPeer` process does not exit after `disconnect()`
+
+The connect timer keeps a Node.js process open for up to 10 seconds. The process then exits on its own.
+
+## Related pages
+
+- [Messaging API](/sdk/messaging/api-reference)
+- [Messaging overview](/sdk/messaging/overview)
+- [Messaging protocol](/sdk/messaging/protocol)
+- [Messaging quickstart](/sdk/messaging/quickstart)

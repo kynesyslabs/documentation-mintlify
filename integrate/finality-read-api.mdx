@@ -1,0 +1,193 @@
+---
+title: "Finality read API"
+description: "The nodeCall reads a client uses to check that a transaction is final and what it did: chain identity, finalized head, block segments, validator sets, transaction status and transaction proofs."
+icon: "shield-check"
+---
+
+These nodeCall messages tell a client whether a transaction is final and what it did. With the proofs they return, a client that holds a trusted validator set can check the answer without trusting the node that gave it.
+
+This page describes a node build after `v1.0.0-rc.22`. The request format for every nodeCall is on [nodeCall messages](/reference/node-calls).
+
+## Finality on Demos
+
+A block is final once it is in the chain. A node inserts a block past genesis only when it carries a quorum certificate: signatures from 2/3 + 1 of a full committee. The committee size is the genesis field `shardSize`. On mainnet `shardSize` is 10, so a block needs 7 signatures.
+
+From block 0 on mainnet, these forks apply:
+
+- `quorumParity`: a syncing node accepts a block only with the same quorum a producer needs to commit it.
+- `committeeBinding`: the committee for a block is drawn from chain data alone, and only its members' signatures count.
+- `commitLock`: the signatures sign the block's height and round, and a block carries one round's precommits.
+- `finalityProofs`: a block commits its height, the result root of its parent's transactions (`parent_results_root`) and the hash of its parent's validator set. This is what makes the proofs below possible.
+
+Fork heights are on [Network rules](/protocol/network-rules).
+
+## What a proof lets you check
+
+Blocks are forged before their transactions run. So the result of a transaction in block m is committed by block m + 1. `getTransactionProof` returns:
+
+- the transaction's bytes, which must hash (SHA-256) to its hash;
+- the result leaf (`code`, `hash` and `status` of the transaction) and its RFC 6962 audit path to `parent_results_root` of block m + 1;
+- block m and block m + 1 as the exact bytes their hashes are taken of, with block m + 1's signatures and the message they sign.
+
+A client that holds the validator set checks that the leaf is in block m + 1's result root, that block m + 1's bytes hash to its hash, and that enough committee members signed it. The result is a final answer about the transaction, not the node's word.
+
+The node repository has a reference offline verifier, `src/libs/blockchain/finality/verify.ts` (`verifyTransactionProof`). It reads nothing from the network. Its verdicts are `final-executed`, `final-failed` (final, and not executed), `invalid` and `indeterminate`. It answers `indeterminate`, never a guess, when it cannot settle the committee from what it was given: then it needs the validator set the block commits, or the hash of the parent block from a chain you already hold, or the committee itself. Take these from a source you trust, never from the node you are checking.
+
+The SDK returns what the node says. It checks no signature, hash or Merkle path.
+
+## Refusals
+
+Every call below answers `result` 200 with the answer in `response`. A refusal has another `result` and names its reason in `extra.reason`, with `response` `{ "error": <reason>, ... }`. Two exceptions:
+
+- `getTransactionStatus` answers 404 and 503 with `response` `{ "state": "unknown", "checkedThroughBlock": <height> }`, and a bad hash with 400 and no `extra.reason`.
+- `getFinalizedHead` answers 503 with every head field `null` and `nodeSynced: false`.
+
+Common reasons:
+
+| `result` | `extra.reason` | Meaning |
+|---|---|---|
+| 404 | `not_found` | Not on this node's chain, which is synced. |
+| 503 | `node_not_synced` | This node is behind. Ask again later or ask another node. |
+| 503 | `busy` | This node is building too many segments or proofs at once (`getBlockSegment`, `getTransactionProof`). Retry after `response.retryAfterSeconds`. |
+| 500 | `lookup_failed` | The node could not read its own data. |
+| 500 | `content_unrecoverable` | A stored block or transaction no longer hashes to its hash. `response` names `blockNumber` and, for a transaction, `txHash`. |
+
+`404 not_found`, `500 lookup_failed` and `503 node_not_synced` are never merged: read `extra.reason` to tell them apart.
+
+## `getChainIdentity`
+
+Pins the network you are talking to.
+
+- **`data`:** `{}`
+- **Answer:** `{ chainId, genesisHash, genesisDataHash }`. `chainId` is the genesis `properties.id`, or `null` when the genesis declares none; under fork `signatureDomain` every transaction signature binds to it. `genesisHash` is the hash of block 0; every chain of blocks a proof walks ends at it. `genesisDataHash` is the hash of the genesis data stored in block 0.
+- **Errors:** 503 `state_not_ready` while block 0 is not loaded; 500 `lookup_failed`.
+
+Compare these values with the ones you expect before you trust any other answer. Chain ids are on [Networks and endpoints](/concepts/networks-and-endpoints).
+
+## `getFinalizedHead`
+
+The newest block this node holds, which is its finalized head.
+
+- **`data`:** `{}`
+- **Answer:**
+
+  | Field | Meaning |
+  |---|---|
+  | `number`, `hash` | The head block. |
+  | `timestamp` | Block time in seconds. |
+  | `ageSeconds` | How old the head is. |
+  | `nodeSynced` | `false` before the node's first sync, while it is two or more blocks behind, or while a validator peer claims a higher block. The head is still final; it may be behind the network's. |
+  | `checkedThroughBlock` | The head number. |
+  | `signatures`, `signatureCount` | The block's validator signatures, keyed by signer. |
+  | `round`, `signedMessage` | The consensus round and the exact text each signature signs. |
+  | `committee`, `committeeRule`, `threshold` | Who may sign this block (`bound_committee` or `eligible_pool`) and how many signatures it needs, as this node counts them. `null` for block 0 and when the node cannot recover them. |
+
+- **Errors:** 503 `node_not_synced` when the node holds no block at all; 500 `lookup_failed`.
+
+A client that holds its own validator set checks the signatures against it instead of trusting `committee` and `threshold`.
+
+## `getBlockSegment`
+
+Signed headers for walking the chain forward from a block you trust.
+
+- **`data`:** `{ from, to }`, block numbers with `0 <= from <= to`.
+- **Answer:** `{ from, to, head, headers }`. Each header is `{ number, hash, contentBytes, round, signedMessage, signatures }`; `contentBytes` is the exact text the block hash is the SHA-256 of.
+- **Limits:** at most 500 blocks per call. The node also stops before 8 MiB of block content. The answer's `to` is the last block served; ask again from `to + 1`. The range is also cut at this node's head.
+- **Errors:** 400 `invalid_range`; 400 `range_too_large` (with `maxBlocks`); 404 `not_found` when `from` is above the head; 503 `node_not_synced`, `busy`; 500.
+
+## `getValidatorSet`
+
+The validator set after a block: the preimage of the `validator_set_hash` the next block commits.
+
+- **`data`:** `{ blockNumber }`
+- **Answer:** `{ blockNumber, effectiveFrom, setHash, validators }`. `effectiveFrom` is the block the snapshot was recorded at; a snapshot covers every height up to the next change.
+- **Check:** compute SHA-256 of the JCS form of `validators` and compare it with the `validator_set_hash` in the signed block, not with `setHash`.
+- **Errors:** 400 `invalid_block_number`; 404 `not_found` above the head; 410 `history_unavailable` when this node holds no snapshot that old; 503 `node_not_synced`; 500 `lookup_failed`.
+
+## `getTransactionStatus`
+
+Where a transaction stands, as this node sees it.
+
+- **`data`:** `{ hash }`, 64 hex digits.
+- **Answer:** `{ state, blockNumber?, code?, message?, reason?, droppedAtBlock?, droppedAt?, checkedThroughBlock, resultCommittedInBlock? }`.
+
+| `state` | Meaning |
+|---|---|
+| `pending` | In this node's mempool. |
+| `included` | In a block and executed. |
+| `failed` | In a block and not executed. |
+| `dropped` | This node removed it from its mempool and no block has taken it. Not final: another node may still include it. |
+| `unknown` | Not found. Comes with 404, or 503 while the node is behind. |
+
+`checkedThroughBlock` is the height the node had searched through. Once block m + 1 exists for a transaction in block m, `resultCommittedInBlock` is m + 1 and `getTransactionProof` answers.
+
+For `dropped`, `reason` says why: `reference_block_expired`, `expired`, `evicted_fee`, `evicted_sender_cap`, `seat_refused` or `refused_for_block`. Keep checking a dropped transaction; only a block is final. Do not sign it again with a new nonce: both could execute.
+
+- **Errors:** 400 for a missing or malformed hash; 404 `not_found`; 503 `node_not_synced`; 500 `lookup_failed`.
+
+## `getTransactionProof`
+
+The proof of a transaction's outcome.
+
+- **`data`:** `{ hash }`, 64 hex digits.
+- **Answer:**
+
+  | Field | Meaning |
+  |---|---|
+  | `hash`, `blockNumber` (m), `leafIndex`, `treeSize` | Where the transaction sits in block m's `ordered_transactions`. |
+  | `leaf` | The result leaf: JCS of `{ code, hash, status }`, `status` `confirmed` or `failed`. |
+  | `auditPath` | RFC 6962 path from the leaf to block m + 1's `parent_results_root`. |
+  | `committedIn` | m + 1. |
+  | `inclusionBlock` | Block m: `{ number, hash, contentBytes }`. |
+  | `commitBlock` | Block m + 1 with `round`, `signedMessage` and `signatures`. |
+  | `tx` | The transaction: `{ hash, contentBytes, signature, ed25519_signature }`. |
+
+  Read `from`, `to`, `amount` and `nonce` from `tx.contentBytes`, the bytes the hash covers, not from `getTxByHash`. On mainnet the top-level `amount` and the fees in these bytes are OS, as decimal strings (fork `osDenomination`, from block 0). Units are on [Fees and units](/concepts/fees-and-units).
+
+- **Errors:** 400 `invalid_hash`; 404 `not_found`; 404 `no_result_commitment` for a transaction in block 0 or in a block outside `finalityProofs`; 409 `not_yet_committed` until block m + 1 exists; 503 `node_not_synced`, `busy`; 500 `content_unrecoverable`, `lookup_failed`.
+
+## Read from the SDK
+
+`@kynesyslabs/demosdk` has a typed method for each call: `getChainIdentity()`, `getFinalizedHead()`, `getBlockSegment(from, to)`, `getValidatorSet(blockNumber)`, `getTransactionStatus(hash)` and `getTransactionProof(hash)` on `Demos`. Each returns `response` on `result` 200. On any other `result` it throws `NodeCallError`, with `result`, `reason` (`extra.reason`), `response` and `extra`. When the node cannot be reached it throws `TransportError`. Errors are on [SDK errors](/sdk/errors).
+
+This script checks the network, the head and one transaction:
+
+```js
+import { Demos, NodeCallError } from "@kynesyslabs/demosdk/websdk"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const txHash = process.argv[2] ?? ""
+if (!/^[0-9a-fA-F]{64}$/.test(txHash)) {
+    console.error("usage: node check-tx.mjs <transaction hash, 64 hex digits>")
+    process.exit(1)
+}
+
+const demos = new Demos()
+await demos.connect(rpc)
+
+const chain = await demos.getChainIdentity()
+console.log("chain id:", chain.chainId, "genesis:", chain.genesisHash)
+
+const head = await demos.getFinalizedHead()
+console.log("head:", head.number, "synced:", head.nodeSynced, "age (s):", head.ageSeconds)
+
+try {
+    const status = await demos.getTransactionStatus(txHash)
+    console.log("state:", status.state, "block:", status.blockNumber ?? null)
+} catch (error) {
+    if (!(error instanceof NodeCallError)) throw error
+    // 404 not_found, or 503 node_not_synced while the node is behind
+    console.log("not answered:", error.result, error.reason)
+}
+```
+
+Save it as `check-tx.mjs` and run `node check-tx.mjs <hash>`. `DEMOS_RPC` is an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints). The script reads only; it sends no transaction.
+
+Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 22, 2026-12-14, against a local server that returns the node's reply format.
+
+## Related pages
+
+- [nodeCall messages](/reference/node-calls)
+- [RPC methods](/reference/rpc-methods)
+- [Network rules](/protocol/network-rules)
+- [SDK errors](/sdk/errors)

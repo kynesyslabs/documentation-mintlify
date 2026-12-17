@@ -1,135 +1,195 @@
 ---
-title: "Near"
-description: "NEAR is a user-friendly, scalable layer-1 blockchain platform that uses a sharded proof-of-stake consensus mechanism. It features human-readable accou..."
+title: "Send NEAR from Demos"
+description: "Sign a NEAR transfer with the SDK's NEAR class and submit it to NEAR in a Demos cross-chain transaction."
 icon: "square-n"
 ---
 
-# NEAR
+You sign a NEAR transfer with the SDK's `NEAR` class and put it in an XM script. Then you send the script in a Demos `crosschainOperation` transaction. The Demos node that runs the transaction broadcasts your signed transfer to NEAR.
 
-NEAR is a user-friendly, scalable layer-1 blockchain platform that uses a sharded proof-of-stake consensus mechanism. It features human-readable account names, supports smart contracts in Rust and AssemblyScript, and offers low transaction fees.
+## Before you start
 
-### Core Concepts
+- **SDK:** `@kynesyslabs/demosdk@4.0.33`, used as an ES module on Node.js. The samples on this page ran on Node.js 22 and 20.
+- **A NEAR account** on `mainnet` or `testnet`, named (`alice.testnet`) or implicit (64 lower-case hex characters).
+- **A key for that account**, as one of:
+  - a BIP39 mnemonic (English word list). The SDK derives an ed25519 key from it at path `m/44'/397'/0'`;
+  - an ed25519 secret key in the form `ed25519:<base58>`.
 
-1. [Account IDs](https://docs.near.org/concepts/protocol/account-id)
-2. [Access Keys](https://docs.near.org/concepts/protocol/access-keys)
-3. [Anatomy of a Transaction](https://docs.near.org/concepts/protocol/transaction-anatomy)
-4. [Lifecycle of a Transaction](https://docs.near.org/concepts/protocol/transaction-execution)
+  The public key must be an access key of the account. If it is not, signing fails.
+- **NEAR on the account** for the amount and the NEAR gas.
+- **A NEAR JSON-RPC URL** for the same network.
+- **A Demos wallet with testnet DEM** to pay the Demos fee. For the RPC URL see [Networks and endpoints](/concepts/networks-and-endpoints); for fees see [Fees and units](/concepts/fees-and-units).
 
-### Setting up your wallet
+Keep keys and mnemonics in environment variables. Use a throwaway account while you test.
 
-Use the [Meteor Wallet](https://wallet.meteorwallet.app) to create a Near account. Then go to `Settings > Security and Recovery > Export Private Key` to copy your private key.
+## Steps
 
-Use the [Near Testnet Faucet](https://near-faucet.io) to airdrop fund your testnet wallet.
+<Steps>
+<Step title="Install the SDK">
+```bash
+npm install @kynesyslabs/demosdk@4.0.33
+```
+</Step>
 
-### Using the SDK
+<Step title="Create the NEAR instance">
+Import `NEAR` from `@kynesyslabs/demosdk/xmcore/near`. Pass the RPC URL and the network id (`"mainnet"` or `"testnet"`; the default is `"testnet"`). Then call `connect()`. It returns `true` when the RPC answers.
 
-### Initialization
-
-Import the SDK and create a new instance:
-
-```ts
-import { NEAR } from "@kynesyslabs/demosdk/xm-websdk"
-
-const rpc_url = "https://rpc.testnet.near.org"
-const networkId = "testnet"
-
-const instance = await NEAR.create(rpc_url, networkId)
+```js
+const near = new NEAR(process.env.NEAR_RPC, "mainnet")
+const connected = await near.connect()
 ```
 
-You can then use the instance to do a read operation on near.
+`await NEAR.create(rpcUrl, networkId)` does both steps in one call.
 
-```ts
-const balance = await instance.getBalance("cwilvx.testnet")
-console.log(`Balance: ${balance}Ⓝ`)
+The `NEAR` class exported from `@kynesyslabs/demosdk/xm-websdk` takes only the RPC URL. Its network id stays `"testnet"` until you pass `networkId` to `connectWallet`.
+</Step>
+
+<Step title="Connect your NEAR key">
+Call `connectWallet(secret, { accountId, networkId })`. `secret` is the mnemonic or the `ed25519:` key. `accountId` is required. If you leave out `networkId`, the instance keeps the network id it already has.
+
+`getAddress()` returns the **public key** (`ed25519:<base58>`), not the account id. The account id is in `near.accountId`.
+
+Check the key offline before you sign anything. Compare the printed public key with the access keys of your account:
+
+```js
+// near-check-key.mjs
+import { NEAR } from "@kynesyslabs/demosdk/xmcore/near"
+
+// The constructor and connectWallet send no request
+const near = new NEAR(process.env.NEAR_RPC, "testnet")
+await near.connectWallet(process.env.NEAR_SECRET, {
+    accountId: process.env.NEAR_ACCOUNT_ID,
+    networkId: "testnet",
+})
+
+const publicKey = near.getAddress()
+console.log("account:", near.accountId)
+console.log("public key:", publicKey)
+
+const signature = await near.signMessage("hello")
+console.log("verified:", await near.verifyMessage("hello", signature, publicKey))
 ```
 
-### Connecting your wallet
+Expected output:
 
-To perform token transfers or other transactions, you need to connect your wallet to the SDK. You also need to provide the accountId to be associated with your private key.
-
-```ts
-await instance.connectWallet(
-    "ed25519:4QRNiJk7A584sU3aV1xhqdbdairYJybjHJq9z78s7ntw2JVeBYybZ4r4Ec",
-    {
-        accountId: "cwilvx.testnet",
-    },
-)
+```text
+account: alice.testnet
+public key: ed25519:<your public key>
+verified: true
 ```
 
-You can view the address of your connected wallet using the `getAddress` method.
+Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 22.23.3 and 20.20.0, offline, 2026-12-14.
+</Step>
 
-```ts
-const address = instance.getAddress()
-console.log(`Address: ${address}`)
+<Step title="Sign the transfer">
+Call `preparePay(receiverId, amount)`. `amount` is in NEAR, as a string (`"0.01"`). The SDK reads the nonce of your access key and the latest final block hash from the NEAR RPC. It returns the signed transaction as borsh-encoded bytes (a `Uint8Array`).
+
+`prepareTransfer` is the same method under another name. `preparePays([{ address, amount }, ...])` signs several transfers with consecutive nonces and returns a list.
+</Step>
+
+<Step title="Submit it through Demos">
+Put the signed bytes in an XM script with `prepareXMScript`:
+
+- `chain`: `"near"`;
+- `subchain`: `"mainnet"` or `"testnet"`, the same network the transfer was signed for;
+- `type`: `"pay"`. The node runs only `pay` for NEAR;
+- `signedPayloads`: exactly one signed transaction per operation. Pass the bytes as a `0x`-prefixed hex string; the node turns it back into bytes.
+
+Then sign the Demos transaction with `prepareXMPayload`, check it with `confirm`, and send it with `broadcast`. `prepareXMPayload` reads the nonce of your Demos account and signs with the next one. `confirm` returns the fee quote and sends nothing. It is not a balance check.
+
+The node sends the transfer through its own NEAR RPC for that `subchain`. It ignores the `rpc` field of an operation unless the node operator lists that host in `XM_RPC_ALLOWLIST`.
+</Step>
+</Steps>
+
+The whole flow in one file:
+
+```js
+// send-near.mjs
+import { NEAR } from "@kynesyslabs/demosdk/xmcore/near"
+import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
+import { formatDem } from "@kynesyslabs/demosdk/utils"
+
+const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const NEAR_NETWORK = process.env.NEAR_NETWORK ?? "testnet" // "mainnet" or "testnet"
+
+// 1. Sign the NEAR transfer
+const near = new NEAR(process.env.NEAR_RPC, NEAR_NETWORK)
+if (!(await near.connect())) throw new Error("NEAR RPC did not answer")
+await near.connectWallet(process.env.NEAR_SECRET, {
+    accountId: process.env.NEAR_ACCOUNT_ID,
+    networkId: NEAR_NETWORK,
+})
+const signedTx = await near.preparePay(process.env.NEAR_RECEIVER, "0.01") // amount in NEAR
+
+// 2. Put it in an XM script: one operation, one signed payload
+const script = prepareXMScript({
+    chain: "near",
+    subchain: NEAR_NETWORK,
+    type: "pay",
+    signedPayloads: ["0x" + Buffer.from(signedTx).toString("hex")],
+})
+
+// 3. Sign, confirm and broadcast the Demos transaction
+const demos = new Demos()
+await demos.connect(DEMOS_RPC)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+const tx = await prepareXMPayload(script, demos)
+const validity = await demos.confirm(tx)
+const fee = validity.response.data.transaction.content.transaction_fee
+const feeOs = BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+console.log(`transaction_fee: ${feeOs} OS (${formatDem(feeOs)})`)
+
+const res = await demos.broadcast(validity)
+console.log("result:", res.result)
+console.log(JSON.stringify(res.response, null, 2))
 ```
 
-### Token transfer
+This sample sends a NEAR transfer and a Demos transaction. Run it with a throwaway account.
 
-To create a transaction to transfer Ⓝ on near, you can use the `preparePay` or `prepareTranfer` methods:
+## Check it worked
 
-```ts
-const signedTx = await instance.preparePay("cwilvx.testnet", "1.5")
-```
+The node runs the script when it receives the broadcast. For NEAR it waits until NEAR reports the transaction as included, then answers.
 
-The signed tx is a `Uint8Array` that can be used in a XM work step.
+- `res.result` is `200`.
+- `res.response.message` is `all_ops_ok`.
+- `res.response.outcomes` maps the operation id to `"ok"`.
+- `res.response.results[<operation id>].hash` is the NEAR transaction hash. Look it up in a NEAR explorer for the same network.
 
-### Signing Messages
+## If it fails
 
-```javascript
-const message = "Hello, world!"
+| What you see | Cause and fix |
+|---|---|
+| `NEAR mnemonic is invalid` | The secret is neither a valid BIP39 mnemonic nor an `ed25519:` key. |
+| `NEAR account id is empty` or `NEAR account id is invalid` | Pass `accountId`: a named account of 2 to 64 characters, or a 64-character hex implicit account. |
+| `NEAR transfer amount must be greater than zero` | Pass a positive amount in NEAR. |
+| `Failed to get the account nonce for accountId: <id>` | The connected public key is not an access key of `<id>`. Check it with the offline sample above. |
+| `[Confirm] Transaction is not valid: <message>` | The node refused the Demos transaction. See [SDK errors](/sdk/errors). |
+| `res.result` is `400` and `message` is `all_ops_failed` | NEAR or the node refused the transfer. Read `res.response.results[<operation id>].error`. |
+| `RPC URL not found for near.<subchain>` | `subchain` must be `"mainnet"` or `"testnet"`. |
+| `Chain: near not supported` | The operation `type` is not `"pay"`. |
 
-// Signing
-const signature = await instance.signMessage(message)
-console.log(signature)
+## Sign and verify a message
 
-// Verifying signature
-const verified = await instance.verifyMessage(
-    message,
-    signature,
-    instance.getAddress(),
-)
+`signMessage(message)` signs with the connected key and returns a base58 signature. It always uses the connected wallet. `verifyMessage(message, signature, publicKey)` takes the public key that `getAddress()` returns. The offline sample above shows both.
 
-expect(verified).toBe(true)
-```
+## Other members
 
-### Creating accounts
+| Member | What it does |
+|---|---|
+| `getBalance(accountId)` | Returns the account's total balance (liquid plus locked) as a string in yoctoNEAR. 1 NEAR = 10^24 yoctoNEAR. |
+| `createAccount(newAccountId, amount, { curve })` | Returns `{ signedTx, keyPair }`: a signed transaction that creates the account, funds it with `amount` NEAR and adds `keyPair` as a full-access key. `curve` is `"ed25519"` (default) or `"secp256k1"`. Store the key pair; the SDK does not keep it. |
+| `signTransaction(tx)`, `signTransactions(txs)` | Set the nonce and block hash, sign, and return the encoded bytes. |
+| `near.provider` | The `Near` connection from `near-api-js`. |
+| `near.actions` | The `transactions` action builders from `near-api-js`. |
+| `near.signer`, `near.wallet` | The `InMemorySigner` and the `KeyPair` of the connected key. |
 
-You can call the `createAccount` method to create an account, passing the accountId and the Ⓝ amount to deposit to the created account. You can optionally specify the curve to use when generating the key pair for the new account.
+## Link a NEAR account to your Demos address
 
-```ts
-const { keyPair, signedTx } = await instance.createAccount(
-    "other.me.testnet",
-    "1",
-)
+To prove that a NEAR account is yours, see [Link a cross-chain address](/sdk/identities/cross-chain). The proof carries your public key. For a named account, the node checks on NEAR that the key is a full-access key of that account.
 
-console.log(keyPair.getPublicKey().toString())
-```
+## Related pages
 
-The method returns the signed transaction for creating the new account on Near, and its key pair.
-
-### Deleting accounts
-
-You can delete the connected account by calling the `deleteAccount` method and passing the NEAR account that will receive the remaining Ⓝ balance from the account being deleted.
-
-```ts
-const signedTx = await instance.deleteAccount("cwilvx.testnet")
-```
-
-### Hacking
-
-To create custom transactions for the Near blockchain using the Demos Near SDK, you can access the underlying API to create transactions.
-
-<table><thead><tr><th>Method</th><th>Description</th><th data-hidden data-type="number">#</th></tr></thead><tbody><tr><td><code>instance.actions</code></td><td>Transaction Actions</td><td>1</td></tr><tr><td><code>instance.provider</code></td><td>The <a href="https://near.github.io/near-api-js/classes/_near_js_wallet_account.near.Near.html">near class instance</a> provided by <code>near-api-js</code></td><td>2</td></tr><tr><td><code>instance.wallet</code></td><td>Your connected <a href="https://near.github.io/near-api-js/classes/_near_js_crypto.key_pair.KeyPair.html">KeyPair</a></td><td>3</td></tr><tr><td><code>instance.signer</code></td><td>The <a href="https://near.github.io/near-api-js/classes/_near_js_signers.in_memory_signer.InMemorySigner.html">signer</a> for your connected <a href="https://near.github.io/near-api-js/classes/_near_js_crypto.key_pair.KeyPair.html">KeyPair</a></td><td>4</td></tr><tr><td><code>instance.signTransaction(s)</code></td><td>Sign transactions</td><td>5</td></tr></tbody></table>
-
-### Resources
-
-Here's the converted list with markdown links:
-
-* [Near Website](https://near.org)
-* [Near Testnet Faucet](https://near-faucet.io)
-* [Docs](https://docs.near.org)
-* [Meteor Wallet](https://wallet.meteorwallet.app)
-* [Near JS API Ref](https://near.github.io/near-api-js/index.html)
-* [Near JS Cookbook](https://github.com/near/near-api-js/tree/master/packages/cookbook)
-* [Block Explorer](https://testnet.nearblocks.io)
-* [The NEAR Protocol Specification](https://nomicon.io)
+- [XM scripts](/sdk/cross-chain/the-xmscript)
+- [Cross-chain overview](/sdk/cross-chain/overview)
+- [Send DEM (guide)](/sdk/transactions/send)
+- [Fees and units](/concepts/fees-and-units)

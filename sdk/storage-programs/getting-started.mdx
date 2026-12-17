@@ -1,209 +1,187 @@
 ---
-title: "Getting Started"
-description: "Create, write to, and read from your first Storage Program against the v4.0.3 SDK."
+title: "Create a storage program"
+description: "Create a storage program with the SDK, read it back, and change its data."
 icon: "rocket"
 ---
-# Getting Started with Storage Programs
 
-This guide walks you through creating a Storage Program, writing data to it, and reading it back over RPC.
+At the end of this page you will have a public storage program that you created, read back and changed. Written for SDK 4.0.33 and a node build after `v1.0.0-rc.22`.
 
-## Prerequisites
+## What you need
 
-- [Bun](https://bun.sh) (latest) installed
-- The Demos SDK: `bun add @kynesyslabs/demosdk@latest`
-- A Demos wallet with enough balance to cover storage fees ([1 DEM per 10 KB chunk](#fees), minimum 1 DEM)
-- Access to a Demos Network RPC node
+- **The network.** Set `DEMOS_RPC` to the RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints):
 
-## The mental model
+  ```bash
+  export DEMOS_RPC=https://omnipoint.demos.network/rpc
+  ```
 
-Every Storage Program operation follows the same four-step shape:
+- **The SDK.** `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.19.0 or later. The samples are ES modules with top-level `await`: save the file as `storage-start.mjs`.
 
-1. **Build a typed payload** with one of the `StorageProgram.*` static helpers (`createStorageProgram`, `writeStorage`, `updateAccessControl`, `deleteStorageProgram`, plus the granular `setField` / `setItem` / `appendItem` / `deleteField` / `deleteItem`).
-2. **Sign** it with `demos.storagePrograms.sign(payload)` — this returns a signed `Transaction`.
-3. **Confirm** gas with `demos.confirm(tx)`.
-4. **Broadcast** with `demos.broadcast(validityData)` (or `demos.broadcastAndWait` for deterministic inclusion).
+  ```bash
+  npm install @kynesyslabs/demosdk@4.0.33
+  ```
 
-Reads are different — they go through `demos.storagePrograms.read(address)` directly, no transaction required.
+- **A throwaway wallet with testnet DEM.** Create a new recovery phrase as shown in [Wallets and keys](/sdk/wallets-and-keys), fund its address, and put the phrase in `DEMOS_MNEMONIC`. Never use a wallet that holds anything you want to keep.
+- **The cost.** This page sends four transactions and pays 11 DEM in testnet DEM:
 
-## Step 1: Connect
+  | Step | Operation | Cost |
+  | --- | --- | --- |
+  | 3 | Create, under 10 240 bytes of data | 3 DEM |
+  | 5 | `SET_FIELD` | 3 DEM |
+  | 5 | `DELETE_FIELD` | 2 DEM |
+  | 6 | Write, under 10 240 bytes of data | 3 DEM |
 
-```typescript
-import { Demos } from "@kynesyslabs/demosdk/websdk"
-import { StorageProgram } from "@kynesyslabs/demosdk/storage"
+  Each transaction pays the transaction fee, 2 DEM at the launch values (`network_fee` 1 DEM plus `rpc_fee` 1 DEM). A create, a write and `SET_FIELD` add a storage fee of 1 DEM here. Reads cost nothing. How the charges are built: [Storage programs](/sdk/storage-programs/overview#limits-and-fees).
 
-const demos = new Demos()
-await demos.connect("https://node2.demos.sh")
-await demos.connectWallet(process.env.MNEMONIC!)
+## Steps
 
-const ownerAddress = demos.getAddress()  // sync, returns string
-```
+Every operation that changes a program has four steps: build a payload with a `StorageProgram` helper, sign it with `demos.storagePrograms.sign`, check it with `demos.confirm`, and send it with `demos.broadcastAndWait`.
 
-<Info>
-`demos.getAddress()` is synchronous and returns the connected wallet's address as a string. It does not return a Promise.
-</Info>
+<Steps>
+  <Step title="Connect">
+    Create `storage-start.mjs` with this code. It connects to the RPC, loads the wallet, and defines `send`, which runs the sign, confirm and broadcast steps for one payload.
 
-## Step 2: Build the create payload
+    ```js
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+    import { StorageProgram } from "@kynesyslabs/demosdk/storage"
+    import { denomination } from "@kynesyslabs/demosdk"
 
-`StorageProgram.createStorageProgram(deployer, programName, data, encoding, acl?, options)` builds the payload for the create transaction. The deterministic storage address is derived inside the helper — you don't compute it separately.
+    const rpc = process.env.DEMOS_RPC
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    if (!rpc || !mnemonic) throw new Error("Set DEMOS_RPC and DEMOS_MNEMONIC")
 
-```typescript
-const nonce = await demos.getAddressNonce(ownerAddress)
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(mnemonic)
+    const owner = demos.getAddress()
+    console.log("owner:", owner)
 
-const payload = StorageProgram.createStorageProgram(
-    ownerAddress,
-    "userProfile",
-    {
+    // Sign, quote, broadcast and wait for one storage operation.
+    async function send(payload) {
+        const tx = await demos.storagePrograms.sign(payload)
+        const validity = await demos.confirm(tx)
+        console.log(payload.operation, "fee quote:", validity.response.data.transaction.content.transaction_fee)
+        const { hash, status } = await demos.broadcastAndWait(validity)
+        if (status.state !== "included") {
+            throw new Error(`${payload.operation} ended as ${status.state} (${hash})`)
+        }
+        console.log(payload.operation, "included:", hash)
+    }
+    ```
+
+    `demos.getAddress()` returns the address as a string: `0x` and 64 hex digits. `demos.storagePrograms.sign` needs `connect` first. It fills in the transaction nonce for you.
+  </Step>
+
+  <Step title="Build the create payload">
+    Add this to the end of the file.
+
+    ```js
+    const myData = {
         displayName: "Alice",
         joinedAt: Date.now(),
-        stats: { posts: 0, followers: 0 },
-    },
-    "json",
-    { mode: "public" },        // anyone reads, only owner writes
-    { nonce, salt: "v1" },     // nonce is required; salt is optional
-)
+        posts: [],
+        legacyConfig: { theme: "dark" },
+    }
 
-console.log("storageAddress:", payload.storageAddress)
-// stor-{40 hex chars} — derived from sha256(deployer:programName:nonce:salt)
-```
+    const storageFeeOs = StorageProgram.calculateStorageFee(myData, "json")
+    console.log("storage fee:", storageFeeOs, "OS =", denomination.osToDem(storageFeeOs), "DEM")
 
-<Warning>
-`options.nonce` is required. It is the sender's current account nonce, fetched via `demos.getAddressNonce(ownerAddress)`. Without it the helper throws `"nonce is required for storage program creation"`. The nonce is mixed into the address derivation so each create from the same deployer produces a unique address even when `programName` collides.
-</Warning>
+    const nonce = await demos.getAddressNonce(owner)
+    const create = StorageProgram.createStorageProgram(
+        owner,
+        "userProfile",
+        myData,
+        "json",
+        { mode: "public" },
+        { nonce, salt: "v1" },
+    )
+    const address = create.storageAddress
+    console.log("storage address:", address)
+    ```
 
-## Step 3: Sign, confirm, broadcast
+    `calculateStorageFee` returns the storage fee in OS as a `bigint`; this data is under 10 240 bytes, so it prints `1000000000n OS = 1.0 DEM`. The transaction fee comes on top.
 
-```typescript
-const tx = await demos.storagePrograms.sign(payload)
-const validityData = await demos.confirm(tx)
+    `createStorageProgram` derives the address from your address, the program name, `nonce` and `salt`, and prints `stor-` and 40 hex digits. `options.nonce` is required: without it the helper throws `nonce is required for storage program creation`. Use a new name, salt or nonce for each program you create.
 
-// Option A — fire-and-forget; returns when the node accepts the tx.
-const res = await demos.broadcast(validityData)
+    `{ mode: "public" }` lets anyone read the program. Only you can write to it. If you leave out the ACL, the mode is `owner`.
+  </Step>
 
-// Option B — wait for inclusion in a block.
-const { broadcast, status } = await demos.broadcastAndWait(validityData)
-if (status.state !== "included") {
-    throw new Error(`Storage program not included; ended at ${status.state}`)
-}
-```
+  <Step title="Sign, confirm and broadcast">
+    ```js
+    await send(create)
+    ```
 
-See [Broadcasting a Transaction](/sdk/websdk/transactions/broadcasting-a-transaction) for the difference between `broadcast` and `broadcastAndWait` and the error types each can throw.
+    The output shows the fee quote from `confirm`, then `CREATE_STORAGE_PROGRAM included:` and the transaction hash. You are now the owner of the program: the owner is the account that signs the create transaction.
 
-## Step 4: Write data
+    If the node refuses the operation, `broadcastAndWait` throws an error that starts with `[Broadcast] node refused the transaction` and ends with the node's reason. The reasons are listed in [Write, update and delete](/sdk/storage-programs/operations#if-it-fails).
+  </Step>
 
-`writeStorage` replaces the entire `data` field of the program. For surgical updates use the [granular operations](#granular-updates) below.
+  <Step title="Read it back">
+    ```js
+    async function readProgram(storageAddress) {
+        try {
+            return await demos.storagePrograms.read(storageAddress)
+        } catch (error) {
+            const status = /HTTP (\d{3})/.exec(error.message)?.[1]
+            if (status === "404") return null
+            if (status === "403") throw new Error("Read refused (HTTP 403) for " + storageAddress)
+            throw error
+        }
+    }
 
-```typescript
-const writePayload = StorageProgram.writeStorage(
-    payload.storageAddress,
-    {
-        displayName: "Alice",
-        bio: "Web3 builder",
-        stats: { posts: 1, followers: 5 },
-    },
-    "json",
-)
+    const program = await readProgram(address)
+    if (!program) throw new Error("Not found: " + address)
+    if (program.owner !== owner) throw new Error("Unexpected owner: " + program.owner)
+    console.log("data:", program.data)
+    console.log("acl:", program.acl, "size:", program.sizeBytes)
+    ```
 
-const writeTx = await demos.storagePrograms.sign(writePayload)
-await demos.broadcast(await demos.confirm(writeTx))
-```
+    `read` sends `GET /storage-program/<address>`. The node answers it as an anonymous read, so it returns programs in `public` mode, as this one is. It returns the program on HTTP 200 and throws on any other status, with the message `storage program read failed (HTTP <status>)`:
 
-## Step 5: Read data
+    | Status | Meaning |
+    | --- | --- |
+    | 404 | No program at this address, or it was deleted. |
+    | 403 | The program is not `public`. To read it, see [Read storage programs](/sdk/storage-programs/rpc-queries#who-can-read-what). |
+    | 400 | The address does not start with `stor-`. |
 
-Reads are served directly over RPC — no transaction, no fee.
+    The answer includes `owner`, `programName`, `encoding`, `data`, `metadata`, `acl`, `sizeBytes`, `createdAt` and `updatedAt`. In TypeScript its type is `StorageProgramResponse`: `import type { StorageProgramResponse } from "@kynesyslabs/demosdk/storage"`.
 
-```typescript
-const result = await demos.storagePrograms.read(payload.storageAddress)
+    Check `owner` on every program your app reads. Any account can create a program, so the owner is what tells you who controls it.
+  </Step>
 
-if (result.success) {
-    console.log("data:", result.data)         // your stored payload
-    console.log("metadata:", result.metadata) // optional metadata
-    console.log("size:", result.sizeBytes)
-} else {
-    console.error(result.error, result.errorCode)
-}
-```
+  <Step title="Change single fields">
+    ```js
+    await send(StorageProgram.setField(address, "displayName", "Alice B."))
+    await send(StorageProgram.deleteField(address, "legacyConfig"))
+    ```
 
-The full response shape is `StorageProgramResponse` from `@kynesyslabs/demosdk/storage`. Notable fields: `owner`, `programName`, `encoding`, `data`, `metadata`, `storageLocation`, `sizeBytes`, `createdAt`, `updatedAt`. See [RPC Queries](./rpc-queries) for queries beyond the address-based lookup.
+    `setField` sets one top-level field. `deleteField` removes a field that exists; the node refuses it for a field that does not. Each call is one transaction. Field and item operations work on JSON programs only.
+  </Step>
 
-## Granular updates
+  <Step title="Replace the data">
+    ```js
+    await send(
+        StorageProgram.writeStorage(
+            address,
+            { displayName: "Alice B.", bio: "Builder", posts: [] },
+            "json",
+        ),
+    )
+    console.log("after write:", (await readProgram(address))?.data)
+    ```
 
-For JSON-encoded programs, you can change individual fields and array elements without rewriting the whole document:
+    `writeStorage` replaces the whole data. The last line prints the new data.
+  </Step>
+</Steps>
 
-```typescript
-// Set a single field
-const a = StorageProgram.setField(payload.storageAddress, "bio", "Updated bio")
+## What you did
 
-// Append to an array
-const b = StorageProgram.appendItem(payload.storageAddress, "posts", { id: 7 })
+You created a public storage program, read it back with an owner check, changed two fields and replaced its data. You paid 11 DEM in testnet DEM.
 
-// Replace an array element (negative indices supported, -1 = last)
-const c = StorageProgram.setItem(payload.storageAddress, "posts", 0, { id: 8 })
+A delete is soft: the program then reads as not found, and only you can create a program at that address again. See [Write, update and delete](/sdk/storage-programs/operations).
 
-// Delete a field
-const d = StorageProgram.deleteField(payload.storageAddress, "legacyConfig")
+## Next pages
 
-// Delete an array element by index
-const e = StorageProgram.deleteItem(payload.storageAddress, "posts", -1)
-```
-
-Each returns a `StorageProgramPayload` you sign + confirm + broadcast like any other write. Granular operations are JSON-only — they are rejected for binary-encoded programs.
-
-## Updating access control and deleting
-
-```typescript
-// Tighten access to the owner only
-const aclPayload = StorageProgram.updateAccessControl(
-    payload.storageAddress,
-    { mode: "owner" },
-)
-
-// Remove the program permanently (owner / ACL-permissioned only)
-const delPayload = StorageProgram.deleteStorageProgram(payload.storageAddress)
-```
-
-Both return payloads that follow the same sign / confirm / broadcast flow.
-
-## Fees
-
-Storage Programs are billed at **1 DEM per 10 KB chunk**, minimum 1 DEM per write. Calculate the fee for a payload before sending it:
-
-```typescript
-import { denomination } from "@kynesyslabs/demosdk"
-
-const feeOs = StorageProgram.calculateStorageFee(
-    { displayName: "Alice", stats: { posts: 0 } },
-    "json",
-)
-console.log(`fee: ${denomination.osToDem(feeOs)} DEM`)
-```
-
-The fee is returned as a `bigint` in OS (1 DEM = 10⁹ OS). See [Amounts & Denominations](/sdk/websdk/transactions/denominations) for the conversion helpers.
-
-## Resource limits
-
-| Limit | Value | Constant |
-| --- | --- | --- |
-| Max payload size | 1 MB (1,048,576 bytes) | `STORAGE_PROGRAM_CONSTANTS.MAX_SIZE_BYTES` |
-| Max JSON nesting depth | 64 | `STORAGE_PROGRAM_CONSTANTS.MAX_JSON_NESTING_DEPTH` |
-| Pricing chunk | 10 KB (10,240 bytes) | `STORAGE_PROGRAM_CONSTANTS.PRICING_CHUNK_BYTES` |
-| Fee per chunk | 1 DEM (= 10⁹ OS) | `STORAGE_PROGRAM_CONSTANTS.FEE_PER_CHUNK` |
-
-```typescript
-import { STORAGE_PROGRAM_CONSTANTS } from "@kynesyslabs/demosdk/storage"
-
-if (!StorageProgram.validateSize(myData, "json")) {
-    throw new Error(`Payload exceeds ${STORAGE_PROGRAM_CONSTANTS.MAX_SIZE_BYTES} bytes`)
-}
-
-if (!StorageProgram.validateNestingDepth(myData)) {
-    throw new Error("JSON nesting too deep (>64 levels)")
-}
-```
-
-## Where to go next
-
-- [Operations](./operations) — when to use create vs. write vs. granular ops, and the full lifecycle.
-- [Access Control](./access-control) — `owner` / `public` / `restricted` modes, allowlists, blacklists, and group permissions.
-- [RPC Queries](./rpc-queries) — full read-side surface, including the node-level RPC endpoints for listing, searching, and field-level lookups.
-- [API Reference](./api-reference) — every `StorageProgram` static helper, payload shape, and response interface.
-- [Cookbook](/sdk/cookbook/storage-programs/examples) — end-to-end recipes (public profile, team workspace, binary attachments).
+- [Access control](/sdk/storage-programs/access-control): limit who reads, writes and deletes.
+- [Write, update and delete](/sdk/storage-programs/operations): every operation, and the node's refusal messages.
+- [Read storage programs](/sdk/storage-programs/rpc-queries): read single fields, list by owner, search by name.
+- [Storage programs](/sdk/storage-programs/overview): limits and fees.

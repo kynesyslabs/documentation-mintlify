@@ -2,7 +2,7 @@
   "$schema": "https://mintlify.com/docs.json",
   "theme": "almond",
   "name": "Demos Network Documentation",
-  "description": "Technical documentation for the Demos Network - a borderless interconnectivity layer enabling seamless interoperability across various chains and web contexts.",
+  "description": "Documentation for the Demos Network: run a node, build with the @kynesyslabs/demosdk SDK, integrate wallets and exchanges, and the protocol reference.",
   "colors": {
     "primary": "#3B82F6",
     "light": "#60A5FA",
@@ -16,162 +16,101 @@
   "navigation": {
     "tabs": [
       {
-        "tab": "Documentation",
+        "tab": "Get started",
         "groups": [
           {
-            "group": "Introduction",
+            "group": "Start here",
             "icon": "house",
             "pages": [
               "introduction/overview",
-              "introduction/what-is-demos-network",
-              "introduction/demos-network-architecture",
-              "introduction/quick-start"
-            ]
-          },
-          {
-            "group": "FAQ",
-            "icon": "circle-question",
-            "pages": [
+              "introduction/what-is-demos",
+              "introduction/quick-start",
+              "concepts/networks-and-endpoints",
+              "concepts/fees-and-units",
               "faq"
-            ]
-          },
-          {
-            "group": "Node Setup",
-            "icon": "server",
-            "pages": [
-              "cookbook/overview",
-              {
-                "group": "Project Setup",
-                "pages": [
-                  "cookbook/project-setup/overview",
-                  "cookbook/project-setup/run-the-project-macos",
-                  "cookbook/project-setup/run-the-project-ubuntu",
-                  {
-                    "group": "Windows Setup",
-                    "pages": [
-                      "cookbook/project-setup/run-the-project-windows/overview",
-                      "cookbook/project-setup/run-the-project-windows/wsl-2-setup",
-                      "cookbook/project-setup/run-the-project-windows/issue-troubleshooting"
-                    ]
-                  }
-                ]
-              }
             ]
           }
         ]
       },
       {
-        "tab": "SDK",
+        "tab": "Run a node",
         "groups": [
           {
-            "group": "Getting Started",
+            "group": "Install",
+            "icon": "server",
+            "pages": [
+              "operators/overview",
+              "operators/install-docker",
+              "operators/configure",
+              "operators/join-network",
+              "operators/platform-notes",
+              "operators/local-devnet"
+            ]
+          },
+          {
+            "group": "Validate",
+            "icon": "user-shield",
+            "pages": [
+              "operators/validator-seats"
+            ]
+          },
+          {
+            "group": "Operate",
+            "icon": "gauge-high",
+            "pages": [
+              "operators/upgrade",
+              "operators/backup-and-restore",
+              "operators/health-and-readiness",
+              "operators/troubleshooting",
+              "operators/database"
+            ]
+          },
+          {
+            "group": "Optional services",
+            "icon": "gears",
+            "pages": [
+              "operators/services/l2ps-and-zk",
+              "operators/services/tlsnotary",
+              "operators/services/web2-proxy",
+              "operators/services/reverse-proxy",
+              "operators/services/messaging-server",
+              "operators/services/mcp-server",
+              "operators/services/mcp-tools"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Build with the SDK",
+        "groups": [
+          {
+            "group": "Get started",
             "icon": "rocket",
             "pages": [
-              "sdk/getting-started"
+              "sdk/getting-started",
+              "sdk/wallets-and-keys",
+              "sdk/overview"
             ]
           },
           {
-            "group": "WebSDK",
+            "group": "Transactions",
             "icon": "code",
             "pages": [
-              "sdk/websdk/overview",
-              {
-                "group": "Authentication",
-                "pages": [
-                  "sdk/websdk/authentication/overview",
-                  "sdk/websdk/authentication/fido2-passkeys/overview",
-                  "sdk/websdk/authentication/fido2-passkeys/under-the-hood"
-                ]
-              },
-              "sdk/websdk/nodecalls",
-              {
-                "group": "Transactions",
-                "pages": [
-                  "sdk/websdk/transactions/overview",
-                  "sdk/websdk/transactions/programmatic-transactions",
-                  "sdk/websdk/transactions/denominations",
-                  "sdk/websdk/transactions/creating-a-transaction",
-                  "sdk/websdk/transactions/signing-a-transaction",
-                  "sdk/websdk/transactions/broadcasting-a-transaction"
-                ]
-              },
-              {
-                "group": "Validator Staking",
-                "pages": [
-                  "sdk/websdk/validator-staking/overview"
-                ]
-              },
-              {
-                "group": "Governance",
-                "pages": [
-                  "sdk/websdk/governance/overview",
-                  "sdk/websdk/governance/quickstart"
-                ]
-              },
-              {
-                "group": "L2PS Privacy",
-                "pages": [
-                  "sdk/websdk/l2ps/overview"
-                ]
-              },
-              {
-                "group": "Instant Messaging",
-                "pages": [
-                  "sdk/websdk/instant-messaging/overview",
-                  "sdk/websdk/instant-messaging/what-is-the-instant-messaging-protocol",
-                  "sdk/websdk/instant-messaging/architecture-overview",
-                  "sdk/websdk/instant-messaging/encryption",
-                  "sdk/websdk/instant-messaging/quickstart",
-                  "sdk/websdk/instant-messaging/try-in-the-poc",
-                  "sdk/websdk/instant-messaging/message-types",
-                  "sdk/websdk/instant-messaging/api-reference",
-                  "sdk/websdk/instant-messaging/faq"
-                ]
-              }
+              "sdk/transactions/overview",
+              "sdk/transactions/send",
+              "sdk/errors",
+              "sdk/transactions/programmatic"
             ]
           },
           {
-            "group": "Cross Chain",
-            "icon": "link",
+            "group": "Read the chain",
+            "icon": "magnifying-glass",
             "pages": [
-              "sdk/cross-chain/overview",
-              "sdk/cross-chain/general-layout-of-the-xm-sdks",
-              {
-                "group": "Blockchain Networks",
-                "pages": [
-                  "sdk/cross-chain/evm",
-                  "sdk/cross-chain/btc",
-                  "sdk/cross-chain/solana",
-                  "sdk/cross-chain/aptos",
-                  "sdk/cross-chain/multiversx-egld",
-                  "sdk/cross-chain/near",
-                  "sdk/cross-chain/ton",
-                  "sdk/cross-chain/xrpl",
-                  "sdk/cross-chain/ten",
-                  "sdk/cross-chain/tron",
-                  "sdk/cross-chain/ibc"
-                ]
-              },
-              {
-                "group": "Identity & Domains",
-                "pages": [
-                  "sdk/cross-chain/identities",
-                  "sdk/cross-chain/unstoppable-domains",
-                  "sdk/cross-chain/the-xmscript"
-                ]
-              }
+              "sdk/read-the-chain"
             ]
           },
           {
-            "group": "Utilities",
-            "icon": "wrench",
-            "pages": [
-              "sdk/demoswork",
-              "sdk/utilities"
-            ]
-          },
-          {
-            "group": "Storage Programs",
+            "group": "Storage programs",
             "icon": "database",
             "pages": [
               "sdk/storage-programs/overview",
@@ -183,268 +122,202 @@
             ]
           },
           {
-            "group": "Code Examples",
-            "icon": "book-open",
+            "group": "Identities",
+            "icon": "fingerprint",
             "pages": [
-              "sdk/cookbook/overview",
-              {
-                "group": "Storage Programs Examples",
-                "pages": [
-                  "sdk/cookbook/storage-programs/overview",
-                  "sdk/cookbook/storage-programs/examples"
-                ]
-              },
-              {
-                "group": "Demoswork",
-                "pages": [
-                  "sdk/cookbook/demoswork/overview",
-                  "sdk/cookbook/demoswork/creating-work-steps",
-                  "sdk/cookbook/demoswork/conditional-operation",
-                  "sdk/cookbook/demoswork/base-operation",
-                  "sdk/cookbook/demoswork/signing-and-broadcasting"
-                ]
-              },
-              {
-                "group": "Transactions",
-                "pages": [
-                  "sdk/cookbook/transactions/overview",
-                  "sdk/cookbook/transactions/crosschain-transaction",
-                  "sdk/cookbook/transactions/native-transactions"
-                ]
-              },
-              {
-                "group": "SWAP",
-                "pages": [
-                  "sdk/cookbook/swap/overview",
-                  "sdk/cookbook/swap/crosschain-swap"
-                ]
-              },
-              "sdk/cookbook/evm-contract-write-transactions"
+              "sdk/identities/overview",
+              "sdk/identities/cross-chain",
+              "sdk/identities/web2-accounts",
+              "sdk/identities/reputation",
+              "sdk/identities/unstoppable-domains",
+              "sdk/identities/telegram",
+              "sdk/identities/zk-identity"
             ]
           },
           {
-            "group": "Web2 Integration",
+            "group": "Web2 data",
             "icon": "globe",
             "pages": [
               "sdk/web2/overview",
               "sdk/web2/quick-start",
-              "sdk/web2/keyserver-oauth",
-              {
-                "group": "DAHR API Reference",
-                "pages": [
-                  "sdk/web2/dahr-api-reference/overview",
-                  "sdk/web2/dahr-api-reference/types"
-                ]
-              },
-              {
-                "group": "TLSNotary",
-                "pages": [
-                  "sdk/web2/tlsnotary/overview",
-                  "sdk/web2/tlsnotary/build-tlsnotary-webapp",
-                  "sdk/web2/tlsnotary/iframe-integration",
-                  "sdk/web2/tlsnotary/api-reference",
-                  "sdk/web2/tlsnotary/use-cases"
-                ]
-              },
-              "sdk/web2/making-requests",
-              {
-                "group": "Identities",
-                "pages": [
-                  "sdk/web2/identities/overview",
-                  "sdk/web2/identities/twitter",
-                  "sdk/web2/identities/github",
-                  "sdk/web2/identities/discord",
-                  "sdk/web2/identities/telegram",
-                  "sdk/web2/identities/nomis",
-                  "sdk/web2/identities/ethos",
-                  "sdk/web2/identities/human-passport",
-                  "sdk/web2/identities/unstoppable-domains"
-                ]
-              }
+              "sdk/web2/dahr-reference",
+              "sdk/web2/tlsnotary/overview",
+              "sdk/web2/tlsnotary/build-tlsnotary-webapp",
+              "sdk/web2/tlsnotary/iframe-integration",
+              "sdk/web2/tlsnotary/api-reference",
+              "sdk/web2/tlsnotary/use-cases",
+              "sdk/web2/keyserver-oauth"
             ]
           },
           {
-            "group": "Bridges",
-            "icon": "bridge",
+            "group": "Cross-chain",
+            "icon": "link",
             "pages": [
-              "sdk/bridges/overview",
-              "sdk/bridges/rubic-bridge-test"
+              "sdk/cross-chain/overview",
+              "sdk/cross-chain/the-xmscript",
+              "sdk/cross-chain/evm",
+              "sdk/cross-chain/btc",
+              "sdk/cross-chain/solana",
+              "sdk/cross-chain/aptos",
+              "sdk/cross-chain/multiversx-egld",
+              "sdk/cross-chain/near",
+              "sdk/cross-chain/ton",
+              "sdk/cross-chain/xrpl",
+              "sdk/cross-chain/ibc",
+              "sdk/cross-chain/tron"
             ]
           },
           {
-            "group": "Advanced",
+            "group": "Private transfers (L2PS)",
+            "icon": "shield-halved",
+            "pages": [
+              "sdk/l2ps"
+            ]
+          },
+          {
+            "group": "More features",
             "icon": "flask",
             "pages": [
               "sdk/post-quantum-cryptography",
+              "sdk/utilities",
+              "sdk/bridges/overview",
+              "sdk/governance",
+              "sdk/d402"
+            ]
+          },
+          {
+            "group": "Messaging",
+            "icon": "network-wired",
+            "pages": [
+              "sdk/messaging/overview",
+              "sdk/messaging/quickstart",
+              "sdk/messaging/protocol",
+              "sdk/messaging/api-reference",
+              "sdk/messaging/faq"
+            ]
+          },
+          {
+            "group": "DemosWork",
+            "icon": "wrench",
+            "pages": [
+              "sdk/demoswork/overview",
+              "sdk/demoswork/work-steps",
+              "sdk/demoswork/base-operation",
+              "sdk/demoswork/sign-and-broadcast"
+            ]
+          },
+          {
+            "group": "Recipes",
+            "icon": "book-open",
+            "pages": [
+              "sdk/cookbook/overview",
+              "sdk/cookbook/transactions/overview",
+              "sdk/cookbook/transactions/native-transactions",
+              "sdk/cookbook/transactions/crosschain-transaction",
+              "sdk/cookbook/evm-contract-write-transactions",
+              "sdk/cookbook/storage-programs/examples",
+              "sdk/cookbook/swap/crosschain-swap"
+            ]
+          },
+          {
+            "group": "Versions",
+            "icon": "book",
+            "pages": [
               "sdk/changelog"
             ]
           },
           {
-            "group": "Wallet Integration",
-            "icon": "wallet",
+            "group": "SDK reference",
+            "icon": "code",
             "pages": [
-              "frontend/demos-providers-discovery-mechanism",
-              "frontend/demos-wallet-provider-api/overview",
-              "frontend/demos-wallet-provider-api/wallet-provider-api-methods"
+              "sdk/reference/overview",
+              "sdk/reference/websdk",
+              "sdk/reference/types",
+              "sdk/reference/utils-and-encryption",
+              "sdk/reference/storage",
+              "sdk/reference/l2ps",
+              "sdk/reference/identity",
+              "sdk/reference/tlsnotary",
+              "sdk/reference/keyserver",
+              "sdk/reference/xm",
+              "sdk/reference/bridge",
+              "sdk/reference/demoswork",
+              "sdk/reference/instant-messaging",
+              "sdk/reference/d402",
+              "sdk/reference/wallet"
             ]
           }
         ]
       },
       {
-        "tab": "Backend",
+        "tab": "Integrate",
         "groups": [
           {
-            "group": "Internal Mechanisms",
-            "icon": "gears",
-            "pages": [
-              "backend/internal-mechanisms/overview",
-              "backend/internal-mechanisms/network-time-synchronization",
-              "backend/internal-mechanisms/cross-context-identities"
-            ]
-          },
-          {
-            "group": "Validator Lifecycle",
-            "icon": "user-shield",
-            "pages": [
-              "backend/validator-lifecycle/overview"
-            ]
-          },
-          {
-            "group": "Network Governance",
-            "icon": "scale-balanced",
-            "pages": [
-              "backend/network-governance/overview"
-            ]
-          },
-          {
-            "group": "Global Change Registry",
-            "icon": "book",
-            "pages": [
-              "backend/global-change-registry/overview",
-              "backend/global-change-registry/gcr-structure",
-              "backend/global-change-registry/how-is-gcr-synced"
-            ]
-          },
-          {
-            "group": "Consensus Mechanism",
-            "icon": "shield-check",
-            "pages": [
-              "backend/consensus-mechanism/overview",
-              "backend/consensus-mechanism/unparalleled-scalability",
-              "backend/consensus-mechanism/decentralization-in-por-bft",
-              "backend/consensus-mechanism/enhanced-security",
-              "backend/consensus-mechanism/comparative-advantage",
-              "backend/consensus-mechanism/addressing-potential-criticisms",
-              "backend/consensus-mechanism/conclusion"
-            ]
-          },
-          {
-            "group": "Network Forks",
-            "icon": "code-branch",
-            "pages": [
-              "backend/network-forks/overview"
-            ]
-          },
-          {
-            "group": "L2PS Privacy Subnets",
-            "icon": "shield-halved",
-            "pages": [
-              "backend/l2ps-subnet-framework/overview",
-              "backend/l2ps-subnet-framework/how-are-l2ps-transactions-handled",
-              "backend/l2ps-subnet-framework/quickstart"
-            ]
-          },
-          {
-            "group": "ZK Identity",
-            "icon": "fingerprint",
-            "pages": [
-              "backend/zk-identity/overview",
-              "backend/zk-identity/setup",
-              "backend/zk-identity/api-reference"
-            ]
-          },
-          {
-            "group": "Architecture",
-            "icon": "sitemap",
-            "pages": [
-              "backend/storage-programs/overview"
-            ]
-          },
-          {
-            "group": "Communications Stack",
-            "icon": "network-wired",
-            "pages": [
-              "backend/communications-stack",
-              "backend/communications-stack/web2-proxy-dahr",
-              "backend/communications-stack/messaging"
-            ]
-          },
-          {
-            "group": "API Reference",
+            "group": "Exchanges and services",
             "icon": "plug",
             "pages": [
-              "backend/api-reference/rpc-methods",
-              "backend/api-reference/http-endpoints"
+              "integrate/finality-read-api"
             ]
           },
           {
-            "group": "Operations",
-            "icon": "gauge-high",
+            "group": "Wallets",
+            "icon": "wallet",
             "pages": [
-              "backend/operations/health-and-readiness",
-              "backend/operations/metrics-reference",
-              "backend/operations/protected-endpoints"
+              "integrate/wallet-provider-api"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Protocol",
+        "groups": [
+          {
+            "group": "How the network works",
+            "icon": "sitemap",
+            "pages": [
+              "protocol/network-rules",
+              "protocol/consensus",
+              "protocol/networking",
+              "protocol/state-gcr",
+              "protocol/l2ps",
+              "protocol/gcr-sync",
+              "protocol/network-time",
+              "protocol/governance"
             ]
           },
           {
-            "group": "Incentives",
+            "group": "Programs",
             "icon": "trophy",
             "pages": [
-              "backend/incentives/referral-system",
-              "backend/incentives/points-system"
+              "protocol/incentives/points",
+              "protocol/incentives/referrals"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "groups": [
+          {
+            "group": "Node API",
+            "icon": "plug",
+            "pages": [
+              "reference/rpc-methods",
+              "reference/node-calls",
+              "reference/http-endpoints",
+              "reference/transaction-types",
+              "reference/signed-requests",
+              "reference/sudo-endpoints"
             ]
           },
           {
-            "group": "MCP Server",
-            "icon": "server",
+            "group": "Node configuration",
+            "icon": "gauge-high",
             "pages": [
-              "backend/mcp-server/overview",
-              "backend/mcp-server/configuration",
-              "backend/mcp-server/architecture",
-              "backend/mcp-server/monitoring-endpoint",
-              "backend/mcp-server/available-tools",
-              "backend/mcp-server/client-usage",
-              "backend/mcp-server/troubleshooting"
-            ]
-          },
-          {
-            "group": "Bridges",
-            "icon": "bridge",
-            "pages": [
-              "backend/bridges/overview",
-              "backend/bridges/rubic-bridge"
-            ]
-          },
-          {
-            "group": "Developers Testbed",
-            "icon": "flask",
-            "pages": [
-              "backend/developers-testbed/overview",
-              "backend/developers-testbed/setting-up-the-environment",
-              "backend/developers-testbed/setting-up-the-repository",
-              "backend/developers-testbed/installing-dependencies",
-              "backend/developers-testbed/node-configuration",
-              "backend/developers-testbed/running-the-node"
-            ]
-          },
-          {
-            "group": "Miscellaneous",
-            "icon": "ellipsis",
-            "pages": [
-              "backend/miscellaneous/overview",
-              "backend/miscellaneous/browsing-the-postgres-db-via-psql",
-              "backend/miscellaneous/backing-up-and-restoring-a-node",
-              "backend/miscellaneous/joining-the-testnet-using-a-custom-genesis"
+              "reference/environment-variables",
+              "reference/ports-and-exposure",
+              "reference/boot-refusals",
+              "reference/metrics-and-alerts"
             ]
           }
         ]
@@ -452,11 +325,6 @@
     ],
     "global": {
       "anchors": [
-        {
-          "anchor": "API Reference",
-          "href": "https://kynesyslabs.github.io/demosdk-api-ref/index.html",
-          "icon": "code"
-        },
         {
           "anchor": "Discord",
           "href": "https://discord.gg/SdRqbKEcEJ",
@@ -484,5 +352,572 @@
   "feedback": {
     "thumbsRating": true,
     "suggestEdit": true
-  }
+  },
+  "redirects": [
+    {
+      "source": "/introduction/demos-network-architecture",
+      "destination": "/introduction/what-is-demos",
+      "permanent": true
+    },
+    {
+      "source": "/introduction/what-is-demos-network",
+      "destination": "/introduction/what-is-demos",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/demoswork",
+      "destination": "/sdk/demoswork/overview",
+      "permanent": true
+    },
+    {
+      "source": "/backend/consensus-mechanism/addressing-potential-criticisms",
+      "destination": "/protocol/consensus",
+      "permanent": true
+    },
+    {
+      "source": "/backend/consensus-mechanism/comparative-advantage",
+      "destination": "/protocol/consensus",
+      "permanent": true
+    },
+    {
+      "source": "/backend/consensus-mechanism/conclusion",
+      "destination": "/protocol/consensus",
+      "permanent": true
+    },
+    {
+      "source": "/backend/consensus-mechanism/decentralization-in-por-bft",
+      "destination": "/protocol/consensus",
+      "permanent": true
+    },
+    {
+      "source": "/backend/consensus-mechanism/enhanced-security",
+      "destination": "/protocol/consensus",
+      "permanent": true
+    },
+    {
+      "source": "/backend/consensus-mechanism/overview",
+      "destination": "/protocol/consensus",
+      "permanent": true
+    },
+    {
+      "source": "/backend/consensus-mechanism/unparalleled-scalability",
+      "destination": "/protocol/consensus",
+      "permanent": true
+    },
+    {
+      "source": "/backend/internal-mechanisms/cross-context-identities",
+      "destination": "/protocol/state-gcr",
+      "permanent": true
+    },
+    {
+      "source": "/backend/internal-mechanisms/network-time-synchronization",
+      "destination": "/protocol/network-time",
+      "permanent": true
+    },
+    {
+      "source": "/backend/internal-mechanisms/overview",
+      "destination": "/protocol/network-time",
+      "permanent": true
+    },
+    {
+      "source": "/backend/network-forks/overview",
+      "destination": "/protocol/network-rules",
+      "permanent": true
+    },
+    {
+      "source": "/backend/network-governance/overview",
+      "destination": "/protocol/governance",
+      "permanent": true
+    },
+    {
+      "source": "/backend/validator-lifecycle/overview",
+      "destination": "/operators/validator-seats",
+      "permanent": true
+    },
+    {
+      "source": "/backend/api-reference/http-endpoints",
+      "destination": "/reference/http-endpoints",
+      "permanent": true
+    },
+    {
+      "source": "/backend/api-reference/rpc-methods",
+      "destination": "/reference/rpc-methods",
+      "permanent": true
+    },
+    {
+      "source": "/backend/global-change-registry/gcr-structure",
+      "destination": "/protocol/state-gcr",
+      "permanent": true
+    },
+    {
+      "source": "/backend/global-change-registry/how-is-gcr-synced",
+      "destination": "/protocol/gcr-sync",
+      "permanent": true
+    },
+    {
+      "source": "/backend/global-change-registry/overview",
+      "destination": "/protocol/state-gcr",
+      "permanent": true
+    },
+    {
+      "source": "/backend/communications-stack",
+      "destination": "/protocol/networking",
+      "permanent": true
+    },
+    {
+      "source": "/backend/communications-stack/messaging",
+      "destination": "/operators/services/messaging-server",
+      "permanent": true
+    },
+    {
+      "source": "/backend/communications-stack/web2-proxy-dahr",
+      "destination": "/operators/services/web2-proxy",
+      "permanent": true
+    },
+    {
+      "source": "/backend/operations/health-and-readiness",
+      "destination": "/operators/health-and-readiness",
+      "permanent": true
+    },
+    {
+      "source": "/backend/operations/metrics-reference",
+      "destination": "/reference/metrics-and-alerts",
+      "permanent": true
+    },
+    {
+      "source": "/backend/operations/protected-endpoints",
+      "destination": "/reference/sudo-endpoints",
+      "permanent": true
+    },
+    {
+      "source": "/backend/miscellaneous/backing-up-and-restoring-a-node",
+      "destination": "/operators/backup-and-restore",
+      "permanent": true
+    },
+    {
+      "source": "/backend/miscellaneous/browsing-the-postgres-db-via-psql",
+      "destination": "/operators/database",
+      "permanent": true
+    },
+    {
+      "source": "/backend/miscellaneous/joining-the-testnet-using-a-custom-genesis",
+      "destination": "/operators/join-network",
+      "permanent": true
+    },
+    {
+      "source": "/backend/miscellaneous/overview",
+      "destination": "/operators/backup-and-restore",
+      "permanent": true
+    },
+    {
+      "source": "/backend/l2ps-subnet-framework/how-are-l2ps-transactions-handled",
+      "destination": "/protocol/l2ps",
+      "permanent": true
+    },
+    {
+      "source": "/backend/l2ps-subnet-framework/overview",
+      "destination": "/protocol/l2ps",
+      "permanent": true
+    },
+    {
+      "source": "/backend/l2ps-subnet-framework/quickstart",
+      "destination": "/operators/services/l2ps-and-zk",
+      "permanent": true
+    },
+    {
+      "source": "/backend/zk-identity/api-reference",
+      "destination": "/sdk/identities/zk-identity",
+      "permanent": true
+    },
+    {
+      "source": "/backend/zk-identity/overview",
+      "destination": "/sdk/identities/zk-identity",
+      "permanent": true
+    },
+    {
+      "source": "/backend/zk-identity/setup",
+      "destination": "/operators/services/l2ps-and-zk",
+      "permanent": true
+    },
+    {
+      "source": "/backend/storage-programs/overview",
+      "destination": "/sdk/storage-programs/overview",
+      "permanent": true
+    },
+    {
+      "source": "/backend/bridges/overview",
+      "destination": "/sdk/bridges/overview",
+      "permanent": true
+    },
+    {
+      "source": "/backend/bridges/rubic-bridge",
+      "destination": "/sdk/bridges/overview",
+      "permanent": true
+    },
+    {
+      "source": "/backend/incentives/points-system",
+      "destination": "/protocol/incentives/points",
+      "permanent": true
+    },
+    {
+      "source": "/backend/incentives/referral-system",
+      "destination": "/protocol/incentives/referrals",
+      "permanent": true
+    },
+    {
+      "source": "/backend/mcp-server/architecture",
+      "destination": "/operators/services/mcp-server",
+      "permanent": true
+    },
+    {
+      "source": "/backend/mcp-server/available-tools",
+      "destination": "/operators/services/mcp-tools",
+      "permanent": true
+    },
+    {
+      "source": "/backend/mcp-server/client-usage",
+      "destination": "/operators/services/mcp-server",
+      "permanent": true
+    },
+    {
+      "source": "/backend/mcp-server/configuration",
+      "destination": "/operators/services/mcp-server",
+      "permanent": true
+    },
+    {
+      "source": "/backend/mcp-server/monitoring-endpoint",
+      "destination": "/operators/services/mcp-tools",
+      "permanent": true
+    },
+    {
+      "source": "/backend/mcp-server/overview",
+      "destination": "/operators/services/mcp-server",
+      "permanent": true
+    },
+    {
+      "source": "/backend/mcp-server/troubleshooting",
+      "destination": "/operators/services/mcp-tools",
+      "permanent": true
+    },
+    {
+      "source": "/backend/developers-testbed/installing-dependencies",
+      "destination": "/operators/install-docker",
+      "permanent": true
+    },
+    {
+      "source": "/backend/developers-testbed/node-configuration",
+      "destination": "/operators/configure",
+      "permanent": true
+    },
+    {
+      "source": "/backend/developers-testbed/overview",
+      "destination": "/operators/local-devnet",
+      "permanent": true
+    },
+    {
+      "source": "/backend/developers-testbed/running-the-node",
+      "destination": "/operators/install-docker",
+      "permanent": true
+    },
+    {
+      "source": "/backend/developers-testbed/setting-up-the-environment",
+      "destination": "/operators/overview",
+      "permanent": true
+    },
+    {
+      "source": "/backend/developers-testbed/setting-up-the-repository",
+      "destination": "/operators/install-docker",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/authentication/fido2-passkeys/overview",
+      "destination": "/sdk/wallets-and-keys",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/authentication/fido2-passkeys/under-the-hood",
+      "destination": "/sdk/wallets-and-keys",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/authentication/overview",
+      "destination": "/sdk/wallets-and-keys",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/governance/overview",
+      "destination": "/sdk/governance",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/governance/quickstart",
+      "destination": "/sdk/governance",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/instant-messaging/api-reference",
+      "destination": "/sdk/messaging/api-reference",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/instant-messaging/architecture-overview",
+      "destination": "/sdk/messaging/protocol",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/instant-messaging/encryption",
+      "destination": "/sdk/messaging/overview",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/instant-messaging/faq",
+      "destination": "/sdk/messaging/faq",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/instant-messaging/message-types",
+      "destination": "/sdk/messaging/protocol",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/instant-messaging/overview",
+      "destination": "/sdk/messaging/overview",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/instant-messaging/quickstart",
+      "destination": "/sdk/messaging/quickstart",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/instant-messaging/try-in-the-poc",
+      "destination": "/sdk/messaging/quickstart",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/instant-messaging/what-is-the-instant-messaging-protocol",
+      "destination": "/sdk/messaging/overview",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/l2ps/overview",
+      "destination": "/sdk/l2ps",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/nodecalls",
+      "destination": "/sdk/read-the-chain",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/overview",
+      "destination": "/sdk/overview",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/transactions/broadcasting-a-transaction",
+      "destination": "/sdk/transactions/send",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/transactions/creating-a-transaction",
+      "destination": "/sdk/transactions/overview",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/transactions/denominations",
+      "destination": "/sdk/transactions/send",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/transactions/overview",
+      "destination": "/sdk/transactions/overview",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/transactions/programmatic-transactions",
+      "destination": "/sdk/transactions/programmatic",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/transactions/signing-a-transaction",
+      "destination": "/sdk/transactions/send",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/websdk/validator-staking/overview",
+      "destination": "/operators/validator-seats",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/web2/dahr-api-reference/overview",
+      "destination": "/sdk/web2/dahr-reference",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/web2/dahr-api-reference/types",
+      "destination": "/sdk/web2/dahr-reference",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/web2/identities/discord",
+      "destination": "/sdk/identities/web2-accounts",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/web2/identities/ethos",
+      "destination": "/sdk/identities/reputation",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/web2/identities/github",
+      "destination": "/sdk/identities/web2-accounts",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/web2/identities/human-passport",
+      "destination": "/sdk/identities/reputation",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/web2/identities/nomis",
+      "destination": "/sdk/identities/reputation",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/web2/identities/overview",
+      "destination": "/sdk/identities/overview",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/web2/identities/telegram",
+      "destination": "/sdk/identities/telegram",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/web2/identities/twitter",
+      "destination": "/sdk/identities/web2-accounts",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/web2/identities/unstoppable-domains",
+      "destination": "/sdk/identities/unstoppable-domains",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/web2/making-requests",
+      "destination": "/sdk/web2/quick-start",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/cross-chain/general-layout-of-the-xm-sdks",
+      "destination": "/sdk/cross-chain/overview",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/cross-chain/identities",
+      "destination": "/sdk/identities/cross-chain",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/cross-chain/ten",
+      "destination": "/sdk/cross-chain/overview",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/cross-chain/unstoppable-domains",
+      "destination": "/sdk/identities/unstoppable-domains",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/bridges/rubic-bridge-test",
+      "destination": "/sdk/bridges/overview",
+      "permanent": true
+    },
+    {
+      "source": "/frontend/demos-providers-discovery-mechanism",
+      "destination": "/integrate/wallet-provider-api",
+      "permanent": true
+    },
+    {
+      "source": "/frontend/demos-wallet-provider-api/overview",
+      "destination": "/integrate/wallet-provider-api",
+      "permanent": true
+    },
+    {
+      "source": "/frontend/demos-wallet-provider-api/wallet-provider-api-methods",
+      "destination": "/integrate/wallet-provider-api",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/cookbook/demoswork/base-operation",
+      "destination": "/sdk/demoswork/base-operation",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/cookbook/demoswork/conditional-operation",
+      "destination": "/sdk/demoswork/overview",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/cookbook/demoswork/creating-work-steps",
+      "destination": "/sdk/demoswork/work-steps",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/cookbook/demoswork/overview",
+      "destination": "/sdk/demoswork/overview",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/cookbook/demoswork/signing-and-broadcasting",
+      "destination": "/sdk/demoswork/sign-and-broadcast",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/cookbook/storage-programs/overview",
+      "destination": "/sdk/cookbook/storage-programs/examples",
+      "permanent": true
+    },
+    {
+      "source": "/sdk/cookbook/swap/overview",
+      "destination": "/sdk/cookbook/swap/crosschain-swap",
+      "permanent": true
+    },
+    {
+      "source": "/cookbook/overview",
+      "destination": "/operators/install-docker",
+      "permanent": true
+    },
+    {
+      "source": "/cookbook/project-setup/overview",
+      "destination": "/operators/install-docker",
+      "permanent": true
+    },
+    {
+      "source": "/cookbook/project-setup/run-the-project-macos",
+      "destination": "/operators/platform-notes",
+      "permanent": true
+    },
+    {
+      "source": "/cookbook/project-setup/run-the-project-ubuntu",
+      "destination": "/operators/install-docker",
+      "permanent": true
+    },
+    {
+      "source": "/cookbook/project-setup/run-the-project-windows/issue-troubleshooting",
+      "destination": "/operators/troubleshooting",
+      "permanent": true
+    },
+    {
+      "source": "/cookbook/project-setup/run-the-project-windows/overview",
+      "destination": "/operators/platform-notes",
+      "permanent": true
+    },
+    {
+      "source": "/cookbook/project-setup/run-the-project-windows/wsl-2-setup",
+      "destination": "/operators/platform-notes",
+      "permanent": true
+    }
+  ]
 }

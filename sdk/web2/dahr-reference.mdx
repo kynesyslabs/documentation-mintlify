@@ -1,0 +1,319 @@
+---
+title: "DAHR API"
+description: "Reference for the Data Agnostic HTTPS Relay (DAHR) in the SDK: Web2Proxy, startProxy, the web2Request transaction, hashes, limits and errors."
+icon: "webhook"
+---
+
+DAHR (Data Agnostic HTTPS Relay) lets a Demos node fetch an HTTP or HTTPS URL for you and record the request and a hash of the response in a `web2Request` transaction.
+
+This page describes `@kynesyslabs/demosdk` 4.0.33 and a node build after `v1.0.0-rc.22`. The samples are ES modules (`.mjs`) and take the RPC URL from `DEMOS_RPC` and a throwaway wallet's recovery phrase from `DEMOS_MNEMONIC`. For the RPC URL, see [Networks and endpoints](/concepts/networks-and-endpoints).
+
+## Overview
+
+| Member | What it does | Sends a transaction |
+|---|---|---|
+| `demos.web2.createDahr()` | Opens a session on the node and returns a `Web2Proxy`. | No |
+| `Web2Proxy.sessionId` | The session id. | No |
+| `Web2Proxy.startProxy(params)` | Fetches the URL through the node, then signs and broadcasts a `web2Request` transaction. | Yes |
+| `demos.run.attest.dahr(params)` | `createDahr()` and `startProxy(params)` in one call. | Yes |
+
+No fork gates DAHR. A node operator can turn it off with `WEB2_ENABLED=false`.
+
+## `demos.web2.createDahr()`
+
+```ts
+createDahr(): Promise<Web2Proxy>
+```
+
+Opens a DAHR session on the connected node and returns a `Web2Proxy` that holds its session id. It sends no transaction.
+
+Call `await demos.connect(rpc)` and `await demos.connectWallet(mnemonic)` first.
+
+**Errors**
+
+| Thrown message | When |
+|---|---|
+| `No keypair provided and no wallet connected` | `connectWallet` was not called. |
+| `Failed to create proxy session` | The node returned no session id. This covers a node with web2 turned off (403) and a node at its session limit (429). |
+
+## `Web2Proxy.sessionId`
+
+```ts
+get sessionId(): string
+```
+
+The id of the node session this proxy uses. A session ends after 15 minutes without use, or earlier when the session limits below close it. Call `createDahr()` again to get a new one.
+
+## `Web2Proxy.startProxy(params)`
+
+```ts
+startProxy(params: IStartProxyParams): Promise<IWeb2Result>
+```
+
+Each call does the following, in order:
+
+1. The SDK checks the URL and the request headers. A failed check throws before anything is sent (see [Errors](#errors)).
+2. The node fetches the URL and returns the origin's status, headers, body and hashes.
+3. The SDK builds a `web2Request` transaction addressed to your own address, carrying the request and the result fields listed in [What goes on chain](#what-goes-on-chain).
+4. The SDK signs it, confirms it with the node and broadcasts it. The transaction uses one nonce and pays a fee in testnet DEM. See [Fees and units](/concepts/fees-and-units).
+5. If the broadcast is not accepted, `startProxy` throws. Otherwise it returns the origin response with `txHash`.
+
+`txHash` comes from the confirm step. It does not prove that the transaction is in a block. Wait for inclusion with `getTransactionStatus` before you read the transaction (see [Check inclusion](#check-inclusion)).
+
+**Parameters: `IStartProxyParams`**
+
+```ts
+interface IStartProxyParams {
+    url: string
+    method: Web2Method
+    options?: IWeb2RequestOptions
+    allowNonSuccessStatus?: boolean
+}
+
+type Web2Method = "GET" | "POST" | "PUT" | "DELETE" | "PATCH"
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `url` | required | An `http:` or `https:` URL. See [URL rules](#url-rules). |
+| `method` | required | The HTTP method sent to the origin. |
+| `options` | `{ headers: {}, authorization: "" }` | See `IWeb2RequestOptions` below. |
+| `allowNonSuccessStatus` | `false` | When `false`, the node refuses an origin answer outside 200-299 with result 502. When `true`, the node returns it and the transaction records its status. The flag itself is stored in the transaction. |
+
+**Options: `IWeb2RequestOptions`**
+
+```ts
+interface IWeb2RequestOptions {
+    headers?: OutgoingHttpHeaders
+    payload?: unknown
+    authorization?: string
+    nonce?: number
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `headers` | Request headers sent to the origin. They are stored on chain in full. Credential headers are refused (see below). |
+| `payload` | The request body. A plain object is sent as canonical JSON: keys sorted, no spaces, string values in Unicode NFC. A string is sent as it is. A number, boolean or `null` is sent as JSON. For an object, number, boolean or `null`, the SDK sets `Content-Type: application/json` unless you set `Content-Type`. The node sends a body only for `POST`, `PUT` and `PATCH`. The body is not stored on chain. |
+| `authorization` | A raw token. The node sends it to the origin as `Authorization: Bearer <token>` and replaces any other `Authorization` header. Pass `abc123`, not `Bearer abc123`, which is sent as `Bearer Bearer abc123`. The token is not stored on chain. |
+| `nonce` | The nonce of the `web2Request` transaction. It must be a non-negative integer. When you leave it out, the SDK chooses the nonce. |
+
+**Credentials.** Keep credentials out of request headers and URLs; use `authorization` for bearer tokens.
+
+**Returns: `IWeb2Result`**
+
+```ts
+interface IWeb2Result {
+    status: number
+    statusText: string
+    headers: IncomingHttpHeaders
+    data: unknown
+    responseHash: string
+    responseHeadersHash: string
+    requestHash?: string
+    txHash?: string
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `status`, `statusText` | The origin's HTTP status line. |
+| `headers` | The origin's response headers, without `set-cookie`. |
+| `data` | The response body as a string. It is returned to you and not stored on chain. |
+| `responseHash`, `responseHeadersHash`, `requestHash` | See [Hashes](#hashes). `requestHash` is present only when a body was sent. |
+| `txHash` | The hash of the `web2Request` transaction. |
+
+## `demos.run.attest.dahr(params)`
+
+```ts
+dahr(params: IStartProxyParams): Promise<IWeb2Result>
+```
+
+Opens a session with `createDahr()` and calls `startProxy(params)` on it. It takes the same parameters and returns the same result, and it throws the same errors. The options of other `demos.run` calls, such as `maxFee` and `confirm`, do not apply.
+
+```js
+// oneshot.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+const demos = new Demos()
+await demos.connect(process.env.DEMOS_RPC)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+const res = await demos.run.attest.dahr({
+    url: "https://api.example.com/items",
+    method: "POST",
+    options: {
+        payload: { name: "demo", count: 1 },
+        authorization: process.env.API_TOKEN,
+    },
+})
+console.log(res.status, res.requestHash, res.txHash)
+```
+
+## Example: fetch, then wait for inclusion
+
+```js
+// dahr.mjs: run with `node dahr.mjs` (ES module, top-level await)
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+const rpc = process.env.DEMOS_RPC
+const mnemonic = process.env.DEMOS_MNEMONIC
+if (!rpc || !mnemonic) throw new Error("Set DEMOS_RPC and DEMOS_MNEMONIC")
+
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(mnemonic)
+
+let res
+try {
+    const dahr = await demos.web2.createDahr()
+    res = await dahr.startProxy({ url: "https://example.com/", method: "GET" })
+} catch (err) {
+    console.error(`${err.name}${err.code ? ` ${err.code}` : ""}: ${err.message}`)
+    process.exit(1)
+}
+
+console.log("origin status:", res.status, res.statusText)
+console.log("responseHash:", res.responseHash)
+console.log("txHash:", res.txHash)
+
+// txHash is known before the transaction is in a block. Wait for inclusion.
+let status
+for (let i = 0; i < 60; i++) {
+    try {
+        status = await demos.getTransactionStatus(res.txHash)
+        if (status.state !== "pending") break
+    } catch {
+        // NodeCallError 404 or 503: this node has not seen the hash yet
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000))
+}
+console.log("state:", status?.state, "block:", status?.blockNumber)
+
+if (status?.state === "included") {
+    const tx = await demos.getTxByHash(res.txHash)
+    console.log("stored type:", tx.content.type)
+}
+```
+
+## What goes on chain
+
+The `web2Request` transaction is sent from your address to your address. Its data is `["web2Request", payload]`, where `payload.message` holds:
+
+| Field | Content |
+|---|---|
+| `sessionId` | The DAHR session id. |
+| `payload` | Always `""`. The request body is not stored. |
+| `authorization` | Always `""`. The token is not stored. |
+| `web2Request.raw.action` | `"startProxy"` |
+| `web2Request.raw.method` | The HTTP method. |
+| `web2Request.raw.url` | The URL as the SDK sent it: without a `#fragment` and without a default port (`:80` for `http`, `:443` for `https`). |
+| `web2Request.raw.headers` | The request headers, including a `Content-Type` the SDK added. |
+| `web2Request.raw.parameters` | `[{ name: "allowNonSuccessStatus", value: true }]` when you set that flag, else `[]`. |
+| `web2Request.result.targetUrl` | The same URL. |
+| `web2Request.result.sessionId`, `timestamp` | The session id and the client time in milliseconds. |
+| `web2Request.result.status`, `statusText` | The origin's status line. |
+| `web2Request.result.headers` | The origin's response headers, without `set-cookie`. |
+| `web2Request.result.responseHash` | Hash of the response body. |
+| `web2Request.result.responseHeadersHash` | Hash of the response headers. |
+| `web2Request.result.requestHash` | Hash of the request body, when one was sent. |
+
+The response body (`data`) is not stored on chain. Everything else in this table is public.
+
+## Hashes
+
+All three hashes are SHA-256, written as lower-case hex.
+
+- **`responseHash`**: over the UTF-8 bytes of the response body, read as a UTF-8 string. Unless you set an `Accept-Encoding` header, the node asks the origin for `Accept-Encoding: identity`.
+- **`responseHeadersHash`**: over a canonical string built from the response headers:
+  1. Lower-case every header name.
+  2. Leave out `date`, `set-cookie`, `connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `proxy-authenticate`, `proxy-authorization`, `te`, `trailer`, `via`, `warning`, `server` and `content-length`, and any header without a value.
+  3. Join a header with several values using `", "`, and trim each value.
+  4. Sort by name and write each header as `name:value`.
+  5. Join the lines with `\n`.
+- **`requestHash`**: over the UTF-8 bytes of the body the node sent. It is present only for a `POST`, `PUT` or `PATCH` with a payload.
+
+## Check inclusion
+
+`startProxy` returns once the node accepts the broadcast. To know the transaction is in a block, poll `demos.getTransactionStatus(txHash)`:
+
+| `state` | Meaning |
+|---|---|
+| `pending` | In the node's mempool. Keep polling. |
+| `included` | In block `blockNumber`. You can read it with `demos.getTxByHash(txHash)`. |
+| `failed` | In a block, but it failed. `code` and `message` say why. |
+| `dropped` | The node dropped it from its mempool and no block took it. |
+
+While the node does not know the hash, `getTransactionStatus` throws `NodeCallError` with result 404, or 503 while the node is not synced.
+
+## URL rules
+
+The SDK accepts only a string that parses as an `http:` or `https:` URL with a host and without a user name or password. It removes the fragment and a default port.
+
+The node then:
+
+- lower-cases the host and removes the fragment and a default port;
+- refuses a URL longer than 4096 characters after this step (400);
+- refuses `localhost` and names ending in `.localhost` (400);
+- refuses an IP address that is not a public address, including private, link-local and loopback addresses (400);
+- refuses a host name that resolves to such an address;
+- does not follow redirects. A 3xx answer is refused with 502 unless `allowNonSuccessStatus` is `true`.
+
+## Limits and sessions
+
+These are the node defaults. A node operator can change them with the keys shown; see [Environment variables](/reference/environment-variables).
+
+| Limit | Default | Key |
+|---|---|---|
+| Time for one origin fetch | 30 s | none |
+| Largest origin response read | 10 MiB | `WEB2_MAX_RESPONSE_BYTES` |
+| Fetches one caller may run at once | 2 | `WEB2_MAX_INFLIGHT_PER_CALLER` |
+| Fetches one caller may start per minute | 10 (a burst of 10, then one every 6 s) | `WEB2_MAX_FETCHES_PER_MINUTE_PER_CALLER` |
+| Origin response bytes one caller may read per hour | 100 MiB | `WEB2_MAX_BYTES_PER_HOUR_PER_CALLER` |
+| Fetches running at once on the node | 32 | `WEB2_MAX_INFLIGHT_TOTAL` |
+| Session idle lifetime | 15 min | `WEB2_SESSION_TTL_MS` |
+| Sessions one caller may hold | 16 | `WEB2_MAX_SESSIONS_PER_CALLER` |
+| Sessions held on the node | 1024 | `WEB2_MAX_SESSIONS_TOTAL` |
+
+- A fetch that runs past 30 s or reads more than 10 MiB fails, and `startProxy` throws.
+- The hourly byte budget counts what the node read from the origin, even when it then refused the response.
+- When a caller opens a 17th session, the node closes that caller's least recently used session. A `startProxy` on a closed or expired session gets 400.
+- Over a fetch limit, or when the node holds 1024 sessions, the node answers result 429 with this `response`, and a message in `extra`:
+
+```ts
+{ error: "WEB2_FETCH_LIMITED"; reason: string; retryAfterSeconds: number }
+```
+
+`reason` is one of `caller-inflight`, `caller-rate`, `caller-bytes`, `node-inflight` or `node-sessions`. The SDK does not pass this object on: `startProxy` throws with the message, and `createDahr()` throws `Failed to create proxy session`.
+
+## Errors
+
+**Before anything is sent.** The SDK throws these from `startProxy`. The classes are not exported; check `err.name` and `err.code`.
+
+| `err.name` | `err.code` | When |
+|---|---|---|
+| `Web2InvalidUrlError` | `INVALID_URL_TYPE` | `url` is not a string. |
+| `Web2InvalidUrlError` | `EMPTY_URL` | `url` is empty or only spaces. |
+| `Web2InvalidUrlError` | `INVALID_URL` | `url` does not parse, is not `http:` or `https:`, has a user name or password, or has no host. |
+| `Web2InvalidHeaderError` | `FORBIDDEN_HEADER` | `options.headers` holds a credential header (see **Credentials** under `startProxy`). |
+| `Error` | none | `payload` holds `undefined`, a function, a symbol, a `BigInt`, a circular reference or an object that is not a plain object. |
+
+**From the node.** When the fetch is not completed, `startProxy` throws an `Error` whose message holds the node's result code and its message.
+
+| Result | When |
+|---|---|
+| 400 | The URL breaks a node rule above, or the session is unknown or expired. |
+| 403 | The node has web2 turned off (`WEB2_ENABLED=false`). |
+| 429 | A fetch or session limit is reached. |
+| 502 | The origin answered outside 200-299 and `allowNonSuccessStatus` is not `true`. |
+| 500 | Any other failure. |
+
+**At broadcast.** When the node does not accept the `web2Request` transaction, `startProxy` throws an `Error` that names the result code and `txHash`.
+
+## Related pages
+
+- [Web2 data: DAHR and TLSNotary](/sdk/web2/overview)
+- [Fees and units](/concepts/fees-and-units)
+- [Read the chain](/sdk/read-the-chain)
+- [SDK errors](/sdk/errors)
+- [Environment variables](/reference/environment-variables)

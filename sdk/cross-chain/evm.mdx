@@ -1,208 +1,277 @@
 ---
-title: "Evm"
-description: "The Ethereum Virtual Machine (EVM) is the runtime environment for smart contracts in Ethereum. It's a fundamental part of the Ethereum network and is ..."
+title: "Send transactions on EVM chains"
+description: "Sign an EVM transfer or contract call with the SDK's EVM class, then have a Demos node send it as a cross-chain (XM) operation."
 icon: "ethereum"
 ---
 
-# EVM
+The `EVM` class signs EVM transactions on your machine. It does not send them. To send one, you put the signed transaction in an XM script and broadcast a Demos `crosschainOperation` transaction. The Demos node that runs your broadcast sends the EVM transaction through its own RPC for that chain.
 
-The Ethereum Virtual Machine (EVM) is the runtime environment for smart contracts in Ethereum. It's a fundamental part of the Ethereum network and is used by many other blockchain platforms that aim to provide Ethereum-like functionality. Our EVM SDK provides a simple interface to interact with EVM-compatible blockchains.
+## Before you start
 
-### Supported Networks
+- SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 22, ES modules (`"type": "module"` or `.mjs` files).
+- A throwaway Demos wallet, funded with testnet DEM. The XM transaction pays a Demos fee. See [Networks and endpoints](/concepts/networks-and-endpoints) for the RPC URL and [Fees and units](/concepts/fees-and-units) for fees.
+- A throwaway EVM account, funded on the chain you target. It pays the EVM gas.
+- An RPC URL for the EVM chain. Your script uses it to read fees and the account nonce, and to sign for the right chain id.
 
-The EVM SDK supports multiple EVM-compatible networks:
-
-| Network | Mainnet | Testnet | Chain ID |
-|---------|---------|---------|----------|
-| **Ethereum** | `https://rpc.ankr.com/eth` | Sepolia: `https://ethereum-sepolia-rpc.publicnode.com` | 1 / 11155111 |
-| **Polygon** | `https://polygon-rpc.com` | Amoy: `https://rpc-amoy.polygon.technology` | 137 / 80002 |
-| **Arbitrum** | `https://arbitrum.llamarpc.com` | Sepolia: `https://sepolia-rollup.arbitrum.io/rpc` | 42161 / 421614 |
-| **Base** | `https://base.llamarpc.com` | Sepolia: `https://sepolia.base.org` | 8453 / 84532 |
-| **Avalanche** | `https://api.avax.network/ext/bc/C/rpc` | Fuji: `https://avalanche-fuji-c-chain.publicnode.com` | 43114 / 43113 |
-| **BSC** | `https://bsc-dataseed1.defibit.io` | Testnet: `https://data-seed-prebsc-2-s2.bnbchain.org:8545` | 56 / 97 |
-| **Linea** | `https://rpc.linea.build` | Goerli: `https://rpc.goerli.linea.build` | 59144 / 59140 |
-
-### Core Concepts
-
-1. [Accounts](https://ethereum.org/en/developers/docs/accounts/): Ethereum addresses that can hold balance and send transactions
-2. [Transactions](https://ethereum.org/en/developers/docs/transactions/): Signed data packages that store a message to be sent from an externally owned account
-3. [Gas](https://ethereum.org/en/developers/docs/gas/): The fee required to execute operations on the Ethereum network
-4. [Smart Contracts](https://ethereum.org/en/developers/docs/smart-contracts/): Programs that run on the Ethereum blockchain
-
-### Setting up your wallet
-
-To interact with EVM-compatible chains, you'll need a wallet with a private key. You can use tools like MetaMask or hardware wallets to generate and manage your keys securely.
-
-For testing purposes, you can use faucets to get testnet tokens:
-
-**Ethereum Sepolia:**
-* [Alchemy Sepolia Faucet](https://sepoliafaucet.com/)
-* [Chainlink Sepolia Faucet](https://faucets.chain.link/sepolia)
-
-**Polygon Amoy:**
-* [Polygon Faucet](https://faucet.polygon.technology/)
-
-**Arbitrum Sepolia:**
-* [Arbitrum Faucet](https://faucet.arbitrum.io/)
-
-**Base Sepolia:**
-* [Base Faucet](https://www.alchemy.com/faucets/base-sepolia)
-
-### Initialization
-
-Import the SDK and create a new instance:
-
-```ts
-import { EVM } from "@kynesyslabs/demosdk/xm-websdk"
-
-const rpc_url = "https://sepolia.infura.io/v3/YOUR-PROJECT-ID"
-const instance = await EVM.create(rpc_url)
+```bash
+npm install @kynesyslabs/demosdk@4.0.33
 ```
 
-### Connecting your wallet
+### Chains the node can send to
 
-To create signed transaction payloads, you need to connect your wallet to the SDK:
+Use these `chain` and `subchain` values in the XM script. You can also give the chain id, as a string, in `subchain`.
 
-```ts
-const privateKey = "0x1234567890abcdef..." // Your private key
-await instance.connectWallet(privateKey)
-```
+| Chain | `chain` | `subchain` | Chain id |
+|---|---|---|---|
+| Ethereum | `eth` | `mainnet`, `sepolia`, `goerli` | 1, 11155111, 5 |
+| Polygon | `polygon` | `mainnet`, `amoy` | 137, 80002 |
+| Arbitrum | `arbitrum` | `mainnet`, `sepolia` | 42161, 421614 |
+| Base | `base` | `mainnet`, `sepolia` | 8453, 84532 |
+| BNB Smart Chain | `bsc` | `mainnet`, `testnet` | 56, 97 |
 
-You can view the address of your connected wallet using the `getAddress` method:
+Every EVM operation needs `is_evm: true`. `prepareXMScript` sets it for you only when `chain` is `eth`, so pass it for the other chains.
 
-```ts
-const address = instance.getAddress()
-console.log(`Address: ${address}`)
-```
+## Send a transfer
 
-### Creating a token transfer payload
+This script sends 0.001 Sepolia ETH. Set these environment variables first:
 
-To create a signed transaction payload to transfer ETH, you can use the `preparePay` method:
+- `DEMOS_RPC`: the Demos RPC URL. The script falls back to `https://omnipoint.demos.network/rpc`.
+- `DEMOS_MNEMONIC`: the throwaway Demos wallet.
+- `EVM_RPC`: a Sepolia RPC URL.
+- `EVM_PRIVATE_KEY`: the throwaway EVM account's private key.
+- `EVM_TO`: the recipient address.
 
-```ts
-const recipientAddress = "0x742d35Cc6634C0532925a3b844Bc454e4438f44e"
-const amount = "0.1" // Amount in ETH
-const signedTx = await instance.preparePay(recipientAddress, amount)
-```
+<Steps>
+  <Step title="Connect to Demos">
+    `demos.connect` must come before signing. The SDK reads the chain head and the network rules from the node when it signs.
+  </Step>
+  <Step title="Connect to the EVM chain">
+    `EVM.createForChain(rpcUrl, chainId)` connects only if the RPC reports that chain id. Otherwise `evm.connected` is `false` and the instance signs nothing.
+  </Step>
+  <Step title="Sign the EVM transaction">
+    `preparePay(to, amount, { gasLimit? })` returns one signed raw transaction as a hex string. `amount` is in the chain's coin (ETH on Ethereum) and is parsed with 18 decimals. The gas limit is 21000 unless you pass one.
+  </Step>
+  <Step title="Wrap it in an XM script">
+    `prepareXMScript` builds a script with one operation. Each `pay` or `contract_write` operation carries exactly one signed transaction.
+  </Step>
+  <Step title="Build, confirm and broadcast the Demos transaction">
+    `prepareXMPayload(script, demos)` signs a `crosschainOperation` transaction. It sets the nonce to your confirmed nonce plus one; pass `{ nonce }` as a third argument to choose it yourself. `confirm` returns the fee quote and sends nothing. `broadcast` runs the operation: the node sends the EVM transaction at this point.
+  </Step>
+</Steps>
 
-The `signedTx` is a signed transaction that can be used a DEMOS transaction.
+```js evm-pay.mjs
+import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
+import { EVM } from "@kynesyslabs/demosdk/xmcore"
+import { formatDem } from "@kynesyslabs/demosdk/utils"
 
-### Creating multiple transfer payload
+const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const { DEMOS_MNEMONIC, EVM_RPC, EVM_PRIVATE_KEY, EVM_TO } = process.env
 
-You can prepare multiple signed transaction payloads at once using the `preparePays` method:
+// 1. Demos: connect, then load the throwaway wallet
+const demos = new Demos()
+await demos.connect(DEMOS_RPC)
+await demos.connectWallet(DEMOS_MNEMONIC)
 
-```ts
-const transfers = [
-    { address: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e", amount: "0.1" },
-    { address: "0x742d35Cc6634C0532925a3b844Bc454e4438f44e", amount: "0.2" },
-]
-const signedTxs = await instance.preparePays(transfers)
-```
+// 2. EVM: connect only if the RPC is on Sepolia (chain id 11155111)
+const evm = await EVM.createForChain(EVM_RPC, 11155111)
+if (!evm.connected) throw new Error("EVM_RPC is not a Sepolia RPC")
+await evm.connectWallet(EVM_PRIVATE_KEY)
 
-The `signedTxs` is an array of signed transaction payloads that can be used in a DEMOS transaction.
+// 3. Sign 0.001 Sepolia ETH to EVM_TO. Nothing is sent yet.
+const signedTx = await evm.preparePay(EVM_TO, "0.001")
 
-### Checking balance
-
-You can check the balance of an address using the `getBalance` method:
-
-```ts
-const balance = await instance.getBalance(
-    "0x742d35Cc6634C0532925a3b844Bc454e4438f44e",
-)
-console.log(`Balance: ${balance} ETH`)
-```
-
-### Signing messages
-
-```javascript
-const message = "Hello, world!"
-
-// signing
-const signature = await instance.signMessage(message)
-
-// verifying signature
-const verified = await instance.verifyMessage(
-    message,
-    signature,
-    instance.getAddress(),
-)
-
-expect(verified).toBe(true)
-```
-
-### Working with smart contracts
-
-The SDK provides methods to interact with smart contracts. Note that `abi` must be passed as a **JSON string**, not a JavaScript array — pass it through `JSON.stringify(abi)` if you have it as an array.
-
-```ts
-const contractAddress = "0x..."
-const abi = JSON.stringify([/* contract ABI */])
-
-const contract = await instance.getContractInstance(contractAddress, abi)
-
-// Read from contract
-const result = await instance.readFromContract(contract, "functionName", [arg1, arg2])
-
-// Write to contract — returns the signed-and-broadcast tx hash as a string
-const txHash = await instance.writeToContract(
-    contract,
-    "functionName",
-    [arg1, arg2],
-    { gasLimit: 200_000, value: "0.01" }, // optional; value is in ETH (parsed via parseEther)
-)
-```
-
-`readFromContract(contract, fnName, args)` calls a view/pure function and returns the raw return value.
-
-`writeToContract(contract, fnName, args, options?)` builds, signs, and broadcasts a state-changing transaction. The optional fourth argument accepts `{ gasLimit?: number; value?: string }` — `value` is the ETH amount as a decimal string and is parsed via `parseEther`.
-
-### Listening for events
-
-You can listen for specific events or all events from a contract:
-
-```ts
-// Listen for a specific event (contract, abi, event, timeout?)
-const eventData = await instance.listenForEvent(contractAddress, abi, "EventName", 5000)
-
-// Listen for all events (returns a function to remove the listener)
-const unsubscribe = instance.listenForAllEvents(contractAddress, abi, (...args) => {
-    console.log("event", args)
+// 4. One operation, one signed transaction
+const script = prepareXMScript({
+    chain: "eth",
+    subchain: "sepolia",
+    type: "pay",
+    signedPayloads: [signedTx],
+    is_evm: true,
 })
+
+// 5. Sign the Demos transaction and get the fee quote
+const tx = await prepareXMPayload(script, demos)
+const validity = await demos.confirm(tx)
+const fee = validity.response.data.transaction.content.transaction_fee
+const feeOs = BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+console.log("Demos fee:", feeOs.toString(), "OS =", formatDem(feeOs))
+
+// 6. Broadcast: the node sends the Sepolia transaction now
+const res = await demos.broadcast(validity)
+console.log("result:", res.result)
+console.log(JSON.stringify(res.response, null, 2))
 ```
 
-### Cleaning up
+Versions: `@kynesyslabs/demosdk` 4.0.33, a node build after `v1.0.0-rc.22`, Node.js 22, 2026-12-14.
 
-To disconnect your wallet and clean up resources, you can use the `disconnect` method:
+## Check it worked
 
-```ts
-await instance.disconnect()
+`res.result` is `200` and `res.response` has this shape:
+
+```json
+{
+  "message": "all_ops_ok",
+  "results": { "<operation id>": { "result": "success", "hash": "0x…", "chain": "eth.sepolia" } },
+  "outcomes": { "<operation id>": "ok" }
+}
 ```
 
-### Advanced usage
+- `message` is `all_ops_ok`, `partial_success` or `all_ops_failed`. With `all_ops_failed`, `res.result` is `400`.
+- Each entry in `outcomes` is `ok`, `failed` or `unknown`. `unknown` means the EVM transaction may have been sent; look up its hash on the chain before you try again.
+- `results` holds what the node got back for each operation, including the EVM transaction hash.
 
-For more advanced use cases, you can access underlying properties and methods of the EVM instance:
+A script with several operations runs them one after another. They are not atomic: if one fails, the ones before it may already be final on their chains.
 
-| Property/Method               | Description                                                            | API Reference                                                                        |
-| ----------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `instance.provider`           | The JsonRpcProvider instance for interacting with the Ethereum network | [JsonRpcProvider](https://docs.ethers.org/v6/api/providers/jsonrpc/#JsonRpcProvider) |
-| `instance.wallet`             | The Wallet instance representing the connected account                 | [Wallet](https://docs.ethers.org/v6/api/wallet/#Wallet)                              |
-| `instance.contracts`          | A Map of Contract instances for interacting with smart contracts       | [Contract](https://docs.ethers.org/v6/api/contract/#Contract)                        |
-| `instance.signTransaction(s)` | Method(s) to sign one or multiple transactions                         | -                                                                                    |
+## Call a contract
 
-You can use these properties and methods to perform custom operations:
+`writeToContract(contract, functionName, args, { gasLimit?, value? })` returns a signed raw transaction. It does not broadcast. You send it as an XM `contract_write` operation, the same way as a transfer.
 
-```ts
-const blockNumber = await instance.provider.getBlockNumber()
+- Pass the ABI to `getContractInstance(address, abi)` as a JSON string.
+- Pass `gasLimit`. Without it the transaction is signed with a gas limit of 21000, which a contract call does not fit in. The example below asks the RPC for an estimate.
+- `value` is an amount of the chain's coin, as a decimal string.
+
+```js evm-contract-write.mjs
+import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
+import { EVM } from "@kynesyslabs/demosdk/xmcore"
+import { formatDem } from "@kynesyslabs/demosdk/utils"
+
+const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const { DEMOS_MNEMONIC, EVM_RPC, EVM_PRIVATE_KEY, EVM_CONTRACT } = process.env
+
+// A contract with a function store(uint256)
+const abi = [
+    { type: "function", name: "store", stateMutability: "nonpayable", inputs: [{ name: "x", type: "uint256" }], outputs: [] },
+]
+
+const demos = new Demos()
+await demos.connect(DEMOS_RPC)
+await demos.connectWallet(DEMOS_MNEMONIC)
+
+const evm = await EVM.createForChain(EVM_RPC, 11155111)
+if (!evm.connected) throw new Error("EVM_RPC is not a Sepolia RPC")
+await evm.connectWallet(EVM_PRIVATE_KEY)
+
+const contract = await evm.getContractInstance(EVM_CONTRACT, JSON.stringify(abi))
+const gas = await contract.getFunction("store").estimateGas(42, { from: evm.getAddress() })
+const signedTx = await evm.writeToContract(contract, "store", [42], { gasLimit: Number(gas) })
+
+const script = prepareXMScript({
+    chain: "eth",
+    subchain: "sepolia",
+    type: "contract_write",
+    signedPayloads: [signedTx],
+    is_evm: true,
+})
+
+const tx = await prepareXMPayload(script, demos)
+const validity = await demos.confirm(tx)
+const fee = validity.response.data.transaction.content.transaction_fee
+const feeOs = BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+console.log("Demos fee:", feeOs.toString(), "OS =", formatDem(feeOs))
+
+const res = await demos.broadcast(validity)
+console.log("result:", res.result)
+console.log(JSON.stringify(res.response, null, 2))
 ```
 
-### API Reference
+## Read a contract through the node
 
-[https://kynesyslabs.github.io/demosdk-api-ref/classes/xmwebsdk.EVM.html](https://kynesyslabs.github.io/demosdk-api-ref/classes/xmwebsdk.EVM.html)
+An XM `contract_read` operation asks the node to call a `view` or `pure` function. It carries no signed transaction. The node refuses any other function with `Method <name> is not a view or pure function`. Put these fields in `task.params`:
 
-### Resources
+| Field | Value |
+|---|---|
+| `address` | The contract address. |
+| `abi` | The ABI, as a JSON string or an array. |
+| `method` | The function name. |
+| `params` | The arguments, as a list. |
 
-* [Ethereum Website](https://ethereum.org)
-* [Ethers.js Documentation](https://docs.ethers.org/v6/)
-* [MetaMask](https://metamask.io/)
-* [Ethereum Block Explorer (Mainnet)](https://etherscan.io/)
-* [Sepolia Block Explorer](https://sepolia.etherscan.io/)
+The value comes back in the broadcast reply, in `results.<operation name>.result`, with `status: true`. The read is still a Demos transaction and pays a Demos fee.
+
+```js evm-contract-read.mjs
+import { Demos, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
+import { formatDem } from "@kynesyslabs/demosdk/utils"
+
+const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const { DEMOS_MNEMONIC, EVM_CONTRACT } = process.env
+
+const abi = [
+    { type: "function", name: "symbol", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "string" }] },
+]
+
+const script = {
+    operations: {
+        read_symbol: {
+            chain: "eth",
+            subchain: "sepolia",
+            is_evm: true,
+            task: {
+                type: "contract_read",
+                params: { address: EVM_CONTRACT, abi: JSON.stringify(abi), method: "symbol", params: [] },
+                signedPayloads: [],
+            },
+        },
+    },
+    operations_order: ["read_symbol"],
+}
+
+const demos = new Demos()
+await demos.connect(DEMOS_RPC)
+await demos.connectWallet(DEMOS_MNEMONIC)
+
+const tx = await prepareXMPayload(script, demos)
+const validity = await demos.confirm(tx)
+const fee = validity.response.data.transaction.content.transaction_fee
+const feeOs = BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+console.log("Demos fee:", feeOs.toString(), "OS =", formatDem(feeOs))
+
+const res = await demos.broadcast(validity)
+console.log("result:", res.result)
+console.log("symbol:", res.response?.results?.read_symbol?.result)
+```
+
+## Read directly from the EVM RPC
+
+These methods call your EVM RPC. They are not Demos transactions and cost nothing on Demos.
+
+| Method | Returns |
+|---|---|
+| `getBalance(address)` | The balance in the chain's coin, as a decimal string (for example `"0.5"`). |
+| `getTokenBalance(tokenAddress, address)` | `{ name, symbol, decimals, balance }` of an ERC-20 token. |
+| `readFromContract(contract, functionName, args)` | What the contract function returns. |
+| `waitForReceipt(txHash)` | The receipt from the RPC, or `null` if the RPC has none yet. |
+| `isAddress(address)` | `true` for a valid EVM address. |
+| `listenForEvent(contract, abi, event, timeoutMs)` | Resolves on the first matching event. Rejects with `Event listener timed out` after `timeoutMs` (default 5000). |
+| `listenForAllEvents(contract, abi, callback)` | Calls `callback` for every event. Returns a function that stops listening. |
+
+## Fee limits on signing
+
+The fee fields come from the EVM RPC. Review the fee limits before signing. Set limits with `evm.setFeeCaps({ maxTotalFee: … })`, using wei as `bigint`.
+
+## If it fails
+
+| Error | Cause and fix |
+|---|---|
+| `[Confirm] Transaction is not valid: [Tx Validation] [NONCE ERROR] Transaction nonce error. Expected >=N, got: M` | The Demos nonce is not above your confirmed nonce. Let `prepareXMPayload` set it, or pass `{ nonce: N }`. If you send several transactions before they are included, call `demos.enableAutoNonce()` first. |
+| `Invalid chain or subchain` | The `chain` and `subchain` pair is not in the table above. |
+| `RPC URL not found for <chain>.<subchain>` | The node has no RPC for that pair. On a `pay` operation for a chain other than `eth`, it also means `is_evm` is missing: set it to `true`. |
+| `Chain: <chain> not supported` | A `contract_write` operation for a chain other than `eth` has no `is_evm: true`. |
+| `Invalid signedPayloads length: expected 1, got N` | Put one signed transaction in each `pay` or `contract_write` operation. Use one operation per transaction. |
+| `signed payload is not a hex string` | Pass the hex string that `preparePay` or `writeToContract` returned. |
+| `Cross-chain (XM) operations are disabled on this node (XM_ENABLED=false)` | The node's operator turned XM off. Use another node. |
+| `evm RPC reports chain id X, not the expected Y. Nothing was signed.` (`ChainIdMismatchError`) | `EVM_RPC` is for another chain than the one you named. |
+| `FeeCapError: … Nothing was signed.` | The RPC's fee is over a limit. See [Fee limits on signing](#fee-limits-on-signing). |
+| The operation's outcome is `failed` and the EVM node reports a nonce or fee error | `preparePay` and `writeToContract` read the EVM nonce and fees when they sign. If the EVM account sent anything in between, sign again. |
+
+For other SDK errors, see [SDK errors](/sdk/errors).
+
+## The `rpc` field
+
+An operation can carry an `rpc` URL. The node uses it only if the node's operator listed its host in `XM_RPC_ALLOWLIST`. Otherwise the node uses its own RPC for the chain. A `contract_read` on an EVM chain always uses the node's own RPC.
+
+## Related pages
+
+- [XM scripts](/sdk/cross-chain/the-xmscript)
+- [Cross-chain overview](/sdk/cross-chain/overview)
+- [Write to an EVM contract](/sdk/cookbook/evm-contract-write-transactions)
+- [Send DEM (guide)](/sdk/transactions/send)
+- [Fees and units](/concepts/fees-and-units)

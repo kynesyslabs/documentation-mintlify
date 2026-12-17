@@ -1,0 +1,255 @@
+---
+title: "Create and use a wallet"
+description: "Create a recovery phrase, connect it to the SDK, pick a signing algorithm, sign messages, and connect to a node before you sign transactions."
+icon: "wallet"
+---
+
+A wallet in the SDK is a `Demos` instance with keys loaded from a recovery phrase. This page shows how to create the phrase, load it, choose a signing algorithm, sign and verify messages, and get the instance ready to sign transactions.
+
+## Before you start
+
+- `@kynesyslabs/demosdk` 4.0.33 in your project. Import `Demos` from `@kynesyslabs/demosdk/websdk`; the package root has no `Demos`.
+- Node.js 20.19.0 or later. The samples are ES modules (`.mjs` files) and use top-level `await`.
+- A throwaway wallet. Keep its phrase in an environment variable, `DEMOS_MNEMONIC`, and never print it.
+- Steps 1 to 6 work offline and cost nothing. Step 7 needs a node: see [Networks and endpoints](/concepts/networks-and-endpoints).
+
+## Steps
+
+<Steps>
+  <Step title="Create a recovery phrase">
+    `newMnemonic()` returns a 12-word English BIP-39 phrase. `newMnemonic(256)` returns 24 words.
+
+    ```javascript new-phrase.mjs
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const demos = new Demos()
+    const phrase = demos.newMnemonic() // 12 words; newMnemonic(256) gives 24
+
+    // Store the phrase where you keep secrets. Do not print or log it.
+    console.log("words:", phrase.split(" ").length)
+    ```
+
+    *Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.*
+
+    Anyone who has the phrase controls the wallet.
+  </Step>
+
+  <Step title="Connect the wallet">
+    `connectWallet(phrase)` loads the keys and returns your address: `0x` followed by 64 hex characters (the ed25519 public key).
+
+    ```javascript connect-wallet.mjs
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const demos = new Demos()
+    const address = await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+    console.log("address:", address)
+    console.log("algorithm:", demos.algorithm)
+    ```
+
+    *Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.*
+
+    Rules for the phrase:
+
+    - Pass it as a string. It must be a valid English BIP-39 phrase: lowercase words, one space between words, valid checksum. Spaces before and after the phrase are removed.
+    - Any other string throws `Invalid recovery phrase`. The SDK does not correct a capital letter, a typo or a double space; it refuses them.
+    - The same phrase always gives the same address.
+    - `connectWallet` also accepts a `Uint8Array`. This form is deprecated: bytes give a different address than the phrase, and a 64-byte input prints a warning. Use the phrase string.
+    - A refused call leaves an already connected wallet as it was.
+
+    If a phrase opened a wallet with SDK 2.3.16 to 4.0.21 and is now refused, follow the upgrade note in the [SDK changelog](https://github.com/kynesyslabs/sdks/blob/e14e3d1b2ca79f2488923f98533276823926e065/CHANGELOG.md).
+  </Step>
+
+  <Step title="Choose a signing algorithm">
+    The `options` argument of `connectWallet` takes two fields:
+
+    | Option | Values | Default |
+    |---|---|---|
+    | `algorithm` | `"ed25519"`, `"falcon"`, `"ml-dsa"` | `"ed25519"` |
+    | `dual_sign` | `true` or `false`. Applies to `falcon` and `ml-dsa` only: each signed transaction also carries an ed25519 signature. | `false` |
+
+    With `falcon` or `ml-dsa`, `connectWallet` returns that algorithm's public key, not your address. Your address stays the ed25519 one; read it with `getEd25519Address()`.
+
+    ```javascript pqc.mjs
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const demos = new Demos()
+    const falconKey = await demos.connectWallet(process.env.DEMOS_MNEMONIC, {
+        algorithm: "falcon",
+        dual_sign: true,
+    })
+
+    console.log("signing with:", demos.algorithm)
+    console.log("falcon public key, hex characters:", falconKey.length)
+    console.log("address:", await demos.getEd25519Address())
+    ```
+
+    *Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.*
+
+    You can send funds only to an address: `0x` and 64 hex characters. A post-quantum public key is not an address. To bind post-quantum keys to your account, see [Sign transactions with post-quantum keys](/sdk/post-quantum-cryptography).
+  </Step>
+
+  <Step title="Connect a service account from a key">
+    For a service that holds a fixed 32-byte secret instead of a phrase, use `connectWalletFromPrivateKey`. It takes 64 hex characters, with or without `0x`, and the same options as `connectWallet`.
+
+    ```javascript service-key.mjs
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const demos = new Demos()
+    const address = await demos.connectWalletFromPrivateKey(process.env.DEMOS_SERVICE_KEY)
+
+    console.log("address:", address)
+    ```
+
+    *Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.*
+
+    The SDK derives the keys from this secret the same way it derives them from a phrase. So the address is not the one another ed25519 tool shows for the same 32 bytes, and you cannot use this method to import a key from another wallet.
+  </Step>
+
+  <Step title="Read the keypairs">
+    `demos.crypto` holds the keypairs of this instance. `connectWallet` creates the ed25519 keypair, and also the `falcon` or `ml-dsa` keypair when you choose one. To get another algorithm's keypair from the same phrase, call `generateIdentity` and then `getIdentity`. `generateIdentity` resolves to `undefined`.
+
+    ```javascript keypairs.mjs
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const demos = new Demos()
+    await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+    // generateIdentity resolves to undefined; read the keypair with getIdentity.
+    await demos.crypto.generateIdentity("falcon")
+    const falcon = await demos.crypto.getIdentity("falcon")
+
+    // falcon.privateKey is secret: never print or log it.
+    console.log("falcon public key, bytes:", falcon.publicKey.length)
+    ```
+
+    *Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.*
+
+    `getIdentity("ed25519")` returns `{ publicKey, privateKey }`. Each `Demos` instance has its own key store. It is separate from the default `ucrypto` instance exported by `@kynesyslabs/demosdk/encryption`.
+  </Step>
+
+  <Step title="Sign and verify a message">
+    `signMessage(message, options)` returns `{ type, data }`: the algorithm and the hex signature. `verifyMessage(message, signature, publicKey, options)` returns `true` or `false`.
+
+    - By default the signature covers the message bytes as they are.
+    - With `{ personal: true }` it covers a prefixed form, `\x19Demos Signed Message:\n<byte length><message>`. Use it for any message another party asks you to sign. The message must be valid UTF-8.
+    - The verifier must pass the same `personal` flag, and `algorithm: signature.type`. A signature made with `personal: true` does not verify without the flag, and the other way round.
+    - By default `signMessage` refuses a message that has the form of a transaction's signed data or of another message the protocol acts on: 64 hex characters; text that starts with `demos-tx:v1:`, `demos-l2ps:v1:`, `l2ps-settlement:`, `l2ps-im:`, `dacs-` or `demos-web2:`; or the text `dw2p`. `{ personal: true }` signs it in the prefixed form. `{ raw: true }` signs the bare bytes; use it only for a protocol message you built yourself.
+    - With `ed25519` and `falcon`, a `Buffer` message must be valid UTF-8, with or without `personal`. Sign binary data as a hex or base64 string.
+
+    ```javascript sign-message.mjs
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const demos = new Demos()
+    const publicKey = await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+    const message = "Sign in to example.org, request 4f9c2a"
+    const signature = await demos.signMessage(message, { personal: true })
+
+    const verified = await demos.verifyMessage(message, signature.data, publicKey, {
+        algorithm: signature.type,
+        personal: true,
+    })
+    console.log("verified:", verified)
+    ```
+
+    *Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.*
+
+    With `falcon` or `ml-dsa`, verify against that algorithm's public key (the value `connectWallet` returned), not the address.
+  </Step>
+
+  <Step title="Connect to a node before you sign transactions">
+    `connect(rpc)` makes one GET request (120 s deadline, 1 MiB reply limit) and throws unless the node answers HTTP 200. Pass `expectedChainId` for the network before signing: `connect(rpc, { expectedChainId })`. `connect` does not read the network rules. Signing does: it reads the head block height (stored in the transaction as `reference_block`) and the network information. Without a connected node, signing throws. Call `connect` before you build any transaction.
+
+    ```javascript connect-first.mjs
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+    console.log("connected:", demos.connected)
+    console.log("address:", demos.getAddress())
+    ```
+
+    *Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.20.0 and 22.23.3 against a local mock RPC (no public network), 2026-12-14.*
+
+    To do both in one call:
+
+    - `await new Demos().start(rpc, phrase, options, connectOptions)` connects and loads the wallet on a new instance, and returns it. `connectOptions` is passed to `connect`, for example `{ expectedChainId }`.
+    - `await Demos.start(rpc, phrase, options, connectOptions)` does the same on the shared instance `Demos.instance`. Every caller of `Demos.start` in your process gets that same instance and wallet. Use `new Demos()` when you need separate wallets.
+  </Step>
+
+  <Step title="Disconnect">
+    `disconnect()` forgets the RPC URL and removes the instance's key store. The instance cannot load a wallet again: `connectWallet` on it throws. Create a new `Demos` instance instead.
+
+    ```javascript disconnect.mjs
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    let demos = new Demos()
+    const first = await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+    demos.disconnect()
+
+    // The old instance has no key store left. Create a new one.
+    demos = new Demos()
+    const again = await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+    console.log("same address:", first === again)
+    ```
+
+    *Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.*
+  </Step>
+</Steps>
+
+## How the keys are derived
+
+The SDK hashes the phrase text with SHA3-512. The digest, written as 128 hex characters, is the 128-byte master seed. From the master seed, HKDF-SHA256 (salt `master seed`, info set to the algorithm name) gives a separate seed for each algorithm, and each keypair is derived from its seed. `connectWalletFromPrivateKey` puts its 32-byte secret through the same steps.
+
+```mermaid
+flowchart LR
+    P["Recovery phrase (text)"] --> H["SHA3-512"]
+    K["32-byte secret<br/>connectWalletFromPrivateKey"] --> H
+    H --> M["Master seed<br/>digest as 128 hex characters"]
+    M --> D["HKDF-SHA256<br/>salt: master seed<br/>info: algorithm name"]
+    D --> E["ed25519 keypair<br/>your address"]
+    D --> F["falcon keypair"]
+    D --> L["ml-dsa keypair"]
+```
+
+## Check it worked
+
+Run `connect-wallet.mjs` twice with the same `DEMOS_MNEMONIC`. Both runs print the same line `address: 0x…` with 64 hex characters after `0x`, and `algorithm: ed25519`.
+
+## If it fails
+
+| Error text | Cause | Fix |
+|---|---|---|
+| ``Master seed is required. Use `demos.newMnemonic()` to generate a new mnemonic.`` | The phrase is empty or undefined, for example `DEMOS_MNEMONIC` is not set. | Set the variable. |
+| `Invalid recovery phrase: not a valid English BIP-39 mnemonic. …` | A word is misspelt or capitalised, words are separated by more than one space, or the checksum is wrong. | Type the phrase in lowercase with single spaces. |
+| `Invalid recovery phrase: it contains non-canonical characters …` | Full-width letters or ideographic spaces. | Type the phrase in plain ASCII. |
+| `Invalid mnemonic` | The string is 128 hex characters, not a phrase. | Pass the phrase. |
+| `Invalid master seed: must be a string or a Uint8Array` | Another type was passed. | Pass the phrase string. |
+| `connectWalletFromPrivateKey: expected a 32-byte key as 64 hex chars (optionally 0x-prefixed).` | The key is not 64 hex characters. | Pass 32 bytes as hex. |
+| `[REQUIRED] Wallet not connected` | `getAddress` or a signing call before `connectWallet`. | Call `connectWallet` first. |
+| `Cannot read properties of null (reading 'generateIdentity')` | `connectWallet` on an instance after `disconnect()`. | Create a new `Demos` instance. |
+| `Refusing to sign a message that is a transaction's signing preimage or another protocol message: …` | The message has the form of a transaction's signed data or of another protocol message. | Sign with `{ personal: true }`. |
+| `A personal message must be valid UTF-8; sign binary data as a hex or base64 string` | Binary data passed with `personal: true`. | Encode it as hex or base64 first. |
+| `ed25519 signing covers UTF-8 text only: …` or `falcon signing covers UTF-8 text only: …` | Binary data that is not valid UTF-8, signed with `ed25519` or `falcon`. | Encode it as hex or base64 first. |
+| `verifyMessage` returns `false` | The `personal` flag differs between signer and verifier, or the public key is wrong. | Pass the same flags and the signer's public key. |
+| `"options.signature" must have a byte length of 64` | A `falcon` or `ml-dsa` signature checked as ed25519. | Pass `algorithm: signature.type`. |
+| `Invalid To address: …` | The recipient is not `0x` and 64 hex characters. | Send to an address. |
+| `NetworkInfoUnavailableError` or `sign: the node returned no valid block height, …` | Signing without a connected node or when no node answers (the first), or the node answered without a valid height (the second). | Call `connect` first. See [SDK errors](/sdk/errors). |
+| `connect: the node answered HTTP <status>, so the connection was not established` | The URL answered, but not with HTTP 200. | Check the URL, or use another node. |
+| `connect: expectedChainId must be a non-negative integer` | `expectedChainId` was negative, fractional or not a number. | Pass the chain id as a non-negative integer. |
+| ``sign: the node reported chainId <id>, which does not match expectedChainId <id> pinned at connect. Nothing was signed.`` | `connect` pinned a chain id and the node reports another. | Connect to a node on the chain you pinned. |
+| ``sign: signatureDomain is active but the node reported chainId <value>, which is not a non-negative integer. Nothing was signed.`` | The node's chain id is missing or invalid, and signatures are bound to a chain. | Use another node. |
+| ``sign: the node reports signatureDomain inactive, so a signature would not carry the expectedChainId <id> pinned at connect. Nothing was signed.`` | `connect` pinned a chain id, and the node reports that signatures are not bound to a chain. | Connect to a node on the chain you pinned. |
+
+## Related pages
+
+- [SDK errors](/sdk/errors)
+- [Send DEM](/sdk/transactions/send)
+- [Post-quantum cryptography](/sdk/post-quantum-cryptography)
+- [Networks and endpoints](/concepts/networks-and-endpoints)
+- [WebSDK reference](/sdk/reference/websdk)

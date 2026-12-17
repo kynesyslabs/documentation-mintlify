@@ -1,0 +1,174 @@
+---
+title: "Configure the node"
+description: "Set up a Demos node's .env file, the values that must match on every validator, the identity and peer list files, and the ports to open."
+icon: "gear"
+---
+
+A node reads its settings from environment variables. Under Docker Compose they come from the `.env` file in the root of the node checkout, through `docker-compose.yml`. This page covers the settings every operator touches. The full list of variables is in [Environment variables](/reference/environment-variables).
+
+## Before you start
+
+- **Install.** The signed release image, run with Docker Compose. See [Install with Docker](/operators/install-docker).
+- **Ref.** Use the `.env.example` of the release you run. Its variables and defaults change between releases.
+- **Validator or not.** Validators on mainnet copy a fixed parameter sheet (step 3).
+
+## Steps
+
+<Steps>
+  <Step title="Create .env from the template">
+    From the root of the node checkout:
+
+    ```bash
+    cp .env.example .env
+    chmod 600 .env
+    ```
+
+    Set the node image to the released one. `IMAGE_TAG` is the tag and digest from the release's `checksums.txt`:
+
+    ```env
+    IMAGE_NAME=ghcr.io/kynesyslabs/node
+    IMAGE_TAG=vX.Y.Z@sha256:<digest>
+    ```
+
+    The template's defaults, `demos-node` and `local`, name an image built on the host.
+  </Step>
+
+  <Step title="Know which values reach the node">
+    Compose passes a variable to the node only when `docker-compose.yml` lists it in the node's `environment:`. A value in `.env` that the file does not list has no effect.
+
+    Compose sets these five to fixed values, whatever `.env` says:
+
+    | Variable | Value set by `docker-compose.yml` |
+    |---|---|
+    | `PG_HOST` | `postgres` |
+    | `PG_PORT` | `5432` |
+    | `TLSNOTARY_HOST` | `tlsnotary` |
+    | `METRICS_HOST` | `0.0.0.0` (inside the container; `METRICS_BIND` picks the host interface, default `127.0.0.1`) |
+    | `METRICS_PORT` | `9090` (inside the container; `METRICS_HOST_PORT` picks the host port, default `9090`) |
+
+    Leave `PG_HOST=postgres` and `TLSNOTARY_HOST=tlsnotary` in `.env` as shipped.
+  </Step>
+
+  <Step title="Set the chain-wide values">
+    These values must be the same on every validator of a network. A node with a different value accepts or rejects blocks and transactions that the others do not.
+
+    | Variable | Mainnet value |
+    |---|---|
+    | `CONSENSUS_TIME` | `10` (seconds) |
+    | `BLOCK_TIMESTAMP_MIN_DELTA` | `1` |
+    | `BLOCK_TIMESTAMP_TOLERANCE` | `60` |
+    | `NETWORK_FEE`, `RPC_FEE`, `BURN_FEE` | `1`, `1`, `1` |
+    | `RPC_FEE_PERCENT` | `10` |
+    | `MIN_VALIDATOR_STAKE` | `1000000000000` (OS, which is 1000 DEM; testnet DEM on the beta mainnet) |
+    | `ZK_ATTESTATION_POINTS` | `10` |
+
+    A mainnet validator copies every line of `docs/mainnet/parameters.env` into `.env`, and changes none of them. The sheet also sets `PROD=true`, `DEMOS_REQUIRE_VALIDATORS=true` and `FORK_SCHEDULE_MISMATCH_POLICY=abstain`. `./scripts/node-doctor --production` fails on any value that differs from the sheet.
+
+    How fees are charged is on [Fees and units](/concepts/fees-and-units).
+  </Step>
+
+  <Step title="Set up the identity file">
+    The key lives in the file named by `IDENTITY_FILE` (`.demos_identity` in `.env.example`). It is kept in the `demos_node_state` volume.
+
+    - Without `PROD=true`, the node creates a new key on its first start if the file does not exist.
+    - With `PROD=true`, the node never creates a key. A missing file stops it with:
+
+      ```text
+      identity file .demos_identity does not exist; refusing to generate a new key in production. On a validator a missing key usually means the state volume is not mounted. Set DEMOS_GENERATE_IDENTITY=true only to create a brand-new identity on purpose
+      ```
+
+    At every start the node writes its public key to a file named `publickey_<algorithm>_<hex>`, for example `publickey_ed25519_<hex>`.
+
+    Back up the key together with its signing state: see [Back up and restore a node](/operators/backup-and-restore).
+  </Step>
+
+  <Step title="Fill in the peer list">
+    The peer list, `demos_peerlist.json`, is kept in the `demos_node_state` volume. It maps the public key of each known peer to that peer's full `EXPOSED_URL`, port included:
+
+    ```json
+    {
+      "0x<peer public key>": "http://<peer host>:53550"
+    }
+    ```
+
+    On a new node the file holds no other peer. Write the peers into the volume before the first start. Use the keys and URLs the release announcement lists. Leave your own key and URL out: the node adds itself. On a validator network, list every other validator.
+
+    Run this from the checkout. The first command reads this install's volume name and the Postgres image that `docker-compose.yml` pins, whose `cp` the copy uses:
+
+    ```bash
+    STATE_VOLUME=$(docker compose config --format json |
+      python3 -c 'import json,sys; print(json.load(sys.stdin)["volumes"]["node_state"]["name"])')
+    SUFFIX=${STATE_VOLUME#demos_node_state}                         # INSTANCE_SUFFIX, empty by default
+    HELPER_IMAGE=$(docker compose config --images | grep '^postgres:')
+
+    install -d -m 700 "$HOME/demos-peers$SUFFIX"
+    cat > "$HOME/demos-peers$SUFFIX/demos_peerlist.json" <<EOF
+    {"0x<peer 1 public key>": "<peer 1 EXPOSED_URL>",
+     "0x<peer 2 public key>": "<peer 2 EXPOSED_URL>"}
+    EOF
+
+    docker compose create --no-build node &&
+    docker run --rm --entrypoint sh \
+      -v "$STATE_VOLUME":/state \
+      -v "$HOME/demos-peers$SUFFIX/demos_peerlist.json":/seed/demos_peerlist.json:ro \
+      "$HELPER_IMAGE" -c 'cp /seed/demos_peerlist.json /state/ && chown 1000:1000 /state /state/demos_peerlist.json'
+    ```
+
+    The node keeps the peers it learns in memory and does not write them back to the file, so keep at least one reachable validator in it.
+
+    With no usable peer, the node logs `[BOOTSTRAP] No usable peers in demos_peerlist.json` and starts in dormant mode: it does not sync and makes no blocks, and [`/health`](/operators/health-and-readiness) reports `status: dormant`. Add the public key and URL of a validator of the network you join, then restart the node.
+
+    A node started alone does not make blocks. For a local chain that makes blocks, use the devnet in `testing/devnet` of the node repository.
+  </Step>
+
+  <Step title="Set the monitoring values">
+    - The node's metrics endpoint is published on the host's `127.0.0.1` unless you set `METRICS_BIND` (step 2).
+    - `GRAFANA_ADMIN_PASSWORD` is empty in `.env.example` and you must set it when the `monitoring` profile runs. Grafana does not start while it is empty or `demos`.
+  </Step>
+
+  <Step title="Open the firewall">
+    Open these ports inbound, or the ones you set instead:
+
+    | Port | Service |
+    |---|---|
+    | 53550 | Node RPC (`RPC_PORT`) |
+    | 53551 | OmniProtocol |
+    | 9095 | Gossip |
+
+    Port 7047 is the TLSNotary notary. Compose publishes it on `TLSNOTARY_BIND`, every interface by default, whenever the `tlsnotary` profile is on. Open it only on a host that serves a notary to clients directly. On a mainnet validator, `./scripts/node-doctor --production` fails when a notary container is published on an address other than loopback. To run no notary, remove `tlsnotary` from `COMPOSE_PROFILES` and set `TLSNOTARY_ENABLED=false`. To keep it on loopback only, set `TLSNOTARY_BIND=127.0.0.1`.
+
+    Do not open these to the internet: 9090 (node metrics), 9091 (Prometheus), 3000 (Grafana). Compose does not publish Postgres on the host. The full list is on [Ports and exposure](/reference/ports-and-exposure).
+  </Step>
+</Steps>
+
+## Check it worked
+
+Start the node, then ask it for its version and public key:
+
+```bash
+curl -s http://localhost:53550/version
+curl -s http://localhost:53550/publickey
+```
+
+The first answer is a JSON object with `version` and `commit`. The second is your node's public key as a JSON string, the same `<hex>` as in the `publickey_*` file name. Use your `RPC_PORT` if you changed it.
+
+Check the value the container got, not `.env`. For example, for `RPC_PORT`:
+
+```bash
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q node)" | grep '^RPC_PORT='
+```
+
+## If it fails
+
+- A value in `.env` has no effect: check that `docker-compose.yml` lists it for the node, and that it is not one of the five fixed values in step 2.
+- `identity file … does not exist; refusing to generate a new key in production`: check that the state volume is mounted. Restore the key from your backup. Do not create a new key unless you mean to start a new identity.
+- `[BOOTSTRAP] No usable peers`: fix `demos_peerlist.json` in the state volume (step 5).
+- Other refusals at start: see [Boot refusals](/reference/boot-refusals).
+
+## Related pages
+
+- [Node operator overview](/operators/overview)
+- [Environment variables](/reference/environment-variables)
+- [Ports and exposure](/reference/ports-and-exposure)
+- [Back up and restore a node](/operators/backup-and-restore)
+- [Health and readiness](/operators/health-and-readiness)

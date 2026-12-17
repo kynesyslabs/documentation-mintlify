@@ -1,0 +1,179 @@
+---
+title: "Network rules and forks"
+description: "The fork schedule of the Demos network: every fork a node build after v1.0.0-rc.22 knows, which ones mainnet runs from block 0, how a node loads them, and how to read them from a node."
+icon: "code-branch"
+---
+
+Rule changes on Demos are forks. Each fork has a name and an activation height, and the heights are set in the network's genesis file. This page lists the forks that a node build after `v1.0.0-rc.22` knows and the mainnet schedule for each.
+
+## How a fork turns on
+
+A fork is active at block height `h` when its `activationHeight` is not `null` and `h >= activationHeight`. A fork with `activationHeight: null` is never active.
+
+- Activation depends on block height only, never on wall-clock time, so every node switches at the same block.
+- A node reads the heights from the `forks` section of its genesis file when it starts.
+- A fork name the node does not know, or a node that has not loaded its fork configuration, counts as inactive.
+- Forks decide rules at transaction admission, when a block is applied, in consensus, and between peers.
+
+### Forks the genesis does not declare
+
+A fork that the genesis file does not list takes the default from the node's code:
+
+| Fork | Default `activationHeight` |
+|---|---|
+| `osDenomination` | `0` |
+| `gasFeeSeparation` | `0`, with a treasury address fixed in the code |
+| `nonceEnforcement` | `0` |
+| Every other fork | `null` |
+
+An explicit `null` in the genesis turns a fork off. Because undeclared forks follow the code, a new node release can change the rules of a network whose genesis leaves a fork out. The mainnet genesis declares every fork that the release knows.
+
+## Mainnet schedule
+
+The mainnet genesis template in the node repository (`docs/mainnet/genesis.template.json`) declares all 60 forks. 55 are active from block 0. 5 have no activation height and are not active: `atomicWork`, `networkGovernance`, `canonicalSigners`, `l2psGate` and `tlsnDisabled`. Turning one of them on later is a schedule change that every validator applies at the same height.
+
+| Fork | Mainnet | What it does when active |
+|---|---|---|
+| `osDenomination` | 0 | Amounts on the wire are in OS (1 DEM = 1 000 000 000 OS). Balances and stakes are converted once. |
+| `gasFeeSeparation` | 0 | A native transaction's fee has a network part and an RPC part, credited to the burn and treasury accounts. |
+| `nonceEnforcement` | 0 | Admission refuses a nonce at or below the sender's confirmed nonce. |
+| `signatureDomain` | 0 | A transaction signature covers the chain id: the signed message is `demos-tx:v1:<chainId>:<hash>`. |
+| `web2ProofBinding` | 0 | A web2 identity proof signs `demos-web2:v1:<context>:<username>:<sender>`. |
+| `xmProofBinding` | 0 | A cross-chain identity proof signs `demos-xm:v1:<chain>:<address>:<sender>:<issuedAt>`. |
+| `tlsnProofEnforcement` | 0 | A TLSNotary identity claim needs a presentation the node verified. |
+| `atomicWork` | not active | Work edits apply all or nothing, with a receipt. While it is not active, Work edits are refused. |
+| `editBinding` | 0 | A transaction's edits must equal the ones the node rebuilds from its signed body, and act only on the sender's account. |
+| `nonceIntegrity` | 0 | A block applies each sender's nonces in exact order. A failed transaction still uses its nonce. |
+| `quorumParity` | 0 | Sync accepts a block only with the signatures of 2/3 + 1 of a full committee. |
+| `committeeBinding` | 0 | The committee for a block is drawn from chain data only, and only its members' signatures count. |
+| `commitLock` | 0 | Members prevote and precommit with the height and round in the signed message. A block carries one round's precommits. |
+| `finalityProofs` | 0 | A block commits its height, the result root of its parent's transactions and the hash of its parent's validator set. |
+| `unpinnedCommittee` | 0 | No key has a guaranteed committee seat. |
+| `identityCarryover` | 0 | Block 0 imports user data without balances. Imported identities get no first-link award. |
+| `stakeApplyChecks` | 0 | A DEM stake is debited from the balance and refunded once at exit. The minimum stake is checked on entry. |
+| `networkGovernance` | not active | Admits `networkUpgrade` and `networkUpgradeVote` transactions. While it is not active, both are refused. |
+| `txTypeAllowList` | 0 | Only the transaction types the node implements are admitted and applied. |
+| `instantMessagingBinding` | 0 | A fee-free `instantMessaging` transaction is applied only when a staked validator signed it. |
+| `genesisTxBinding` | 0 | A genesis transaction belongs to block 0 only. |
+| `nativeSendBinding` | 0 | A native send pays the recipient and the amount its signed body names. |
+| `feeBinding` | 0 | A native transaction's fee equals the network fee, checked at admission and when applied. |
+| `blockCaps` | 0 | A block takes a bounded number of transactions and bytes from the pool. |
+| `canonicalSigners` | not active | Block signatures are matched to the signer set by lowercase identity. |
+| `tokenStakingGate` | 0 | `validatorStake` and `validatorUnstake` are refused unless `tokenStaking` is active. |
+| `tokenStaking` | 0 | Admits `validatorStake` and `validatorUnstake`. |
+| `telegramSenderBinding` | 0 | A Telegram identity links only to the account that signed its challenge. |
+| `xmRemoveCanonical` | 0 | Removing a cross-chain identity finds it by the chain's canonical address form. |
+| `l2psSettlement` | 0 | An `l2psBatch` settles on every node through a proven net-change record. |
+| `l2psGate` | not active | Turns L2PS off: its transaction types are refused and its services do not start. |
+| `tlsnDisabled` | not active | Turns TLSNotary transactions off: `tlsn_request` and `tlsn_store` are refused before any fee. |
+| `storageFeeSettlement` | 0 | A storage program fee is split between the burn and treasury accounts, like a network fee. |
+| `referenceBlockRoom10` | 0 | A transaction's reference block may be up to 10 blocks behind the head (before the fork: 1). |
+| `nftValidatorGating` | 0 | A validator seat is backed by an allowlisted Solana node NFT, not by DEM. Seat transactions pay no fee. See [Validator seats](/operators/validator-seats). |
+| `executedTxsOnly` | 0 | A pooled transaction whose reference block expired, or whose nonce is already used, is dropped instead of recorded as failed. |
+| `tlsnVerified` | 0 | The node verifies TLSNotary presentations itself, against the notary keys in the genesis. |
+| `keylessWeb2Identity` | 0 | GitHub, Discord and X (Twitter) accounts link only through TLSNotary. |
+| `peerlistFloor` | 0 | Sets how many committee members must observe a validator before it enters a block's peerlist. |
+| `zkProofBudget` | 0 | A block checks at most 8 ZK attestation proofs. Attestations past that fail without a check and can be sent again. |
+| `zkEnrollmentBinding` | 0 | A ZK identity commitment is enrolled only from an account with a linked identity for its provider, once per account and provider. |
+| `releasedTxSet` | 0 | Committee members build the block from the ordered transaction list released for the round. |
+| `identityQuorum` | 0 | A block takes an identity transaction whose proof is checked at admission only when a quorum of the committee holds it. |
+| `l2psSettlementBinding` | 0 | A native transaction with L2PS settlement fields is accepted only through settlement. |
+| `secretaryPassOver` | 0 | Sets which committee member leads the next attempt at a height after an attempt ends without a block. |
+| `ed25519SmallOrderRefusal` | 0 | Transaction signatures by small-order ed25519 keys, or with an out-of-range `S`, do not verify in a block. |
+| `tlsnProofBudget` | 0 | A block checks at most 8 TLSNotary presentations. Transactions past that fail without a check and can be sent again. |
+| `zkCanonicalSignals` | 0 | A ZK attestation's public signals count only in canonical decimal form. |
+| `feePayerBinding` | 0 | A transaction's fee is charged to the account whose nonce it uses. |
+| `txShapeBinding` | 0 | A transaction's signed body must have the shape its rules read: `to` and `from` as strings, an `amount` key, an identity `context` that matches its method, and a bounded d402 payload. A d402 payment pays the network fee. |
+| `committeeEvidence` | 0 | Members check a round's merged peerlist against the signed member reports it was tallied from, and follow the secretary that `secretaryPassOver` names. |
+| `storageMetadataCap` | 0 | A Storage Program's metadata is at most 64 KiB, as sent and as stored. |
+| `uniformTxFee` | 0 | Every transaction that pays gas pays its `transaction_fee` (network fee plus RPC fee), as a native send does, instead of the SDK's flat gas charge. |
+| `mempoolBalanceCheck` | 0 | When the pool takes a transaction from a merge or from gossip, the fee payer must hold at least the transaction's signed debits plus its fee, on top of what its other pooled transactions debit. |
+| `seatHolderChallenge` | 0 | A `validatorChallenge` can show that a seat's NFT is now held by another owner or was burned. The node checks it against current Solana state. |
+| `l2psSubnetCap` | 0 | An account holds L2PS nonces in at most 32 subnets. A settlement batch that would start a 33rd fails. |
+| `canonicalTxAmounts` | 0 | After `osDenomination`, a transaction's amounts and fees must be canonical OS decimal strings, or `0`. |
+| `phaseReplySigning` | 0 | A committee member acts on its secretary's answer to a phase report (a refusal, a mismatch or a newer round) only when the secretary signed it. |
+| `l2psBatchSeats` | 0 | An L2PS settlement batch pays the L1 fee it carries, and a block takes no batch whose transfers are already settled. |
+| `telegramBotKeys` | 0 | A Telegram attestation counts only when one of the bot keys listed in the genesis signed it, never the account it links. |
+
+The repository devnet genesis (`testing/devnet/genesis.devnet.json`) runs different rules. It does not schedule `nftValidatorGating`, so its seats are DEM bonds, and it schedules `networkGovernance` at 0.
+
+## Read the schedule from a node
+
+The nodeCall `getNetworkInfo` takes no arguments and returns the schedule the node runs with. The reply has four top-level keys:
+
+| Key | Content |
+|---|---|
+| `forks` | One entry per fork: `activationHeight`, `activated` and `currentHeight`. The `gasFeeSeparation` entry also has `treasuryAddress`. |
+| `forkScheduleDigest` | A digest of the scheduled forks and the chain id. Peers compare it. |
+| `chainId` | The chain id from the genesis `properties.id`, or `null` when the genesis has none. |
+| `nodeVersion` | The node build: `name`, `version`, `commit`, `commitShort`, `commitMessage`, `branch`, `dirty`, `builtAt`. |
+
+- `currentHeight` is the node's latest block.
+- `activated` is computed at `currentHeight`, except for `signatureDomain`, `web2ProofBinding` and `xmProofBinding`. Those three answer for the next block (`currentHeight + 1`), because a wallet signs for the block its transaction will land in.
+- Before the node has loaded its fork configuration, the call answers with result `503` and `{"error": "STATE_NOT_READY", "message": "Fork configuration not loaded yet"}`.
+
+For how to call it from the SDK, see [Read the chain](/sdk/read-the-chain).
+
+## When the schedule differs between nodes
+
+Each node compares its `forkScheduleDigest` with the connected validators every 100 blocks. Within 50 blocks of the next scheduled activation height, it compares every 10 blocks.
+
+What it does with a difference depends on `FORK_SCHEDULE_MISMATCH_POLICY`:
+
+| Policy | Behaviour |
+|---|---|
+| `abstain` (default) | Within 50 blocks of a scheduled fork, the node skips consensus rounds when at least half of the staked validator set answers with a different schedule. It keeps syncing, and it takes part again once fewer than half differ. Outside that window it only logs the difference. |
+| `warn` | The node only logs the difference. Use it on devnets and test networks only. |
+
+Two differences count at any height, not only near a scheduled fork: a different `gasFeeSeparation` treasury while both nodes apply the fork, and a different activation height for a fork that either node already applies.
+
+A node with `DEMOS_REQUIRE_VALIDATORS=true`, as on mainnet, refuses to start with `warn`:
+
+```text
+[config] FORK_SCHEDULE_MISMATCH_POLICY=warn is for devnets and testnets; a mainnet validator (DEMOS_REQUIRE_VALIDATORS=true) runs abstain
+```
+
+Any value other than `abstain` or `warn` also stops the node.
+
+## Boot refusals from the fork loader
+
+The node checks the `forks` section when it starts and refuses to start on these problems. Each message starts with `[FORKS]`.
+
+| Problem | Message |
+|---|---|
+| The genesis schedules a fork this release does not know | `Genesis schedules fork "<name>" at <height>, which this build does not know; run a build that implements it` |
+| An `activationHeight` that is not a non-negative integer or `null` | `Genesis fork "<name>".activationHeight must be a non-negative integer or null, got: <value>` |
+| `signatureDomain` is scheduled but the genesis has no `properties.id` | `signatureDomain is scheduled but genesis properties.id is missing; the signature preimage needs the chain id` |
+| `properties.id` is not an integer | `genesis properties.id must be an integer, got <value>` |
+| `commitLock` is scheduled before `committeeBinding`, or without it | `commitLock is scheduled at <h> but committeeBinding is not scheduled; commitLock needs the bound committee at every height it applies to` (or `scheduled only at <h>`) |
+| `atomicWork` is scheduled before `nonceEnforcement`, or without it | `atomicWork is scheduled at <h> but nonceEnforcement is not scheduled; Work edits need edit regeneration at every height they apply` (or `scheduled only at <h>`) |
+| `l2psSettlement` or `mempoolBalanceCheck` is scheduled before `releasedTxSet`, `blockCaps` or `nonceIntegrity`, or without one of them | `<name> is scheduled at <h> but <fork> is not scheduled` (or `scheduled only at <h>`) |
+| `committeeEvidence` is scheduled before `committeeBinding`, `peerlistFloor` or `secretaryPassOver`, or without one of them | `committeeEvidence is scheduled at <h> but <fork> is not scheduled` (or `scheduled only at <h>`) |
+| `gasFeeSeparation` is scheduled with the zero treasury address | `Genesis fork "gasFeeSeparation".treasuryAddress is the placeholder zero address but activationHeight=<h>. Replace the placeholder with the real treasury address before sealing genesis.` |
+| A `gasFeeSeparation` treasury that is not lowercase `0x` and 64 hex characters | A message that starts with `Genesis fork "gasFeeSeparation".treasuryAddress must match` and names the value it got |
+| `DEMOS_DISABLE_FORK_MACHINERY` is set on a chain id other than `1` or `1337` | `Refusing to boot: DEMOS_DISABLE_FORK_MACHINERY is set on chain id <id>; it is allowed only on the testnet and devnets (1, 1337). Unset it before restarting.` |
+
+A fork the release does not know is ignored with a warning when its `activationHeight` is `null`. That lets an older release read a genesis that declares a newer fork without scheduling it.
+
+`DEMOS_DISABLE_FORK_MACHINERY` is for rehearsals only: it makes the node ignore the `forks` section. Never set it on a node that joins a network.
+
+All boot refusals are listed in [Boot refusals](/reference/boot-refusals).
+
+## The `osDenomination` conversion
+
+When `osDenomination` becomes active at a block, the node converts stored amounts from DEM to OS once:
+
+- `gcr_main.balance` is multiplied by 1 000 000 000.
+- `validators.staked_amount` is multiplied by 1 000 000 000.
+
+The conversion runs inside the database transaction that stores the block. If it fails, the block is not stored either. The node records the conversion in the `fork_state` table and never runs it twice.
+
+On mainnet the starting state is already in OS. Block 0 records the conversion as done and converts nothing.
+
+## Related pages
+
+- [Fees and units](/concepts/fees-and-units): what `gasFeeSeparation`, `feeBinding`, `uniformTxFee` and `storageFeeSettlement` charge.
+- [Validator seats](/operators/validator-seats): `nftValidatorGating`, `tokenStaking` and the committee floor.
+- [Network time](/protocol/network-time): block timestamp rules under `committeeBinding`.
+- [Read the chain](/sdk/read-the-chain): calling `getNetworkInfo` from the SDK.
+- [Boot refusals](/reference/boot-refusals): every reason a node refuses to start.

@@ -1,0 +1,270 @@
+---
+title: "Join a network"
+description: "Start a Docker node on a network's published genesis and snapshot, with the genesis pins and the network's parameter sheet set."
+icon: "network-wired"
+---
+
+This page starts a node from the signed release image on a network that has published its genesis. At the end your node runs on the network's block 0 and syncs from its peers.
+
+A node does not join a network by itself, and it has no single-validator mode. The genesis bundled in the image has the mainnet chain id `8587492` and declares no snapshot, so the image does not start on its own files. You give it the network's files and the values that pin them. For a chain on your own machine, use the [local devnet](/operators/local-devnet).
+
+## Before you start
+
+- **Install path.** Docker Compose with the released image, started with `--no-build`. You have a checkout of the network's signed release tag and a `.env` that names the released image by tag and digest, as in [Install with Docker](/operators/install-docker). Run every command below from that checkout.
+- **First start.** These steps are for an install whose database is empty. To move an existing install to a reissued genesis, see [After the genesis is reissued](#after-the-genesis-is-reissued).
+- **Host tools.** `sha256sum`, `tar` and `python3` (the host check in step 6 uses it).
+- **From the network** (its release announcement), before you begin:
+
+  | What | Used in |
+  |---|---|
+  | `genesis.json`, `snapshot.tar` and `SHA256SUMS` | step 1 |
+  | Genesis file sha256 and snapshot manifest sha256 | step 1 |
+  | Genesis hash, genesis block hash (block 0), fork schedule digest and chain id | step 3 |
+  | Peer list: each peer's public key and full URL, port included | step 5 |
+
+- **Validators only.** Your key is in the network's genesis, with the URL you gave as its `connection_url`.
+
+<Warning>
+Use the files exactly as published. Do not edit, reformat or regenerate them: a changed URL or key order builds a different block 0, and that node cannot join. Do not use `GET /genesis` on a running node to get a genesis: it returns the genesis data stored in that node's block 0, not the published file, and it carries no snapshot.
+</Warning>
+
+## Steps
+
+<Steps>
+<Step title="Put the release files on the host and check them">
+Keep them in `mainnet/` inside the checkout. Git ignores that directory.
+
+```bash
+mkdir -p mainnet
+# copy genesis.json, snapshot.tar and SHA256SUMS from the announcement into mainnet/
+(cd mainnet && sha256sum -c SHA256SUMS)
+sha256sum mainnet/genesis.json
+tar -xf mainnet/snapshot.tar -C mainnet
+sha256sum mainnet/snapshot/manifest.json
+```
+
+`sha256sum -c` must print `OK` for every file. The `genesis.json` sha256 must equal the published genesis file sha256, and the `manifest.json` sha256 must equal the published snapshot manifest sha256. `SHA256SUMS` travels with the files, so it only shows they arrived intact; the published values show they are the right files.
+
+The archive unpacks to `mainnet/snapshot/`. If it unpacks elsewhere, use that directory in place of `mainnet/snapshot` below.
+</Step>
+
+<Step title="Mount the files read-only">
+Create `docker-compose.override.yml` in the checkout. Compose reads it automatically, and git ignores it.
+
+```yaml
+services:
+  node:
+    volumes:
+      - ./mainnet/genesis.json:/app/data/genesis.json:ro
+      - ./mainnet/snapshot:/app/mainnet-snapshot:ro
+    environment:
+      DEMOS_SNAPSHOT_DIR: /app/mainnet-snapshot
+```
+
+The genesis file replaces the one in the image at `/app/data/genesis.json`. `DEMOS_SNAPSHOT_DIR` tells the node where the snapshot is.
+
+The files must exist before you run any `docker compose` command: Docker creates an empty directory in place of a missing bind-mounted file.
+
+If `.env` sets `COMPOSE_FILE` (for example `docker-compose.yml:docker-compose.proxy.yml` for the `proxy` profile), compose no longer reads `docker-compose.override.yml` by itself. Add it to the end of the list: `COMPOSE_FILE=docker-compose.yml:docker-compose.proxy.yml:docker-compose.override.yml`.
+</Step>
+
+<Step title="Print the pins with the image and compare them">
+The released image carries the script that computes the values the network publishes.
+
+```bash
+docker compose pull node
+docker compose run --rm --no-deps node bun scripts/genesis-hash.ts \
+  --genesis /app/data/genesis.json --snapshot /app/mainnet-snapshot
+```
+
+The script must exit 0 and print no `problem:` line. Compare four lines with the announcement:
+
+| Printed | Must equal |
+|---|---|
+| `EXPECTED_GENESIS_HASH=...` | the genesis hash |
+| `EXPECTED_GENESIS_BLOCK_HASH=...` | the genesis block hash |
+| `fork schedule digest: ... (chain id N)` | the fork schedule digest and chain id |
+| `snapshot manifest sha256: ...` | the snapshot manifest sha256 |
+
+A `problem:` line names what a node would refuse in these files, or why the network could never produce blocks on them. Report it to the network's operators; do not start the node.
+</Step>
+
+<Step title="Set the pins and the network's parameters in .env">
+Copy the two `EXPECTED_...` lines from step 3 into `.env`:
+
+```env
+EXPECTED_GENESIS_HASH=<the value printed in step 3>
+EXPECTED_GENESIS_BLOCK_HASH=<the value printed in step 3>
+```
+
+Then add the network's parameter sheet from the release tag. On mainnet that is `docs/mainnet/parameters.env`:
+
+```bash
+cat docs/mainnet/parameters.env >> .env
+```
+
+The sheet sets `PROD=true`, `DEMOS_REQUIRE_VALIDATORS=true`, `FORK_SCHEDULE_MISMATCH_POLICY=abstain` and the chain-wide values every validator runs with the same value (block timing, fees, stake floor). When `.env` names a key twice, the later line wins, so the sheet overrides the `PROD=false` that `.env.example` ships with. Do not change the sheet's values.
+
+What each value does:
+
+- `EXPECTED_GENESIS_HASH`: the hash of the genesis data. With an empty database the node checks the mounted genesis file against it before it writes block 0; with an existing database it checks the stored block 0. A node on a chain id that is not a test network's (anything but `1` and `1337`) refuses to start without it.
+- `EXPECTED_GENESIS_BLOCK_HASH`: the hash of block 0 itself. The genesis hash leaves out the validators' `connection_url` and the key order of the file; block 0 does not. With this pin the node refuses to write or run on any other block 0.
+- `PROD=true` and `DEMOS_REQUIRE_VALIDATORS=true`: a node on a chain id that is not a test network's refuses to start without either.
+- `FORK_SCHEDULE_MISMATCH_POLICY=abstain`: when a peer reports another fork schedule in the 50 blocks before a scheduled fork, the node skips consensus rounds until the schedules agree. The node refuses `warn` together with `DEMOS_REQUIRE_VALIDATORS=true`.
+
+Leave `DEMOS_ALLOW_UNPINNED_GENESIS` unset. On a chain id that is not a test network's the node refuses to start while it is set, even with a pin.
+
+Set `EXPOSED_URL` to the URL peers reach your node's RPC at. A validator uses exactly the `connection_url` the genesis lists for its key.
+</Step>
+
+<Step title="Seed the peer list">
+A new node knows no peer. Without one it stays dormant and produces no blocks. Write the network's peers into the node's state volume before the first start.
+
+The file maps each peer's public key to its full URL, port included:
+
+```json
+{
+  "0x<peer 1 public key>": "http://<peer 1 host>:53550",
+  "0x<peer 2 public key>": "http://<peer 2 host>:53550"
+}
+```
+
+Take the keys and URLs from the announcement. Leave out your own key and URL: the node adds itself, and it refuses to boot when a listed URL answers with its own identity. On a validator network, list every other validator. The node keeps the peers it learns in memory and does not write them back, so keep at least one reachable peer in this file.
+
+With `PROD=true` the node contacts a peer only at a public address. It skips a peer whose URL names a private, loopback or link-local IP address, or whose host name resolves to one.
+
+Save it outside the checkout, for example as `$HOME/demos-peers/demos_peerlist.json`, then copy it into the state volume. The node runs as uid 1000, so the file must belong to that user:
+
+```bash
+STATE_VOLUME=demos_node_state          # add your INSTANCE_SUFFIX if you set one
+HELPER_IMAGE=$(docker compose config --images | grep '^postgres:')
+docker compose create --no-build node
+docker run --rm --entrypoint sh \
+  -v "$STATE_VOLUME":/state \
+  -v "$HOME/demos-peers/demos_peerlist.json":/seed/demos_peerlist.json:ro \
+  "$HELPER_IMAGE" -c 'cp /seed/demos_peerlist.json /state/ && chown 1000:1000 /state /state/demos_peerlist.json'
+```
+
+`docker compose create` makes the install's volumes. `HELPER_IMAGE` is the Postgres image the compose file pins by digest, so no unpinned image touches the volume.
+
+With `PROD=true` the node never creates a key by itself: a missing identity file stops it. Put your key in the same state volume before the first start, as in [Install with Docker](/operators/install-docker).
+</Step>
+
+<Step title="Check the host">
+```bash
+./scripts/node-doctor --production --env-from compose
+```
+
+It prints one `PASS`, `WARN` or `FAIL` line per item and exits 1 on any `FAIL`. It reads the values the node container will get from `docker compose config`, so `.env` and the override must be in place. It checks the parameter sheet, the genesis pins, the mounted genesis file and the clock, among other items. Fix every `FAIL` and read every `WARN` before you start.
+</Step>
+
+<Step title="Create the database schema and start">
+```bash
+docker compose up -d --wait postgres &&
+docker compose run --rm --no-deps --name demos-migrate node bun run migration:run &&
+docker compose up -d --no-build
+```
+
+The node does not create or migrate its database at boot, so the one-off `migration:run` comes first. `--no-build` keeps compose from building an image locally, so the node runs the released image. The `&&` stops the chain at the first failure. The first start imports the snapshot and writes block 0 before the RPC answers.
+</Step>
+</Steps>
+
+## Check it worked
+
+On the first start the node logs both pin checks:
+
+```bash
+docker compose logs node | grep -E '\[GENESIS\] (data/genesis.json matches|Block 0 matches)'
+```
+
+```text
+[GENESIS] data/genesis.json matches EXPECTED_GENESIS_HASH <your pin>
+[GENESIS] Block 0 matches EXPECTED_GENESIS_BLOCK_HASH <your pin>
+```
+
+Then ask for readiness. Use the `RPC_PORT` from `.env` (53550 by default):
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:53550/health
+```
+
+It prints `200` once the node has booted, is synced and has peers. Until then it prints `503`, and the JSON body lists the reasons in `not_ready` (`booting`, `not_synced`, `dormant` or `failing`). `/health/live` answers `200` in all of these states except `failing`; the container health check uses it.
+
+## If it fails
+
+The node checks the pins before it writes or signs anything. A refusal stops it with exit code 1, logs `[GENESIS] Refusing to boot: <reason>`, and leaves the database as it was.
+
+| Log text | Cause and fix |
+|---|---|
+| `EXPECTED_GENESIS_HASH is not set and the genesis has chain id 8587492, which is not a test network's. A node on it must pin the published genesis hash` | No pin. Do step 4. |
+| `PROD is not true and the genesis has chain id 8587492, ...` | Add the parameter sheet (step 4). |
+| `DEMOS_REQUIRE_VALIDATORS is not true and the genesis has chain id 8587492, ...` | Add the parameter sheet (step 4). |
+| `DEMOS_ALLOW_UNPINNED_GENESIS is set and the genesis has chain id 8587492, ...` | Remove `DEMOS_ALLOW_UNPINNED_GENESIS` from `.env`. |
+| `data/genesis.json hashes to <hash>, EXPECTED_GENESIS_HASH is <pin>` | The mounted file is not the published one, or the pin is wrong. Repeat steps 1 to 4. |
+| `block 0 built from data/genesis.json hashes to <hash>, EXPECTED_GENESIS_BLOCK_HASH is <pin>` | Same as above, for block 0. |
+| `a snapshot is present but the pinned genesis does not declare snapshot.manifestSha256, so nothing binds it` | The node reads the genesis bundled in the image. Check the override of step 2. |
+| `snapshot manifest hashes to <hash>, genesis declares <hash>` | `DEMOS_SNAPSHOT_DIR` points at another snapshot. Check step 1 and the override. |
+| `genesis declares a snapshot but no snapshot manifest was found (data/snapshot, or DEMOS_SNAPSHOT_DIR)` | The snapshot is not mounted, or it unpacked to another directory. |
+| `the genesis in this database hashes to <hash>, EXPECTED_GENESIS_HASH is <pin>; this database belongs to another chain` | The database holds another chain. See [After the genesis is reissued](#after-the-genesis-is-reissued). |
+| `[config] FORK_SCHEDULE_MISMATCH_POLICY=warn is for devnets and testnets; a mainnet validator (DEMOS_REQUIRE_VALIDATORS=true) runs abstain` | Set `FORK_SCHEDULE_MISMATCH_POLICY=abstain`. |
+| `identity file <path> does not exist; refusing to generate a new key in production. ...` | The key is not in the state volume. See step 5. |
+| `[BOOT] DORMANT MODE: peer list empty; ...` | No usable peer. Seed the peer list (step 5). |
+
+A peer on another genesis does not stop your node. The node logs one of these lines, drops that peer and tries the next one:
+
+```text
+[Hello Peer Listener] <peer key> @ <peer url> is on another network (genesis <hash>, ours <hash>): refusing
+[fastSync] Genesis hash mismatch with peer <peer key>: ours=<hash> peer=<hash>, dropping it and trying next peer
+```
+
+If every peer is dropped, your peer list names nodes of another network. Replace it with the peers of the announcement.
+
+The node also remembers the fork schedule it last ran with. A restart whose genesis file adds, moves or removes a fork at or below the current height plus 50 blocks is refused, and the refusal prints a digest. If every operator agreed to that exact schedule, start once with `DEMOS_ACCEPT_FORK_SCHEDULE_DIGEST` set to that digest, then remove it from `.env`.
+
+All boot refusals are listed in [Boot refusals](/reference/boot-refusals).
+
+## After the genesis is reissued
+
+A reissued genesis (new published hashes) is a new chain. The stored block 0 no longer matches the new pins, so the node refuses to boot on its old database. Keep the state volume: it holds your key and its signing records. Remove only the database and data volumes.
+
+<Warning>
+Do not run `docker compose down -v` on a validator. It deletes every volume of the install, including the key and its signing state.
+</Warning>
+
+1. Stop the stack: `docker compose down` (without `-v`).
+2. Remove this install's database and data volumes. Their names are `demos_pgdata` and `demos_node_data`, each followed by your `INSTANCE_SUFFIX` when you set one:
+
+   ```bash
+   docker volume rm demos_pgdata demos_node_data
+   ```
+
+3. Replace the files in `mainnet/` with the new ones and repeat steps 1 to 4. Replace the two pins in `.env` with the new values.
+4. If the announcement lists new peers, repeat step 5.
+5. If your key signed blocks on the old chain, add `DEMOS_SIGNING_RECORD_REBIND=true` to `.env` for one start. With `PROD=true` the node otherwise refuses to sign, because its signing record belongs to the old genesis.
+6. Repeat steps 6 and 7. Once the node runs, remove `DEMOS_SIGNING_RECORD_REBIND` from `.env`.
+
+## What the genesis file holds
+
+You never write this file; the network publishes it. The fields help you read it and the logs.
+
+| Field | Content |
+|---|---|
+| `properties` | `id` (chain id), `name`, `currency`, `shardSize` (committee size, 3 to 100), and `sudoPubkey` (the key allowed to sign operator calls; optional) |
+| `mutables` | Values such as `minBlocksForValidationOnlineStatus` |
+| `forks` | Each fork's `activationHeight`: a block height, or `null` for not active. A few forks also carry their own settings, such as `treasuryAddress` on `gasFeeSeparation` |
+| `snapshot` | `manifestSha256`: the sha256 of the snapshot's `manifest.json` that this genesis binds |
+| `balances` | Starting balances as `[address, amount]` pairs, amounts in OS |
+| `timestamp` | Block 0 time in seconds, a positive integer string |
+| `status` | `confirmed` |
+| `validators` | One object per validator: `address`, `status`, `connection_url`, `staked_amount`, `first_seen`, `valid_at`; on a network with NFT-backed seats also `nft_mint`, `nft_owner`, `nft_proof_tx` |
+
+A fork missing from `forks` takes the default of the node build. Only `osDenomination`, `gasFeeSeparation` and `nonceEnforcement` default to height 0; all others default to `null`. A genesis with a chain id that is not a test network's must list every fork the build knows, or the node refuses to boot. Which forks are active on each network is in [Network rules](/protocol/network-rules).
+
+## Related pages
+
+- [Install with Docker](/operators/install-docker)
+- [Configure the node](/operators/configure)
+- [Environment variables](/reference/environment-variables)
+- [Boot refusals](/reference/boot-refusals)
+- [Validator seats](/operators/validator-seats)
+- [Run a local devnet](/operators/local-devnet)

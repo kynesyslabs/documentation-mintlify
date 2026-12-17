@@ -1,0 +1,188 @@
+---
+title: "Send DEM"
+description: "Sign a native DEM transfer, read the fee quote, broadcast it and wait for a block to include it."
+icon: "envelope-circle-check"
+---
+
+This page sends DEM from your wallet to another address with the SDK: sign, confirm, read the fee, broadcast and wait. Written for SDK 4.0.33 and a node build after `v1.0.0-rc.22`.
+
+## Before you start
+
+- **SDK and runtime.** `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.19.0 or later. See [Install and connect](/sdk/getting-started).
+- **Network.** Set `DEMOS_RPC` to the RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints). Transactions go to the RPC of a staked validator: any other production node refuses them with `NOT_A_VALIDATOR`.
+- **Wallet.** A throwaway wallet in `DEMOS_MNEMONIC`, funded with testnet DEM. See [Install and connect](/sdk/getting-started#steps) to create one.
+- **Cost.** The amount you send plus the transaction fee, both in testnet DEM. The fee rules are on [Fees and units](/concepts/fees-and-units). The script prints the quote before it sends.
+
+## Amounts
+
+Amounts go on the wire in OS: 1 DEM = 1 000 000 000 OS. Pass them as `bigint` OS. The `denomination` namespace converts:
+
+| Helper | Example | Result |
+|---|---|---|
+| `demToOs(dem)` | `demToOs("1.500000001")` | `1500000001n` |
+| `osToDem(os)` | `osToDem(1500000001n)` | `"1.500000001"` |
+| `formatDem(os)` | `formatDem(1500000001n)` | `"1.500000001 DEM"` |
+| `OS_PER_DEM`, `OS_DECIMALS` | | `1000000000n`, `9` |
+
+`demToOs` throws on more than 9 decimals and on negative amounts. `osToDem` writes whole amounts with one decimal, for example `"100.0"`. `pay()` still accepts a `number`, read as DEM; pass `bigint` OS in new code.
+
+## Steps
+
+<Steps>
+  <Step title="Connect and load the wallet">
+    ```javascript
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(mnemonic)
+    ```
+
+    Connect first: signing reads the chain head, the network rules and the fee parameters from the node.
+  </Step>
+
+  <Step title="Sign the transfer">
+    ```javascript
+    const amount = denomination.demToOs("1.5") // 1500000000n OS
+    const tx = await demos.pay(to, amount)
+    ```
+
+    `pay()` and its alias `transfer()` build and sign the transaction. They do not send it.
+  </Step>
+
+  <Step title="Confirm and read the fee">
+    ```javascript
+    const validity = await demos.confirm(tx)
+    const fee = BigInt(validity.response.data.transaction.attrs.total_fee)
+    ```
+
+    `confirm` asks the node to check the transaction. It sends nothing to the chain. The answer is the RPC envelope; the node's validity data is under `response.data`, with `valid`, `reference_block`, `message` and `transaction`. For a native send, `transaction.attrs.total_fee` is the fee quote in OS, as a digit string. `gas_operation` is `null`.
+
+    When the node refuses the transaction, `confirm` throws `[Confirm] Transaction is not valid: <message>`.
+  </Step>
+
+  <Step title="Broadcast and wait">
+    ```javascript
+    const { hash, status } = await demos.broadcastAndWait(validity)
+    ```
+
+    `broadcastAndWait` submits the transaction, then asks the node for its status every 500 ms until the state is `included` or `failed`. It returns `{ hash, broadcast, status }`. After 60 000 ms without one of those states it throws `BroadcastTimeoutError`. If the node refuses the broadcast, it throws `[Broadcast] node refused the transaction (txHash=<hash>): <reason>` at once.
+  </Step>
+</Steps>
+
+The whole script:
+
+```javascript send.mjs
+import { Demos, BroadcastTimeoutError } from "@kynesyslabs/demosdk/websdk"
+import { denomination } from "@kynesyslabs/demosdk"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const mnemonic = process.env.DEMOS_MNEMONIC
+const to = process.env.DEMOS_TO
+if (!mnemonic || !to) throw new Error("Set DEMOS_MNEMONIC and DEMOS_TO")
+
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(mnemonic)
+
+// 1. Build and sign. Nothing leaves your machine yet.
+const amount = denomination.demToOs("1.5") // 1500000000n OS
+const tx = await demos.pay(to, amount)
+
+// 2. Ask the node to check the transaction and quote the fee.
+const validity = await demos.confirm(tx)
+const fee = BigInt(validity.response.data.transaction.attrs.total_fee)
+console.log(`amount: ${amount} OS (${denomination.osToDem(amount)} DEM)`)
+console.log(`fee:    ${fee} OS (${denomination.osToDem(fee)} DEM)`)
+
+// 3. Submit it and wait for a block to include it.
+try {
+    const { hash, status } = await demos.broadcastAndWait(validity)
+    console.log(`hash:   ${hash}`)
+    console.log(`state:  ${status.state} in block ${status.blockNumber}`)
+} catch (err) {
+    if (!(err instanceof BroadcastTimeoutError)) throw err
+    console.error(
+        `No final state after ${err.elapsedMs} ms. ` +
+            `Hash ${err.txHash}, last state ${err.lastSeenState}.`,
+    )
+}
+```
+
+```bash
+DEMOS_MNEMONIC="$(cat throwaway.mnemonic)" DEMOS_TO=0x<64 hex characters> node send.mjs
+```
+
+## Check it worked
+
+The script prints the amount and the fee in OS and in DEM, then the transaction hash and `state:  included in block <n>`. A `failed` state means a block took the transaction but could not apply it: it still spent its nonce and paid its fee if the balance covered it. See [How a transaction works](/sdk/transactions/overview#a-failed-transaction-still-costs).
+
+Connect with `expectedChainId` for the selected network before sending; see [Install and connect](/sdk/getting-started#steps).
+
+To look the transaction up later, call `demos.getTransactionStatus(hash)`. See [Read the chain](/sdk/read-the-chain#transaction-status).
+
+## What `sign()` sets
+
+`pay()` calls `demos.sign(tx)`, which you can also call on a transaction you built yourself. Before it signs, `sign()`:
+
+- sets `content.from` to the connected public key, and `content.from_ed25519_address` to your ed25519 address if it is empty; fills `content.timestamp` if it is empty; adds missing `0x` prefixes;
+- checks `content.to`: `0x` and 64 hex characters, or `stor-` and 40 hex characters for a `storageProgram` transaction. For `identity`, `crosschainOperation`, `web2Request` and `nativeBridge`, `to` must be your own address;
+- writes `content.gcr_edits`, the state changes the transaction makes;
+- writes `content.transaction_fee` (`network_fee`, `rpc_fee`, `additional_fee`) from the node's network parameters. If it cannot read them while fork `gasFeeSeparation` is active (from block 0 on mainnet), it throws `NetworkFeeUnavailableError` and signs nothing;
+- writes `content.reference_block` from the node's chain head;
+- hashes the content into `hash`, and rewrites amounts and fees as OS digit strings.
+
+It then signs `demos-tx:v1:<chainId>:<hash>`, with the chain id the node reports (fork `signatureDomain`, from block 0 on mainnet). If you passed `expectedChainId` to `connect()` and the node reports another chain id, `sign()` throws and signs nothing.
+
+### Nonce
+
+`pay()` uses the confirmed nonce plus 1, unless you turned on `demos.enableAutoNonce()`. To set it yourself, pass `{ nonce }`: `await demos.pay(to, amount, { nonce })`. `demos.getNextNonce(address)` returns the confirmed nonce plus 1. The rules are on [How a transaction works](/sdk/transactions/overview#nonce).
+
+### Post-quantum wallets
+
+`connectWallet(mnemonic, { algorithm, dual_sign })` signs with `falcon` or `ml-dsa` instead of `ed25519`. With `dual_sign: true`, `sign()` also adds an ed25519 signature in `ed25519_signature`. Use it when the post-quantum key is not linked to your ed25519 address on the network.
+
+### The validity window
+
+The node accepts the transaction while its reference block is at most 10 blocks behind the head. If you hold a signed transaction longer, `confirm` refuses it with a message that ends `sign the transaction again`. Call `pay()` or `sign()` again: each call reads a fresh head.
+
+## Other ways to send
+
+**One call.** `payAndWait(to, amount, options)`, and its alias `transferAndWait`, signs, confirms and runs `broadcastAndWait`. It returns `{ hash, broadcast, status }`. It does not stop to show you the fee before it sends.
+
+**Broadcast without waiting.** `demos.broadcast(validity)` submits and returns the node's reply. Check its `result`: `200` means the node took the transaction. A refusal has another `result` and the reason in `response` and `extra`. Then follow the transaction with `getTransactionStatus(hash)`.
+
+### `broadcastAndWait` options
+
+| Option | Default | Effect |
+|---|---|---|
+| `timeoutMs` | `60000` | Total wait before `BroadcastTimeoutError`. |
+| `pollIntervalMs` | `500` | Delay between status reads. |
+| `waitForResultCommitment` | `false` | Also wait for `status.resultCommittedInBlock`, the block that commits the result, within the same timeout. |
+| `failFastOnBroadcastError` | `false` | Throw `BroadcastFailedError` at once when the broadcast never reached the node (`ECONNREFUSED`, `ENOTFOUND` or `EAI_AGAIN`), instead of reading the status until the timeout. |
+
+When the node refuses the broadcast, `broadcastAndWait` throws at once and reads no status. When the node cannot be reached, it keeps reading the status and ends in `BroadcastTimeoutError`, unless `failFastOnBroadcastError` applies.
+
+## If it fails
+
+| What you see | Cause | What to do |
+|---|---|---|
+| `NetworkInfoUnavailableError` from `pay()` | The node did not answer `getNetworkInfo`, or you did not call `connect()`. Nothing was signed. | Call `connect()` first, or use another node. |
+| `NetworkFeeUnavailableError` from `pay()` | The node did not answer `getNetworkParameters`. Nothing was signed. | Try again, or use another node. |
+| `[Confirm] Transaction is not valid: …` | The node refused the transaction. The message names the check: reference block, nonce, balance or type. | For `sign the transaction again`, sign again. For a nonce or balance message, fix the nonce or fund the wallet. |
+| `[Broadcast] node refused the transaction (txHash=…): NOT_A_VALIDATOR`, or a broadcast reply with `extra.error` `NOT_A_VALIDATOR` | The node is not a staked validator. | Send to a validator RPC. |
+| `[Broadcast] node refused the transaction (txHash=…): <reason>` | The node refused the broadcast. This transaction will not be included. | Fix what the reason names, then sign again. |
+| `BroadcastTimeoutError` | No `included` or `failed` state within `timeoutMs`. It carries `txHash`, `lastSeenState` and `elapsedMs`. | Keep reading `getTransactionStatus(err.txHash)`. Do not sign the transfer again with a new nonce while it can still land. |
+| `BroadcastFailedError` (with `failFastOnBroadcastError`) | The broadcast never reached the node. It carries `txHash` and `cause`. | Check the RPC URL and your connection, then broadcast again. |
+| Broadcast reply with `result` `500` and a `BroadcastOutcomeUnknownError` in `response` | The node may have received the transaction, but its reply was lost. The error carries `txHash`. | Read `getTransactionStatus(txHash)` before you send again. |
+
+### Retries and limits
+
+`broadcast()`, `nodeCall()`, `call()` and `rpcCall()` do not throw on a transport failure. They return `{ result: 500, response: <TransportError> }`. Before that, the SDK retries a request up to 4 times on `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND` and HTTP 502, 503 and 504. The wait starts at 250 ms, doubles on each retry and is capped at 8 s; a `Retry-After` header replaces it, with the same cap. A broadcast is never retried. Each attempt has a 120 s deadline, which is not retried, and a reply is read up to 512 MiB.
+
+All SDK errors: [SDK errors](/sdk/errors).
+
+## Related pages
+
+- [How a transaction works](/sdk/transactions/overview)
+- [Read the chain](/sdk/read-the-chain)
+- [Fees and units](/concepts/fees-and-units)
+- [Networks and endpoints](/concepts/networks-and-endpoints)

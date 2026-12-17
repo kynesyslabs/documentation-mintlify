@@ -1,0 +1,246 @@
+---
+title: "Link a Telegram account"
+description: "Link a Telegram account to your Demos account with a signed attestation from the Demos Telegram bot."
+icon: "telegram"
+---
+
+You link a Telegram account by submitting an attestation from the Demos Telegram bot in an identity transaction. The attestation proves two things: the bot vouches for the Telegram account, and the key of your Demos account signed the bot's challenge. The node checks both before it stores the link.
+
+Telegram does not use TLSNotary. On mainnet, fork `keylessWeb2Identity` (from block 0) moves GitHub, Discord and X links to TLSNotary; Telegram still links with the bot attestation.
+
+## Before you start
+
+- **SDK:** `@kynesyslabs/demosdk@4.0.33`, used from Node.js as ES modules (`.mjs` files with top-level `await`).
+- **Network:** set `DEMOS_RPC` to an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints):
+
+  ```bash
+  export DEMOS_RPC=https://omnipoint.demos.network/rpc
+  ```
+
+- **Wallet:** the recovery phrase of the Demos account you want to link, in `DEMOS_MNEMONIC`. See [Wallets and keys](/sdk/wallets-and-keys). Never print or commit it.
+- **Bot:** the attestation must come from a bot the network accepts. On mainnet the genesis lists the accepted bot keys (fork `telegramBotKeys`, from block 0); an attestation signed by any other key is refused.
+- **Cost:** linking and removing are `identity` transactions. At this build, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. See [Fees and units](/concepts/fees-and-units). The samples print the `transaction_fee` field the SDK puts on every transaction it signs before they broadcast. They say nothing about the amount the node charges.
+
+## Steps
+
+<Steps>
+<Step title="Sign the bot's challenge">
+The bot gives you a challenge string. Sign it with your account's ed25519 key, unprefixed: call `demos.signMessage(challenge, { algorithm: "ed25519" })` and do not set `personal`. The node checks the signature against the exact challenge text, so a prefixed (`personal: true`) signature fails.
+
+```js sign-challenge.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+const mnemonic = process.env.DEMOS_MNEMONIC
+const challenge = process.argv[2]
+if (!mnemonic || !challenge) {
+    throw new Error("Set DEMOS_MNEMONIC and pass the challenge as the first argument")
+}
+
+const demos = new Demos()
+await demos.connectWallet(mnemonic)
+
+// Unprefixed ed25519 signature over the exact challenge text.
+const signature = await demos.signMessage(challenge, { algorithm: "ed25519" })
+
+console.log("public key:", await demos.getEd25519Address())
+console.log("signature: ", signature.data)
+```
+
+Put the bot's challenge in `CHALLENGE` and run:
+
+```bash
+node sign-challenge.mjs "$CHALLENGE"
+```
+
+The script prints your ed25519 public key (`0x` and 64 hex characters) and the signature (`0x` and 128 hex characters). It sends nothing to the network. Give the signature to the bot the way the bot asks.
+
+Tested with SDK 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.
+</Step>
+
+<Step title="Save the attestation">
+The bot returns a signed attestation, a `TelegramSignedAttestation`. Save it unchanged as `attestation.json`. The bot's signature covers the payload as serialized, so editing a field or reordering the fields makes the node refuse it.
+
+The SDK exports these types from `@kynesyslabs/demosdk/abstraction`:
+
+```ts
+interface TelegramAttestationPayload {
+    telegram_user_id: string
+    challenge: string
+    signature: string
+    username: string
+    public_key: string
+    timestamp: number
+    bot_address: string
+    group_membership: boolean
+}
+
+interface TelegramSignedAttestation {
+    payload: TelegramAttestationPayload
+    signature: {
+        type: SigningAlgorithm
+        data: string
+    }
+}
+```
+
+| Field | Type | What the node does with it |
+|---|---|---|
+| `payload.telegram_user_id` | string | Stored as the link's `userId`. Must match the `userId` in the transaction; `addTelegramIdentity` copies it from here. |
+| `payload.challenge` | string | The text whose signature is checked. |
+| `payload.signature` | string (hex) | Must be a valid ed25519 signature of `challenge` by `public_key`. |
+| `payload.username` | string | Stored as the link's `username`. Must match the transaction's `username`, ignoring case and surrounding spaces; `addTelegramIdentity` copies it from here. |
+| `payload.public_key` | string (hex) | Must be the ed25519 public key of the account that sends the link transaction. |
+| `payload.timestamp` | number | Covered by the bot's signature. |
+| `payload.bot_address` | string (hex) | Must be a bot key the network accepts, and not your own key. Used to check `signature`. |
+| `payload.group_membership` | boolean | Covered by the bot's signature. |
+| `signature.type` | signing algorithm | The algorithm used to check `signature.data`. |
+| `signature.data` | string (hex) | Must be a valid signature by `bot_address` over the JSON text of `payload`. |
+
+An attestation works only for the account whose key signed the challenge. Another account that submits it is refused.
+</Step>
+
+<Step title="Submit the link">
+`identities.addTelegramIdentity(demos, attestation)` builds and signs the identity transaction and has the node confirm it. It returns the validity data. `demos.broadcast(validityData)` sends it.
+
+```js link-telegram.mjs
+import { readFile } from "node:fs/promises"
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { Identities } from "@kynesyslabs/demosdk/abstraction"
+
+const rpc = process.env.DEMOS_RPC
+const mnemonic = process.env.DEMOS_MNEMONIC
+const file = process.argv[2]
+if (!rpc || !mnemonic || !file) {
+    throw new Error("Set DEMOS_RPC and DEMOS_MNEMONIC, and pass the attestation file")
+}
+
+const attestation = JSON.parse(await readFile(file, "utf8"))
+
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(mnemonic)
+
+// The node refuses an attestation issued to another account; check first.
+const norm = (key) => String(key).trim().toLowerCase().replace(/^0x/, "")
+if (norm(attestation.payload.public_key) !== norm(await demos.getEd25519Address())) {
+    throw new Error("This attestation was issued to another account")
+}
+
+const identities = new Identities()
+// Throws "[Confirm] Transaction is not valid: ..." if the node refuses it.
+const validityData = await identities.addTelegramIdentity(demos, attestation)
+console.log("transaction_fee field:", validityData.response.data.transaction.content.transaction_fee)
+
+const reply = await demos.broadcast(validityData)
+console.log("result:", reply.result)
+console.log("message:", reply.extra?.message ?? reply.extra?.error)
+console.log("confirmation block:", reply.extra?.confirmationBlock)
+```
+
+```bash
+node link-telegram.mjs attestation.json
+```
+
+When the node accepts the link, the reply has `result` `200`, `response` `null`, and this text in `extra.message`:
+
+```text
+Telegram proof verified successfully. Transaction applied.
+```
+
+`extra` also holds `confirmationBlock`, `lastBlockNumber`, `published`, `hash` and `disposition` (`"mempool"`). "Transaction applied" means the node checked the attestation and took the transaction into its mempool. The link is stored when a block that includes the transaction is applied.
+</Step>
+</Steps>
+
+## Check it worked
+
+After the transaction is in a block, read the account's web2 identities:
+
+```js check-telegram.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { Identities } from "@kynesyslabs/demosdk/abstraction"
+
+const demos = new Demos()
+await demos.connect(process.env.DEMOS_RPC)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+const res = await new Identities().getWeb2Identities(demos)
+if (res.result !== 200) throw new Error(`Read failed: ${JSON.stringify(res.response)}`)
+
+for (const link of res.response?.telegram ?? []) {
+    console.log(link.username, link.userId)
+}
+```
+
+Each Telegram link is stored with these fields:
+
+| Field | Value |
+|---|---|
+| `username` | `payload.username` from the attestation |
+| `userId` | `payload.telegram_user_id` from the attestation |
+| `proof` | the whole attestation |
+| `proofHash` | SHA-256 of the attestation's JSON text |
+| `timestamp` | the identity transaction's timestamp |
+
+Identities are public account state. Anyone can read the stored attestation, including your challenge signature.
+
+## Remove the link
+
+Call `removeWeb2Identity` with the context `telegram`, the username and the `userId`. The node picks the link by `userId` when you give one. Without it, the node picks by username, and refuses when links of different Telegram accounts share that username.
+
+```js unlink-telegram.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { Identities } from "@kynesyslabs/demosdk/abstraction"
+
+const [username, userId] = process.argv.slice(2)
+if (!username || !userId) throw new Error("Pass the username and userId of the link")
+
+const demos = new Demos()
+await demos.connect(process.env.DEMOS_RPC)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+const validityData = await new Identities().removeWeb2Identity(demos, {
+    context: "telegram",
+    username,
+    userId,
+})
+console.log("transaction_fee field:", validityData.response.data.transaction.content.transaction_fee)
+
+const reply = await demos.broadcast(validityData)
+console.log("result:", reply.result)
+console.log("message:", reply.extra?.message ?? reply.extra?.error)
+```
+
+When the node accepts the removal, `extra.message` is `Identity removed. Transaction applied.` The node tries the removal on its current state before it accepts it. If the account holds no matching link, the reply has `result` `400` and `extra.error` `Failed to apply GCREdit: Identity not found`. After the transaction is in a block, read the identities again to confirm the link is gone. Removing needs no new attestation.
+
+## Telegram and TLSNotary
+
+Do not link Telegram with `addWeb2IdentityViaTLSN`. On a network where fork `tlsnVerified` is active, which on mainnet is from block 0, the SDK reads the network's forks and throws before it builds a transaction:
+
+```text
+TLSN identity links for the telegram context are refused on networks with tlsnVerified active; link Telegram with addTelegramIdentity.
+```
+
+The node refuses such a link as well. Use `addTelegramIdentity`.
+
+## If it fails
+
+When the node refuses the attestation, the broadcast reply has `result` `400` and `extra.message` is the reason followed by `. Transaction not applied.`
+
+| Message | Cause and fix |
+|---|---|
+| `Telegram attestation was not issued to the sender` | The attestation's `public_key` is not the key of the account that sent it. Connect the wallet whose key signed the challenge, or get a new attestation for this account. |
+| `Unauthorized bot - not a Telegram bot key of this network` | `bot_address` is not a bot key the network accepts. Get the attestation from the Demos Telegram bot for this network. |
+| `Bot signature verification failed` | The attestation changed after the bot signed it. Use the file exactly as the bot returned it. |
+| `User challenge signature verification failed` | `payload.signature` is not your ed25519 signature of `challenge`. Sign the exact challenge text without `personal`, and get a new attestation. |
+
+The node also tries the link on its current state before it accepts it. If your account already holds a link for this Telegram `userId`, the reply has `result` `400` and `extra.error` `Failed to apply GCREdit: Identity already exists`.
+
+An error that starts with `[Confirm] Transaction is not valid:` comes from the confirm step, before anything is broadcast. See [SDK errors](/sdk/errors).
+
+## Related pages
+
+- [Identities overview](/sdk/identities/overview)
+- [Link GitHub, Discord and X accounts](/sdk/identities/web2-accounts)
+- [Identity reference](/sdk/reference/identity)
+- [Network rules](/protocol/network-rules)
+- [Transactions](/sdk/transactions/overview)

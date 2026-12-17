@@ -1,0 +1,148 @@
+---
+title: "Sign and broadcast a DemosWork script"
+description: "Turn a DemosWork script into a signed transaction with prepareDemosWorkPayload, check it with confirm, and send it with broadcast or broadcastAndWait."
+icon: "signature"
+---
+
+`prepareDemosWorkPayload` turns a `DemosWork` object into a signed transaction of type `demoswork`. You then check it with `confirm` and send it with `broadcast` or `broadcastAndWait`.
+
+<Warning>
+At the launch build, a script built with `DemosWork` is signed and accepted by `confirm`, and then refused at broadcast with `DEMOSWORK_SCRIPT_REFUSED`: the steps in the script have no `id` and no `output` object. Conditional operations are not run by the node. See the status box on the [DemosWork overview](/sdk/demoswork/overview) and [Base operations](/sdk/demoswork/base-operation).
+</Warning>
+
+## Before you start
+
+- **SDK:** `@kynesyslabs/demosdk@4.0.33`. In version 4.0.25, `prepareDemosWorkPayload` throws `Invalid To address: 0x`, so do not use that version.
+- **Network:** a validator RPC. The sample reads it from `DEMOS_RPC` and defaults to `https://omnipoint.demos.network/rpc`. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- **Wallet:** a throwaway wallet that holds enough testnet DEM to pay the fee. The sample reads the recovery phrase from `DEMOS_MNEMONIC`. See [Wallets and keys](/sdk/wallets-and-keys) to create and fund one.
+- **A script:** a `DemosWork` object. See [Base operations](/sdk/demoswork/base-operation).
+- **Runtime:** an ES module (the sample uses top-level `await`), on Node.js 22.
+
+## Steps
+
+<Steps>
+  <Step title="Connect, then connect the wallet">
+    Call `connect` before anything that signs. `prepareDemosWorkPayload` reads your nonce, the chain head and the network rules from the node.
+
+    ```ts
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+    import {
+        BaseOperation,
+        DemosWork,
+        prepareDemosWorkPayload,
+        prepareWeb2Step,
+    } from "@kynesyslabs/demosdk/demoswork"
+
+    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    if (!mnemonic) throw new Error("Set DEMOS_MNEMONIC to a throwaway recovery phrase")
+
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(mnemonic)
+    ```
+  </Step>
+
+  <Step title="Build the script">
+    ```ts
+    const base = new BaseOperation(
+        prepareWeb2Step({ method: "GET", url: "https://icanhazip.com" }),
+    )
+    const work = new DemosWork()
+    work.push(base)
+    ```
+  </Step>
+
+  <Step title="Sign it">
+    ```ts
+    const tx = await prepareDemosWorkPayload(work, demos)
+    ```
+
+    The function sets `to` to your own address, takes your next nonce from the node, sets the type to `demoswork`, and signs. The signed transaction carries `content.reference_block`, the chain head at the time you signed. The node accepts the transaction only while that block is inside its window. If the window passes, the broadcast is refused with the error `TX_REFERENCE_BLOCK_OUT_OF_RANGE_AT_INCLUSION`. Sign again, then confirm and broadcast.
+  </Step>
+
+  <Step title="Confirm it and read the fee quote">
+    ```ts
+    const validityData = await demos.confirm(tx)
+    console.log("fee quote:", validityData.response.data.transaction.content.transaction_fee)
+    ```
+
+    `confirm` sends nothing to the chain. It asks the node whether the transaction is valid and returns the signed answer. If the node says it is not valid, `confirm` throws `[Confirm] Transaction is not valid: <message>`. For what the fee fields mean, see [Fees and units](/concepts/fees-and-units).
+  </Step>
+
+  <Step title="Broadcast it and wait">
+    ```ts
+    const { hash, broadcast, status } = await demos.broadcastAndWait(validityData)
+    console.log("hash:", hash)
+    console.log("state:", status.state, "block:", status.blockNumber)
+
+    const run = broadcast.response as {
+        response?: { operationsResults?: unknown }
+        extra?: unknown
+    }
+    console.log("operation results:", run.response?.operationsResults)
+    console.log("failed operations:", run.extra)
+    ```
+
+    `broadcastAndWait` broadcasts once, then polls the node for the transaction's status every 500 ms for up to 60 000 ms. It returns when the state is `included` or `failed`. Pass `{ timeoutMs, pollIntervalMs }` as a second argument to change the defaults. It returns:
+
+    | Field | Meaning |
+    |---|---|
+    | `hash` | The transaction hash the node uses. Use this one in an explorer or in `getTransactionStatus`. |
+    | `broadcast` | The node's reply to the broadcast (see below). |
+    | `status` | The terminal status: `state` is `included` or `failed`. |
+
+    If the status does not become terminal in time, it throws `BroadcastTimeoutError`, which carries the hash so you can keep polling.
+
+    To send without waiting, call `demos.broadcast(validityData)`. It returns the node's reply and does not poll.
+  </Step>
+</Steps>
+
+## The reply
+
+When the node accepts the broadcast, the reply has `result` `200`. Its `response` field holds the DemosWork reply:
+
+| Where | What |
+|---|---|
+| `response.response.compiledScript` | The script after the run. |
+| `response.response.operationsResults` | One entry per operation: `operation`, `success`, `error`. |
+| `response.extra` | The error text of each failed operation, one per line. Absent when none failed. |
+
+An operation that fails does not make the broadcast fail. The node queues the transaction for the chain either way, so check `operationsResults` and not only `result`.
+
+The outer `extra` carries the transaction `hash` and the `disposition` of the broadcast.
+
+## What the node refuses
+
+| Where | Error | Message |
+|---|---|---|
+| `confirm` | feature disabled | `[Tx Validation] [FEATURE DISABLED] DemosWork scripts are disabled on this node (DEMOSWORK_ENABLED=false)` |
+| `confirm` | an XM step is malformed | `[Tx Validation] [STRUCTURE ERROR] XM script ...` |
+| broadcast | `FEATURE_DISABLED` | the same text as above, without the prefix |
+| broadcast | `WEB2_CREDENTIALS_IN_TX` | `demoswork tx carries credentials that would be stored on chain: ...` |
+| broadcast | `DEMOSWORK_SCRIPT_REFUSED` | `DemosWork script refused: ...` followed by the reason. See [Limits the node enforces](/sdk/demoswork/overview#limits-the-node-enforces). |
+
+A refused broadcast has `result` `400`, and the error code and message are in `extra`. `broadcastAndWait` does not poll after a refusal. It throws `[Broadcast] node refused the transaction (txHash=<hash>): <error code>`, for example `... : DEMOSWORK_SCRIPT_REFUSED`.
+
+## Check it worked
+
+The transaction is on chain when `status.state` is `included`. Then read `operationsResults`: each entry has `success: true` when all of that operation's steps ran.
+
+## If it fails
+
+| What you see | Why | Fix |
+|---|---|---|
+| `Invalid To address: 0x` | You are on SDK 4.0.25. | Install `@kynesyslabs/demosdk@4.0.33`. |
+| `NetworkInfoUnavailableError` | Signing needs the network rules, and the node did not answer that read. | Call `connect` first, and check the RPC URL. |
+| `[Confirm] Transaction is not valid: ...` | The node refused the transaction at `confirm`. | Read the message and see the table above. |
+| `TX_REFERENCE_BLOCK_OUT_OF_RANGE_AT_INCLUSION` | The signed reference block is outside the node's window. | Run `prepareDemosWorkPayload`, `confirm` and `broadcast` again. |
+| `DEMOSWORK_SCRIPT_REFUSED` | The script breaks a limit, or its steps have no `id` and `output`. | See the status box on the [DemosWork overview](/sdk/demoswork/overview). |
+
+For other SDK errors, see [SDK errors](/sdk/errors).
+
+## Related pages
+
+- [DemosWork overview](/sdk/demoswork/overview)
+- [Work steps](/sdk/demoswork/work-steps)
+- [Base operations](/sdk/demoswork/base-operation)
+- [Fees and units](/concepts/fees-and-units)

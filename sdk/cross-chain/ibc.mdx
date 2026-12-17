@@ -1,153 +1,217 @@
 ---
-title: "Ibc"
-description: "Inter-Blockchain Communication Protocol (IBC) is a blockchain interoperability protocol used by 110+ chains. It enables secure, permissionless, featur..."
+title: "Send tokens on Cosmos chains from Demos"
+description: "Sign a bank transfer on a Cosmos SDK chain with the SDK's IBC class and submit it to Stargaze or the Cosmos Hub in a Demos cross-chain transaction."
 icon: "planet-ringed"
 ---
 
-# IBC
+You sign a token transfer on a Cosmos SDK chain with the SDK's `IBC` class and put it in an XM script. Then you send the script in a Demos `crosschainOperation` transaction. The Demos node that runs the transaction broadcasts your signed transfer to the chain.
 
-Inter-Blockchain Communication Protocol (IBC) is a blockchain interoperability protocol used by 110+ chains. It enables secure, permissionless, feature-rich cross-chain interactions.
+The class is named `IBC`, but it signs `MsgSend` bank transfers on one chain. It does not make IBC transfers between chains: `ibcSend()` throws `Method not implemented`.
 
-### Creating the SDK instance
+## Before you start
 
-I'll be using the Stargaze testnet for the examples.
+- **SDK:** `@kynesyslabs/demosdk@4.0.33`, used as an ES module on Node.js. The samples on this page ran on Node.js 22 and 20.
+- **The target chain.** The node sends cross-chain payloads for these two chain keys to its own RPCs. At this release they are:
 
-```ts
-import { IBC } from "@kynesyslabs/demosdk/xm-websdk"
+  | XM `chain` | `subchain: "mainnet"` | `subchain: "testnet"` |
+  |---|---|---|
+  | `"ibc"` (Stargaze) | `https://stargaze-rpc.publicnode.com:443` | `https://rpc.elgafar-1.stargaze-apis.com` |
+  | `"atom"` (Cosmos Hub) | `https://cosmos-rpc.publicnode.com:443` | `https://rpc.provider-sentry-01.ics-testnet.polypore.xyz` |
 
-const rpc_url = "https://rpc.elgafar-1.stargaze-apis.com"
+  Sign for the chain that the RPC for your `chain` and `subchain` serves.
 
-const instance = await IBC.create(rpc_url)
+- **A key** for an account on that chain: a mnemonic, or a secp256k1 private key as hex. From a mnemonic the SDK uses the CosmJS default path `m/44'/118'/0'/0/0`.
+- **The chain's details:** a Tendermint RPC URL, the chain id, the address prefix (for example `stars`), the fee denomination (for example `ustars`) and a gas price (for example `0.012ustars`).
+- **Tokens on the account** for the amount and the chain fee. The account must already exist on chain.
+- **A Demos wallet with testnet DEM** to pay the Demos fee. For the RPC URL see [Networks and endpoints](/concepts/networks-and-endpoints); for fees see [Fees and units](/concepts/fees-and-units).
+
+Keep keys and mnemonics in environment variables. Use a throwaway account while you test.
+
+## Steps
+
+<Steps>
+<Step title="Install the SDK">
+```bash
+npm install @kynesyslabs/demosdk@4.0.33
+```
+</Step>
+
+<Step title="Create the IBC instance for a chain id">
+Import `IBC` from `@kynesyslabs/demosdk/xmcore/ibc` (the `IBC` class in `@kynesyslabs/demosdk/xm-websdk` is a subclass of it that adds no members and takes the same constructor arguments). Call `IBC.createForChain(rpcUrl, chainId)`. It connects and reads the chain id from the RPC. If the RPC reports another chain id, `connected` is `false` and the instance refuses to sign.
+
+```js
+const ibc = await IBC.createForChain(process.env.IBC_RPC, process.env.IBC_CHAIN_ID)
 ```
 
-The instance is now connected to the Stargaze testnet and ready to be used.
+</Step>
 
-### Connecting your wallet
+<Step title="Connect your wallet">
+Call `connectWallet(secret, { prefix, gasPrice })`. Both options are required. `secret` is a mnemonic, or a hex private key (a single word). `getAddress()` returns the address with your prefix.
 
-You can connect your wallet using a mnemonic or a private key as shown below.
-
-```ts
-const mnemonic = "stumble august fancy ..."
-
-await instance.connectWallet(mnemonic, {
+```js
+await ibc.connectWallet(process.env.IBC_MNEMONIC, {
     prefix: "stars",
     gasPrice: "0.012ustars",
 })
+console.log(ibc.getAddress())
 ```
 
-When connecting your wallet, you also need to specify the address prefix for your chain and the gas price to be used when creating transactions.
+`getBalance(address, { denom })` returns the balance in that denomination, as a string.
+</Step>
 
-### Getting your address
+<Step title="Sign the transfer">
+Call `preparePay(to, amount, { denom })`. `amount` is a string in the smallest unit of `denom` (`"1000"` with `"ustars"`), not in whole tokens.
 
-You can get your address using the `getAddress` method.
+For each transaction the SDK asks the RPC to simulate it. The gas limit is the simulated gas times `2`, rounded up. The fee is the gas limit times your `gasPrice`. The SDK reads your account number and sequence from the chain and signs. It returns the signed `TxRaw` bytes (a `Uint8Array`).
 
-```ts
-const address = instance.getAddress()
+`preparePays([{ address, amount }, ...], { denom })` simulates each transaction on its own and signs them with consecutive sequence numbers.
+
+Before it signs, the SDK checks the fee against `ibc.feeCaps`. By default the gas limit may be at most `2000000` (`IBC_DEFAULT_MAX_GAS_LIMIT`) and the fee amount has no cap. Set your own caps with `setFeeCaps`:
+
+```js
+ibc.setFeeCaps({ maxGasLimit: 300000, maxTotalFee: 10000n }) // maxTotalFee in the smallest unit
 ```
+</Step>
 
-### Preparing a transaction
+<Step title="Submit it through Demos">
+Put the signed bytes in an XM script with `prepareXMScript`:
 
-You can prepare a transaction using the `preparePay` method.
+- `chain`: `"ibc"` for Stargaze or `"atom"` for the Cosmos Hub, matching the chain you signed for;
+- `subchain`: `"mainnet"` or `"testnet"`;
+- `type`: `"pay"`. The node runs only `pay` for these chains;
+- `signedPayloads`: exactly one signed transaction per operation. Pass the bytes as a `0x`-prefixed hex string; the node turns it back into bytes.
 
-```ts
-const tx = await instance.preparePay(address, "1", {
-    denom: "ustars",
+Then sign the Demos transaction with `prepareXMPayload`, check it with `confirm`, and send it with `broadcast`. `prepareXMPayload` reads the nonce of your Demos account and signs with the next one. `confirm` returns the fee quote and sends nothing. It is not a balance check.
+
+The node broadcasts the transfer through its own RPC for that `chain` and `subchain`. It ignores the `rpc` field of an operation unless the node operator lists that host in `XM_RPC_ALLOWLIST`.
+</Step>
+</Steps>
+
+The whole flow in one file:
+
+```js
+// send-ibc.mjs
+import { IBC } from "@kynesyslabs/demosdk/xmcore/ibc"
+import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
+import { formatDem } from "@kynesyslabs/demosdk/utils"
+
+const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const XM_CHAIN = process.env.XM_CHAIN ?? "ibc" // "ibc" (Stargaze) or "atom" (Cosmos Hub)
+const XM_SUBCHAIN = process.env.XM_SUBCHAIN ?? "testnet" // "mainnet" or "testnet"
+const DENOM = process.env.IBC_DENOM // smallest unit, for example "ustars"
+
+// 1. Sign the transfer
+const ibc = await IBC.createForChain(process.env.IBC_RPC, process.env.IBC_CHAIN_ID)
+if (!ibc.connected) throw new Error("RPC did not answer, or it reports another chain id")
+await ibc.connectWallet(process.env.IBC_MNEMONIC, {
+    prefix: process.env.IBC_PREFIX, // for example "stars"
+    gasPrice: process.env.IBC_GAS_PRICE, // for example "0.012ustars"
 })
-```
 
-When creating a transaction, you need to specify the recipient address, the amount to be transferred, and the token denomination.
+console.log("balance:", await ibc.getBalance(ibc.getAddress(), { denom: DENOM }), DENOM)
+const signedTx = await ibc.preparePay(process.env.IBC_RECEIVER, "1000", { denom: DENOM })
 
-### Preparing multiple transactions
-
-You can prepare multiple transactions using the `preparePays` method.
-
-```ts
-const txs = await instance.preparePays(
-    [
-        { address: "stars1zyxw...", amount: "1" },
-        { address: "stars1abcd...", amount: "1" },
-    ],
-    {
-        denom: "ustars",
-    },
-)
-```
-
-The `preparePays` method returns an array of signed transactions ready to be sent to a DEMOS node. The transactions are signed with an incrementing nonce derived from the ledger sequence.
-
-### Signing Messages
-
-```javascript
-const message = "Hello, world!"
-
-// Signing
-const signature = await instance.signMessage(message, {
-    privateKey: "<mnemonic here>",
+// 2. Put it in an XM script: one operation, one signed payload
+const script = prepareXMScript({
+    chain: XM_CHAIN,
+    subchain: XM_SUBCHAIN,
+    type: "pay",
+    signedPayloads: ["0x" + Buffer.from(signedTx).toString("hex")],
 })
 
-console.log(signature)
+// 3. Sign, confirm and broadcast the Demos transaction
+const demos = new Demos()
+await demos.connect(DEMOS_RPC)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+const tx = await prepareXMPayload(script, demos)
+const validity = await demos.confirm(tx)
+const fee = validity.response.data.transaction.content.transaction_fee
+const feeOs = BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+console.log(`transaction_fee: ${feeOs} OS (${formatDem(feeOs)})`)
+
+const res = await demos.broadcast(validity)
+console.log("result:", res.result)
+console.log(JSON.stringify(res.response, null, 2))
 ```
 
-### Verifying signature
+This sample sends a token transfer and a Demos transaction. Run it with a throwaway account.
 
-```javascript
+## Check it worked
 
-// Get account public key
-const sep256k1HdWallet = await DirectSecp256k1HdWallet.fromMnemonic(
-    wallets.ibc.privateKey,
-    {
-        prefix: "stars", // network prefix here
-    },
-)
+The node runs the script when it receives the broadcast. It hands the transfer to the chain's RPC with a synchronous broadcast: the answer comes after the chain's mempool check, before the transfer is in a block.
 
-const walletAccounts = await sep256k1HdWallet.getAccounts()
-const currentAccount = walletAccounts.find(account =>
-    account.address.startsWith("stars"),
-)
+- `res.result` is `200`.
+- `res.response.message` is `all_ops_ok`.
+- `res.response.outcomes` maps the operation id to `"ok"`.
+- `res.response.results[<operation id>].hash` is the transaction hash (upper-case hex). The transfer passed the mempool check; it is not final yet. Look the hash up on the chain to see that it was included.
 
-const pubKey = currentAccount?.pubkey
-const ibcBase64PublicKey = Buffer.from(pubKey).toString("base64")
+## If it fails
 
-// Verifying signature
-const verified = await instance.verifyMessage(
-    message,
-    signature,
-    ibcBase64PublicKey,
-)
+| What you see | Cause and fix |
+|---|---|
+| `connected` is `false` after `createForChain` | The RPC did not answer, or it reports another chain id. Check the URL and the chain id. |
+| `[REQUIRED] Address prefix not provided` or `[REQUIRED] Gas price not provided` | Pass both `prefix` and `gasPrice` to `connectWallet`. |
+| `No account found for prefix: <prefix>` | The key gave no account with that prefix. Check the prefix. |
+| `Account <address> not found` | The chain has no account at that address yet. |
+| `gas limit <n> is over the cap of <cap>. Nothing was signed.` | The simulated gas times 2 is above `feeCaps.maxGasLimit`. Raise the cap with `setFeeCaps` if the amount is expected. |
+| `fee of <amount><denom> is over the cap of <cap>. Nothing was signed.` | The fee is above `feeCaps.maxTotalFee`. |
+| `[Confirm] Transaction is not valid: <message>` | The node refused the Demos transaction. See [SDK errors](/sdk/errors). |
+| `res.result` is `400` and `message` is `all_ops_failed` | The chain's RPC refused the transfer. Read `res.response.results[<operation id>].error`. |
+| `RPC URL not found for <chain>.<subchain>` | `subchain` must be `"mainnet"` or `"testnet"`. |
+| `Chain: <chain> not supported` | The operation `type` is not `"pay"`. |
 
-expect(verified).toBe(true)
+## Sign and verify a message
+
+`signMessage(message, { privateKey })` needs the mnemonic or hex key in `privateKey`, even when a wallet is connected. It signs the SHA-256 hash of the message and returns one string: `<base64 signature>|<base64 public key>`. Split it on `|` and pass both parts to `verifyMessage(message, signature, publicKey)`. These two methods send no request.
+
+```js
+// ibc-sign-verify.mjs
+import { IBC } from "@kynesyslabs/demosdk/xmcore/ibc"
+
+// signMessage and verifyMessage send no request and need no connected wallet
+const ibc = new IBC(process.env.IBC_RPC)
+
+const out = await ibc.signMessage("hello", { privateKey: process.env.IBC_MNEMONIC })
+const [signature, publicKey] = out.split("|")
+console.log("signature:", signature)
+console.log("public key:", publicKey)
+
+console.log("verified:", await ibc.verifyMessage("hello", signature, publicKey))
 ```
 
-### Cleaning up
+Expected output:
 
-When you're done with the SDK instance, you can disconnect your wallet and RPC connection.
-
-```ts
-await instance.disconnect()
+```text
+signature: <88 base64 characters>
+public key: <44 base64 characters>
+verified: true
 ```
 
-### Hacking
+Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 22.23.3 and 20.20.0, offline, 2026-12-14.
 
-The DEMOS IBC SDK is built on top of the [CosmJS](https://github.com/cosmos/cosmjs) library, and only provides a limited set of methods to interact with the blockchain.
+The public key is the compressed secp256k1 key of the same account that `connectWallet` uses for that mnemonic. A valid signature shows only that the holder of that public key signed. To know who signed, compare the public key with the one you expect for the address.
 
-You can access the underlying CosmJS objects to have more control over the transactions and interactions with the blockchain.
+## Other members
 
-Here is a list of the objects you can access:
+| Member | What it does |
+|---|---|
+| `signTransaction(tx)`, `signTransactions(txs)` | Check the fee caps and the chain id, set account number and sequence, sign, and return `TxRaw` bytes. Each transaction needs a `fee`. |
+| `getEmptyTransaction()` | Returns a `MsgSend` skeleton from your address with no fee. |
+| `setFeeCaps({ maxGasLimit, maxTotalFee })` | Sets the fee ceilings checked before every signature. `null` removes one. |
+| `disconnect()` | Drops the clients, the key, the address and the gas price from the instance. |
+| `ibc.provider` | The `StargateClient` from `@cosmjs/stargate`. |
+| `ibc.wallet` | The `SigningStargateClient` from `@cosmjs/stargate`. |
+| `ibc.signer` | The `DirectSecp256k1HdWallet` (mnemonic) or `DirectSecp256k1Wallet` (hex key) from `@cosmjs/proto-signing`. |
+| `ibc.chainId`, `ibc.gasPrice`, `ibc.multiplier` | The chain id, the gas price you passed, and the gas multiplier (`2`). |
 
-| Property            | Type                                                                                                                                                                                                                                     | Description                                      |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| `instance.provider` | [StargateClient](https://cosmos.github.io/cosmjs/latest/stargate/classes/StargateClient.html)                                                                                                                                            | Provides read-only access to blockchain data     |
-| `instance.wallet`   | [SigningStargateClient](https://cosmos.github.io/cosmjs/latest/stargate/classes/SigningStargateClient.html)                                                                                                                              | Allows for signing and broadcasting transactions |
-| `instance.signer`   | [DirectSecp256k1Wallet](https://cosmos.github.io/cosmjs/latest/proto-signing/classes/DirectSecp256k1Wallet.html) or [DirectSecp256k1HdWallet](https://cosmos.github.io/cosmjs/latest/proto-signing/classes/DirectSecp256k1HdWallet.html) | Manages the private key and signing operations   |
+## Link a Cosmos account to your Demos address
 
-#### Example
+To prove that a Stargaze or Cosmos Hub account is yours, see [Link a cross-chain address](/sdk/identities/cross-chain). The proof carries your public key.
 
-To get the latest block, you can use the `getBlock` method.
+## Related pages
 
-```ts
-const block = await instance.provider.getBlock()
-```
-
-### API Reference
-
-[https://kynesyslabs.github.io/demosdk-api-ref/classes/xmwebsdk.IBC.html](https://kynesyslabs.github.io/demosdk-api-ref/classes/xmwebsdk.IBC.html)
+- [XM scripts](/sdk/cross-chain/the-xmscript)
+- [Cross-chain overview](/sdk/cross-chain/overview)
+- [Send DEM (guide)](/sdk/transactions/send)
+- [Fees and units](/concepts/fees-and-units)

@@ -1,195 +1,243 @@
 ---
-title: "Examples"
-description: "Concrete, end-to-end recipes for Storage Programs against the v4.0.3 SDK."
-icon: "code"
+title: "Storage program recipes"
+description: "Create a public profile, a team workspace with read groups and a binary document as storage programs, then change access and delete."
+icon: "database"
 ---
-# Storage Programs Examples
 
-Each recipe below uses the real v4.0.3 SDK surface:
+These recipes combine the storage program calls of the SDK. They cover a public profile, a team workspace that only listed members can read, and a binary document. For what storage programs are, see the [storage programs overview](/sdk/storage-programs/overview).
 
-- **`StorageProgram.*` static helpers** to build typed payloads.
-- **`demos.storagePrograms.sign(payload)`** to produce a signed transaction.
-- **`demos.confirm` + `demos.broadcast`** (or `broadcastAndWait`) to submit it.
-- **`demos.storagePrograms.read(address)`** to query state via RPC (free, no transaction).
+## Before you start
 
-For deeper background on operations, ACL modes, and resource limits, see the [Operations](/sdk/storage-programs/operations) and [Access Control](/sdk/storage-programs/access-control) guides.
+- SDK: `npm install @kynesyslabs/demosdk@4.0.33`. The files are ES modules for Node.js 22.
+- `DEMOS_RPC`: a Demos RPC URL. The files default to `https://omnipoint.demos.network/rpc`; see [Networks and endpoints](/concepts/networks-and-endpoints).
+- `DEMOS_MNEMONIC`: the recovery phrase of a throwaway wallet with testnet DEM.
 
-## Boilerplate
+### What is public
 
-Every example below assumes this setup:
+Storage program data is stored in public transactions. The access control list (ACL) decides who the node answers when a read carries a body-bound signature, which `demos.bodyBoundNodeCall("getStorageProgram", { storageAddress })` sends. `demos.storagePrograms.read` is answered as an anonymous read: it returns programs in `public` mode only. The ACL does not hide the data from anyone who reads the transactions. Encrypt confidential data before you store it.
 
-```typescript
+### Addresses
+
+The SDK derives a program's address as `stor-` followed by the first 40 hex characters of `sha256("<deployer>:<programName>:<nonce>:<salt>")`. Use a new `programName` or `salt` for each create. A create at an address that already holds a program is refused with `Storage program already exists: <address>`.
+
+### Fees
+
+Storage operations may incur a storage fee in addition to the transaction fee described in [Fees and units](/concepts/fees-and-units).
+
+### Limits
+
+- Up to 1 048 576 bytes per program.
+- JSON data nests at most 64 levels.
+- Binary data is a base64 string. Anything else is refused with `Binary data must be valid base64 encoded string`.
+- Field and item operations (`SET_FIELD`, `SET_ITEM`, `APPEND_ITEM`, `DELETE_FIELD`, `DELETE_ITEM`) work on JSON programs only.
+
+## Shared helper
+
+Each recipe imports this module. It connects before signing, which signing needs, and refuses to continue when the broadcast is refused.
+
+```ts
+// demos-session.mjs
 import { Demos } from "@kynesyslabs/demosdk/websdk"
-import { StorageProgram } from "@kynesyslabs/demosdk/storage"
 
-const demos = new Demos()
-await demos.connect("https://node2.demos.sh")
-await demos.connectWallet(mnemonic)
+export async function openSession() {
+    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    if (!mnemonic) throw new Error("Set DEMOS_MNEMONIC")
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(mnemonic)
+    return demos
+}
 
-const ownerAddress = demos.getAddress()
-```
-
-A small helper to broadcast a signed storage-program transaction with deterministic confirmation:
-
-```typescript
-async function submit(payload: ReturnType<typeof StorageProgram.createStorageProgram>) {
+export async function send(demos, payload) {
     const tx = await demos.storagePrograms.sign(payload)
-    const validityData = await demos.confirm(tx)
-    const { broadcast, status } = await demos.broadcastAndWait(validityData)
-    if (status.state !== "included") {
-        throw new Error(`Storage tx failed at block ${status.blockNumber}`)
+    const validity = await demos.confirm(tx)
+    const res = await demos.broadcast(validity)
+    if (res.result !== 200) {
+        throw new Error(`Broadcast refused: ${JSON.stringify(res.response)}`)
     }
-    return { tx, broadcast, status }
+    return res
 }
 ```
 
-`StorageProgram.createStorageProgram` takes a **nonce** (the sender's current account nonce) so that the derived storage address is unique per transaction from the same deployer. Fetch the nonce from `demos.getAddressNonce(ownerAddress)` before each create.
+`demos.storagePrograms.sign(payload)` uses your confirmed nonce plus 1 when you pass no `{ nonce }`.
 
-## Example 1 — Public user profile
+## Public profile
 
-A read-only-for-the-world profile: anyone can fetch it, only the deployer can write.
+Anyone can read this program.
 
-```typescript
-async function createPublicProfile(displayName: string, bio: string) {
-    const nonce = await demos.getAddressNonce(ownerAddress)
+```ts
+// create-profile.mjs
+import { denomination } from "@kynesyslabs/demosdk"
+import { StorageProgram } from "@kynesyslabs/demosdk/storage"
+import { openSession, send } from "./demos-session.mjs"
 
-    const payload = StorageProgram.createStorageProgram(
-        ownerAddress,
-        "userProfile",
-        {
-            displayName,
-            bio,
-            joinedAt: Date.now(),
-        },
-        "json",
-        { mode: "public" },          // public read, owner-only write
-        { nonce, salt: "v1" },
-    )
+const demos = await openSession()
+const owner = demos.getAddress()
+const profile = { displayName: "Ada", links: ["https://example.org"] }
 
-    await submit(payload)
-    return payload.storageAddress    // stor-…
-}
-
-async function updateProfileBio(storageAddress: string, bio: string) {
-    const payload = StorageProgram.writeStorage(
-        storageAddress,
-        { bio, lastUpdated: Date.now() },
-        "json",
-    )
-    await submit(payload)
-}
-
-async function readProfile(storageAddress: string) {
-    return await demos.storagePrograms.read(storageAddress)
-}
+const payload = StorageProgram.createStorageProgram(
+    owner,
+    "profile",
+    profile,
+    "json",
+    StorageProgram.publicACL(),
+    { nonce: await demos.getAddressNonce(owner), salt: crypto.randomUUID() },
+)
+console.log("Address:", payload.storageAddress)
+console.log("Storage fee:", denomination.formatDem(StorageProgram.calculateStorageFee(profile, "json")))
+await send(demos, payload)
 ```
 
-`writeStorage` replaces the entire `data` field — it does not merge. Keys you don't pass are dropped. Use the granular helpers (`setField`, `appendItem`, etc.) for partial updates.
+## Team workspace
 
-## Example 2 — Restricted team workspace
+This program uses a restricted ACL with two groups that have read permission.
 
-Two ACL groups: editors (read + write) and viewers (read-only). Other addresses cannot read or write.
+```ts
+// create-workspace.mjs
+import { StorageProgram } from "@kynesyslabs/demosdk/storage"
+import { openSession, send } from "./demos-session.mjs"
 
-```typescript
-async function createTeamWorkspace(
-    teamName: string,
-    editors: string[],
-    viewers: string[],
-) {
-    const nonce = await demos.getAddressNonce(ownerAddress)
+const { TEAM, AUDITORS } = process.env // comma-separated Demos addresses
+if (!TEAM || !AUDITORS) throw new Error("Set TEAM and AUDITORS")
 
-    const payload = StorageProgram.createStorageProgram(
-        ownerAddress,
-        `team-${teamName}`,
-        {
-            teamName,
-            createdAt: Date.now(),
-            announcements: [],
-        },
-        "json",
-        {
-            mode: "restricted",
-            groups: {
-                editors: {
-                    members: editors,
-                    permissions: ["read", "write"],
-                },
-                viewers: {
-                    members: viewers,
-                    permissions: ["read"],
-                },
-            },
-        },
-        { nonce },
-    )
+const demos = await openSession()
+const owner = demos.getAddress()
+const acl = StorageProgram.groupACL({
+    team: { members: TEAM.split(","), permissions: ["read"] },
+    auditors: { members: AUDITORS.split(","), permissions: ["read"] },
+})
 
-    await submit(payload)
-    return payload.storageAddress
-}
+const payload = StorageProgram.createStorageProgram(
+    owner,
+    "team-workspace",
+    { tasks: [] },
+    "json",
+    acl,
+    { nonce: await demos.getAddressNonce(owner), salt: crypto.randomUUID() },
+)
+console.log("Address:", payload.storageAddress)
+await send(demos, payload)
 ```
 
-To rotate membership later, push a new ACL via `updateAccessControl`:
+### Read the workspace
 
-```typescript
-async function rotateEditors(storageAddress: string, editors: string[]) {
-    const payload = StorageProgram.updateAccessControl(storageAddress, {
-        mode: "restricted",
-        groups: {
-            editors: {
-                members: editors,
-                permissions: ["read", "write"],
-            },
-        },
-    })
-    await submit(payload)
+A member reads with `demos.bodyBoundNodeCall("getStorageProgram", { storageAddress })` and their own wallet connected. The call signs the exact request, and the node checks the ACL against that wallet.
+
+`demos.storagePrograms.read` does not do this. With a wallet connected it sends timestamp headers, but the node answers it as an anonymous read, so connecting a wallet does not change what it returns. A program in `owner` or `restricted` mode answers 403, and the SDK throws `storage program read failed (HTTP 403)`. See [Access control](/sdk/storage-programs/access-control).
+
+```ts
+// read-workspace.mjs
+import { openSession } from "./demos-session.mjs"
+
+const { WORKSPACE } = process.env // the stor-... address
+if (!WORKSPACE) throw new Error("Set WORKSPACE")
+
+const demos = await openSession() // DEMOS_MNEMONIC of a team member
+const reply = await demos.bodyBoundNodeCall("getStorageProgram", { storageAddress: WORKSPACE })
+if (reply.result !== 200) {
+    throw new Error(`read refused: ${reply.result} ${JSON.stringify(reply.response)}`)
 }
+if (reply.response === null) throw new Error("No program at this address, or it was deleted")
+console.log(reply.response.data)
 ```
 
-Only the program's owner can call `updateAccessControl`.
+This file is `unrun`: it was not run against a node.
 
-## Example 3 — Binary attachment with metadata
+### Change who can read
 
-For non-JSON payloads (PDFs, images, archives), encode the bytes as base64 and use `encoding: "binary"`. Storage Programs are capped at **1 MB** (`MAX_SIZE_BYTES = 1,048,576` bytes) per program — splitting larger blobs across multiple programs is the standard pattern.
+An ACL update replaces the whole ACL. List every group you want to keep, not only the one you change.
 
-```typescript
-async function uploadDocument(
-    name: string,
-    base64Body: string,
-    mimeType: string,
-) {
-    const nonce = await demos.getAddressNonce(ownerAddress)
+```ts
+// rotate-workspace.mjs
+import { StorageProgram } from "@kynesyslabs/demosdk/storage"
+import { openSession, send } from "./demos-session.mjs"
 
-    const payload = StorageProgram.createStorageProgram(
-        ownerAddress,
-        `doc-${name}`,
-        base64Body,
-        "binary",
-        { mode: "owner" },           // private to the deployer
-        {
-            nonce,
-            metadata: {
-                filename: name,
-                mimeType,
-                size: base64Body.length,
-            },
-        },
-    )
+const { WORKSPACE, TEAM, AUDITORS } = process.env // new team list, unchanged auditors
+if (!WORKSPACE || !TEAM || !AUDITORS) throw new Error("Set WORKSPACE, TEAM and AUDITORS")
 
-    await submit(payload)
-    return payload.storageAddress
-}
-
-async function deleteDocument(storageAddress: string) {
-    const payload = StorageProgram.deleteStorageProgram(storageAddress)
-    await submit(payload)
-}
+const demos = await openSession()
+const acl = StorageProgram.groupACL({
+    team: { members: TEAM.split(","), permissions: ["read"] },
+    auditors: { members: AUDITORS.split(","), permissions: ["read"] },
+})
+await send(demos, StorageProgram.updateAccessControl(WORKSPACE, acl))
 ```
 
-`metadata` is opaque to consensus but is returned alongside the data on read, so it's a good place to stash filename, MIME type, encoded size, or content hash.
+## Binary document
 
-## Where to go next
+Binary data goes in as a base64 string. This program uses the owner-only ACL.
 
-- [Operations guide](/sdk/storage-programs/operations) — when each operation is appropriate.
-- [Access Control guide](/sdk/storage-programs/access-control) — full ACL matrix and security checklist.
-- [RPC Queries](/sdk/storage-programs/rpc-queries) — fast read paths for clients.
-- [API Reference](/sdk/storage-programs/api-reference) — full method signatures and payload shapes.
+```ts
+// store-document.mjs
+import { readFile } from "node:fs/promises"
+import { basename } from "node:path"
+import { StorageProgram } from "@kynesyslabs/demosdk/storage"
+import { openSession, send } from "./demos-session.mjs"
+
+const { FILE } = process.env // path of the file to store
+if (!FILE) throw new Error("Set FILE")
+
+const demos = await openSession()
+const owner = demos.getAddress()
+const base64 = (await readFile(FILE)).toString("base64")
+
+const payload = StorageProgram.createStorageProgram(
+    owner,
+    "document",
+    base64,
+    "binary",
+    StorageProgram.privateACL(),
+    {
+        nonce: await demos.getAddressNonce(owner),
+        salt: crypto.randomUUID(),
+        metadata: { filename: basename(FILE) },
+    },
+)
+console.log("Address:", payload.storageAddress)
+await send(demos, payload)
+```
+
+To replace the document, send `StorageProgram.writeStorage(address, newBase64, "binary")`. Field and item operations do not apply to binary programs.
+
+## Delete a program
+
+```ts
+// delete-program.mjs
+import { StorageProgram } from "@kynesyslabs/demosdk/storage"
+import { openSession, send } from "./demos-session.mjs"
+
+const { PROGRAM } = process.env // the stor-... address
+if (!PROGRAM) throw new Error("Set PROGRAM")
+
+const demos = await openSession()
+await send(demos, StorageProgram.deleteStorageProgram(PROGRAM))
+```
+
+A delete is soft. The address stays reserved to its owner.
+
+Recipe files tested offline with `@kynesyslabs/demosdk` 4.0.33 and Node.js 22 on 2026-12-14, except `read-workspace.mjs`, which changed after that run and is `unrun`.
+
+## Check it worked
+
+Read the program back with `read-workspace.mjs` and the address the create printed. Use the recovery phrase of a member the ACL lists, or of the owner for an `owner` program. For a program in `public` mode, `demos.storagePrograms.read(address)` also works.
+
+## If it fails
+
+| Error | Cause and fix |
+|---|---|
+| `Set DEMOS_MNEMONIC` (or another variable) | Set the environment variable the file names. |
+| `NetworkInfoUnavailableError` | The Demos node did not answer when the SDK prepared the signature. Retry, or use another RPC. |
+| `[Confirm] Transaction is not valid: ...` | The node refused the transaction. The message says why. |
+| `Storage program already exists: <address>` | Use another `programName` or `salt`. |
+| `Binary data must be valid base64 encoded string` | Encode the file with `toString("base64")`. |
+| `storage program read failed (HTTP <status>)` | `demos.storagePrograms.read` got a refusal: it is an anonymous read, so a program in `owner` or `restricted` mode answers 403. Read it with `demos.bodyBoundNodeCall("getStorageProgram", { storageAddress })` instead. |
+
+See also [SDK errors](/sdk/errors).
+
+## Related pages
+
+- [Storage programs overview](/sdk/storage-programs/overview)
+- [Access control](/sdk/storage-programs/access-control)
+- [Operations](/sdk/storage-programs/operations)
+- [Recipes](/sdk/cookbook/overview)

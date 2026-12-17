@@ -1,0 +1,244 @@
+---
+title: "Read the chain"
+description: "Read blocks, transactions, balances, nonces, validators and network rules from a Demos node with the SDK, and handle the answers correctly."
+icon: "phone"
+---
+
+This page reads chain data with the `get…` methods of `Demos`: blocks, transactions, accounts, validators and the network rules. It also shows how each method reports a failure, because they do not all do it the same way.
+
+## Before you start
+
+- **SDK and runtime.** `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.19.0 or later. See [Install and connect](/sdk/getting-started).
+- **Network.** Set `DEMOS_RPC` to the RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints).
+- **Wallet.** Reads need `connect()` only. `signMessage` and `getL2PSHistory` also need `connectWallet()`.
+- **Cost.** Reads send no transaction.
+
+## Read the head, an account and the network
+
+```javascript read.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { denomination } from "@kynesyslabs/demosdk"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const address = process.env.DEMOS_ADDRESS
+if (!address) throw new Error("Set DEMOS_ADDRESS to the 0x address to read")
+
+const demos = new Demos()
+await demos.connect(rpc)
+
+const head = await demos.getLastBlockNumber()
+const block = await demos.getBlockByNumber(head)
+console.log("head:", head, "hash:", block.hash)
+
+const info = await demos.getAddressInfo(address)
+if (typeof info?.pubkey !== "string") {
+    throw new Error("getAddressInfo did not return an account; do not trust its balance")
+}
+console.log("balance:", denomination.formatDem(info.balance))
+
+const nonce = await demos.getAddressNonce(address)
+console.log("confirmed nonce:", nonce)
+
+const net = await demos.getNetworkInfo()
+console.log("chain id:", net?.chainId, "node version:", net?.nodeVersion?.version)
+```
+
+```bash
+DEMOS_ADDRESS=0x<64 hex characters> node read.mjs
+```
+
+## Check it worked
+
+The script prints four lines: the head height and its block hash, the balance in DEM, the confirmed nonce, and the chain id with the node version.
+
+## How each read reports a failure
+
+| Methods | On a refusal from the node | When the node cannot be reached |
+|---|---|---|
+| `getChainIdentity`, `getFinalizedHead`, `getBlockSegment`, `getValidatorSet`, `getTransactionStatus`, `getTransactionProof`, `getStorageProof`, `getStorageProgramLimits` | throw `NodeCallError` | throw `TransportError` |
+| `getLastBlockNumber`, `getLastBlockHash`, `getBlocks`, `getBlockByNumber`, `getBlockByHash`, `getTxByHash` | return the node's answer | throw `<method>: the node returned an error envelope (result <n>): …` |
+| `getAddressNonce`, `getL2PSNonce` | throw unless the answer is a non-negative integer | throw |
+| All other `get…` methods, and `nodeCall` | return the node's answer as data, without its status code | return `{ result: 500, response: <TransportError> }` |
+
+Check the answers of the last row yourself:
+
+- `getAddressInfo` returns an object with `balance: 0n` when the node cannot be reached. Check that the answer has a `pubkey` before you trust the balance, as the sample does.
+- `getTxByHash` returns `null` for a hash the node does not hold.
+- `getStakedAmount` returns `"0"` for any answer that is not a string.
+- `getValidators`, `getActiveProposals` and `getUpgradeHistory` return `[]` when the answer is empty.
+- When the node is too busy to build a page, `getBlocks` and `getTransactions` return `{ error: "busy", retryAfterSeconds: 1 }`. Wait and ask again.
+
+`NodeCallError` carries `method`, `result` (the node's status code), `reason`, `response` and `extra`.
+
+## Methods
+
+### Blocks
+
+| Method | Returns |
+|---|---|
+| `getLastBlockNumber()` | The head height. |
+| `getLastBlockHash()` | The head block hash. |
+| `getBlockByNumber(blockNumber)` | One block. |
+| `getBlockByHash(hash)` | One block. |
+| `getBlocks(start?, limit?)` | Blocks from `start` (a height or `"latest"`). A page can end early when its blocks pass the node's reply size limit; ask again from where it ended. |
+
+### Transactions
+
+| Method | Returns |
+|---|---|
+| `getTxByHash(hash)` | One transaction, or `null`. |
+| `getTransactions(start?, limit?)` | Transactions from `start` (a height or `"latest"`). At most 100 per call, and fewer when they pass the node's reply size limit. |
+| `getTransactionHistory(address, type = "all", { start, limit })` | An address's transactions. `type` is `"all"` or one transaction type, such as `"native"`. `limit` defaults to 100, which is also the maximum. |
+| `getMempool()` | The first page of pending transactions, at most 100. |
+| `getTransactionStatus(hash)` | See [Transaction status](#transaction-status). |
+| `getTransactionProof(hash)` | The transaction's result leaf, its audit path and the blocks it ties to. |
+
+### Accounts and nonces
+
+| Method | Returns |
+|---|---|
+| `getAddressInfo(address)` | The account, with `balance` as `bigint` OS. |
+| `getAddressNonce(address)` | The confirmed nonce: the nonce of the account's last transaction in a block. |
+| `getNextNonce(address)` | The confirmed nonce plus 1. |
+| `waitForNonce(address, target, { timeoutMs = 60000, pollIntervalMs = 500 })` | Waits until the confirmed nonce reaches `target`, then returns it. Throws at the timeout. |
+
+The confirmed nonce does not count transactions still waiting in the pool. To send several transactions in a row, wait with `waitForNonce`, or use `demos.enableAutoNonce()`. The nonce rules are on [How a transaction works](/sdk/transactions/overview#nonce).
+
+### Validators
+
+| Method | Returns |
+|---|---|
+| `getValidators(blockNumber?)` | Active validators at a block, by default the head. |
+| `getValidatorInfo(address)` | One validator's record, or `null`. |
+| `getValidatorByMint(mint)` | The validator whose seat a Solana NFT mint backs, active or unstaking, or `null` when the mint is free. |
+| `getStakedAmount(address)` | The staked amount as a string, `"0"` for a non-validator. |
+| `getValidatorSet(blockNumber)` | The validator set after a block. |
+
+### Network
+
+| Method | Returns |
+|---|---|
+| `getNetworkInfo()` | The network rules. See [`getNetworkInfo`](#getnetworkinfo). |
+| `getNetworkParameters()` | The current network parameters, including the fee parameters. Each call asks the node. |
+| `getChainIdentity()` | The chain id and genesis hashes the node enforces. |
+| `getFinalizedHead()` | The finalized head with its signatures. `nodeSynced` says whether the node is behind. |
+| `getBlockSegment(from, to)` | Signed block headers from `from` to `to`. The answer's `to` is the last one served. |
+| `getPeerlist()` | The node's peers. |
+
+`sign()` keeps its own copy of the network parameters for 30 s per RPC URL. `getNetworkParameters()` does not use it.
+
+### Storage programs
+
+| Method | Returns |
+|---|---|
+| `storagePrograms.read(address)` | A storage program. Throws `storage program read failed (HTTP <status>)` on another status than 200. |
+| `getStorageProof(storageAddresses, blockNumber?)` | Proofs for 1 to 16 storage programs at a recent block, by default the head. |
+| `getStorageProgramLimits()` | The size, depth, pricing and proof limits the node enforces. |
+
+### L2PS
+
+| Method | Returns |
+|---|---|
+| `getL2PSNonce(address, l2psUid)` | The nonce of the account's last settled private transfer in that subnet, `0` if none. It is separate from the account's nonce on the main chain. |
+| `getL2PSHistory(l2psUid, options)` | The account's history in that subnet. The SDK signs the request with your wallet. Ask a node that belongs to the subnet. |
+
+### Governance
+
+`getActiveProposals()`, `getProposalVotes(proposalId)` and `getUpgradeHistory()` read network governance. Network governance is not active on mainnet: fork `networkGovernance` has no activation height.
+
+### Removed
+
+`getPeerIdentity()`: removed from the node. The node answers it with `{ error: "Unknown message", message: "getPeerIdentity" }`, which the SDK returns as data. Use `GET /publickey` on the node instead.
+
+### Finality and proof reads are not verified
+
+`getChainIdentity`, `getFinalizedHead`, `getBlockSegment`, `getValidatorSet`, `getTransactionStatus`, `getTransactionProof` and `getStorageProof` return what the connected node claims. The SDK does not check any signature, hash or Merkle path in the answer.
+
+## Transaction status
+
+`getTransactionStatus(hash)` returns `state` and `checkedThroughBlock`, the height the node searched through:
+
+| `state` | Meaning |
+|---|---|
+| `pending` | In the node's pool, not yet in a block. |
+| `included` | In block `blockNumber`, and applied. |
+| `failed` | In block `blockNumber`, but not applied. `code` and `message` say why. |
+| `dropped` | This node removed it from its pool without a block taking it; `reason` says why. Not final: another node can still include it. Do not sign the same transfer again with a new nonce. |
+
+For a hash the node does not know, it throws `NodeCallError` with `result` 404 and `reason` `not_found`, or `result` 503 and `reason` `node_not_synced` while the node is behind. `response.checkedThroughBlock` is still set.
+
+Under fork `finalityProofs` (from block 0 on mainnet), `resultCommittedInBlock` names the block that commits the result: block `blockNumber` + 1, once the node has it. Until then it is `null`.
+
+```javascript status.mjs
+import { Demos, NodeCallError } from "@kynesyslabs/demosdk/websdk"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const hash = process.env.DEMOS_TX_HASH
+if (!hash) throw new Error("Set DEMOS_TX_HASH")
+
+const demos = new Demos()
+await demos.connect(rpc)
+
+try {
+    const status = await demos.getTransactionStatus(hash)
+    console.log(status.state, status.blockNumber ?? "", status.checkedThroughBlock)
+} catch (err) {
+    if (!(err instanceof NodeCallError)) throw err
+    // 404: not found through checkedThroughBlock. 503: this node is behind.
+    console.log("unknown:", err.result, err.reason, err.response?.checkedThroughBlock)
+}
+```
+
+## `getNetworkInfo`
+
+`getNetworkInfo()` returns the node's network rules:
+
+```typescript
+{
+  forks: {
+    // one entry for every fork the node knows, by fork name
+    [name: string]: { activationHeight: number | null, activated: boolean, currentHeight: number },
+  },
+  forkScheduleDigest: string, // digest of the fork schedule and the chain id
+  chainId: number | null,
+  nodeVersion: {
+    name: string, version: string, commit: string | null, commitShort: string | null,
+    commitMessage: string | null, branch: string | null, dirty: boolean, builtAt: string | null,
+  },
+}
+```
+
+- `activationHeight` is `null` for a fork with no activation height.
+- `activated` is judged at the head, except for `signatureDomain`, `web2ProofBinding` and `xmProofBinding`, which are judged for the next block.
+- The `gasFeeSeparation` entry also carries `treasuryAddress`.
+
+The SDK keeps the answer per RPC URL. An answer in which every fork is active is kept for the life of the `Demos` instance. An answer that reports a fork as not active is fetched again after 30 s. If a later fetch fails, `getNetworkInfo()` returns the last answer from the same node. If the node never answered, it returns `null`, and signing throws `NetworkInfoUnavailableError`.
+
+Which forks are active on mainnet: [Network rules](/protocol/network-rules).
+
+## Sign and verify a message
+
+`signMessage(message, options)` signs a message with your wallet. `verifyMessage(message, signature, publicKey, options)` checks one.
+
+By default `signMessage` signs the bare bytes of the message. It refuses a message that is a transaction's signing preimage or another protocol message the account key signs, because the signature would authorize what that message says. For any message that someone else chooses, such as a login challenge, pass `personal: true`: the SDK then signs `\x19Demos Signed Message:\n<byte length><message>`, which can never be a transaction. Verify it with `personal: true` as well.
+
+```javascript
+const challenge = "login challenge 42"
+const { data: signature } = await demos.signMessage(challenge, { personal: true })
+const ok = await demos.verifyMessage(challenge, signature, demos.getAddress(), { personal: true })
+console.log(ok) // true
+```
+
+Tested with SDK 4.0.33 on Node.js 22.23.3, offline, 2026-12-14.
+
+`raw: true` signs the bare bytes even when they are a transaction's preimage or another protocol message. Use it only for a protocol message you built yourself.
+
+With an `ed25519` or `falcon` wallet, a message must be valid UTF-8 text. Sign binary data as a hex or base64 string.
+
+## Related pages
+
+- [How a transaction works](/sdk/transactions/overview)
+- [Send DEM](/sdk/transactions/send)
+- [Network rules](/protocol/network-rules)
+- [Networks and endpoints](/concepts/networks-and-endpoints)
+- [SDK errors](/sdk/errors)

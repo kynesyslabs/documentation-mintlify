@@ -1,0 +1,132 @@
+---
+title: "Referrals"
+description: "How referral codes are derived, when a referral pays points, how to pass a code from the SDK, and the RPC calls that read and check codes."
+icon: "user-plus"
+---
+
+Read from `node/src/features/incentive/referrals.ts` and the GCR routines of a node build after `v1.0.0-rc.22`, and from `@kynesyslabs/demosdk@4.0.33`. Regenerate this page at each release.
+
+Every account has a referral code. When a new account includes someone's code in its first identity link that earns points, the referrer gets 2 points and the new account gets 1 point. Both go to the `referrals` bucket of each account's points. See [Points](/protocol/incentives/points).
+
+## Bonuses
+
+| Constant | Points | Goes to |
+| --- | --- | --- |
+| `REFERRER_BONUS` | 2 | The account that owns the code |
+| `REFERRED_USER_BONUS` | 1 | The new account |
+
+## How a code is derived
+
+The code depends only on the account's ed25519 public key:
+
+1. Take the public key as 64 lowercase hex characters, without `0x`.
+2. Hash that text with SHA-256.
+3. Take the first 10 bytes of the hash.
+4. Encode them in Base58.
+5. Keep the first 12 characters.
+
+The node stores the code in the account's `referralInfo` when it creates the account. Code lookups find stored codes only. An address that has no account yet has no usable code.
+
+## When a referral pays
+
+The node handles the code while it applies the block with the identity link:
+
+1. The link must earn identity points (see [Points](/protocol/incentives/points), "Rules for identity points"). ZK attestation points and campaign awards carry no referral.
+2. The new account must be eligible. It is not eligible if any of these is true:
+   - it was referred before (`referredBy` is set);
+   - it has referred anyone (`referrals` is not empty or `totalReferrals` is above 0);
+   - it already had points before this award.
+3. The code must belong to another account, and that account must not have referred this account before.
+
+If any check fails, the link still applies and no referral points are paid.
+
+When the transaction is admitted, the node also refuses an identity transaction whose code is unknown or belongs to the sender:
+
+| Case | Refusal |
+| --- | --- |
+| No account holds the code | `Error: Referrer account not found` |
+| The code belongs to the sending account | `Error: Referrer and new user are the same` |
+
+## Pass a code from the SDK
+
+The identity-link helpers in `Identities` (`@kynesyslabs/demosdk/abstraction`) take an optional `referralCode`:
+
+| Helper | Links | Where `referralCode` goes |
+| --- | --- | --- |
+| `inferXmIdentity(demos, payload, referralCode?, options?)` | A wallet on another chain | Third argument |
+| `addWeb2IdentityViaTLSN(demos, context, proof, recvHash, proofRanges, revealedRecv, username, userId, referralCode?, options?)` | GitHub, Discord or X (Twitter) through TLSNotary | Ninth argument |
+| `addTelegramIdentity(demos, payload, referralCode?, options?)` | Telegram through the bot attestation | Third argument |
+
+On mainnet, fork `keylessWeb2Identity` is active from block 0. GitHub, Discord and X (Twitter) then link only through TLSNotary (`tlsn_identity_assign`). The node refuses `addGithubIdentity`, `addDiscordIdentity` and `addTwitterIdentity` links for them, so pass the code with `addWeb2IdentityViaTLSN`.
+
+These helpers sign and confirm the transaction; you broadcast it. See [Identities overview](/sdk/identities/overview), [Cross-chain identities](/sdk/identities/cross-chain), [Web2 accounts](/sdk/identities/web2-accounts) and [Telegram](/sdk/identities/telegram).
+
+## Stored referral data
+
+Each account row in the GCR has a `referralInfo` object:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `referralCode` | string | The account's code |
+| `totalReferrals` | number | Accounts this account referred |
+| `referrals` | `{ referredUserId, referredAt, pointsAwarded }[]` | One entry per referred account; `referredAt` is an ISO time |
+| `referredBy` | string or null | Public key of the referrer |
+
+## Read and check codes
+
+Both calls go through the `gcr_routine` RPC method and store nothing.
+
+### `getReferralInfo`
+
+`params: [address]`. `response` is the account's `referralInfo`. For an address with no account yet, `response` has `referralCode: null`, `totalReferrals: 0`, an empty `referrals` list and `referredBy: null`.
+
+Your own code is also in the `referralCode` field of `getPoints`; see [Points](/protocol/incentives/points#getpoints).
+
+### `validateReferralCode`
+
+`params: [code]`. `response`:
+
+| Field | Value when valid | Value when not |
+| --- | --- | --- |
+| `isValid` | `true` | `false` |
+| `referrerPubkey` | Public key of the account that owns the code | `null` |
+| `message` | `"Referral code is valid"` | `"Referral code is invalid"` |
+
+### SDK helpers
+
+`Identities.getReferralInfo(demos, address?)` (defaults to the connected wallet's address) and `Identities.validateReferralCode(demos, code)`. Both sign the request, so connect a wallet first; any wallet works, and no DEM is spent.
+
+```javascript
+// referral.mjs: run with `REFERRAL_CODE=... node referral.mjs` (ESM, top-level await)
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { Identities } from "@kynesyslabs/demosdk/abstraction"
+
+const demos = new Demos()
+await demos.connect(process.env.DEMOS_RPC) // for example https://omnipoint.demos.network/rpc
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+const identities = new Identities()
+
+const check = await identities.validateReferralCode(demos, process.env.REFERRAL_CODE)
+if (check.result !== 200) {
+    console.error("validateReferralCode failed:", check.result, check.extra)
+    process.exit(1)
+}
+console.log(check.response.message, check.response.referrerPubkey)
+
+const mine = await identities.getReferralInfo(demos)
+if (mine.result !== 200) {
+    console.error("getReferralInfo failed:", mine.result, mine.extra)
+    process.exit(1)
+}
+console.log("my code:", mine.response.referralCode)
+console.log("accounts I referred:", mine.response.totalReferrals)
+```
+
+Tested with: not run against a network. Read against `@kynesyslabs/demosdk@4.0.33` and a node build after `v1.0.0-rc.22`, 2026-12-14. `DEMOS_RPC`: see [Networks and endpoints](/concepts/networks-and-endpoints).
+
+## Related pages
+
+- [Points](/protocol/incentives/points)
+- [Identities overview](/sdk/identities/overview)
+- [RPC methods](/reference/rpc-methods)

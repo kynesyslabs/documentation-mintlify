@@ -1,0 +1,196 @@
+---
+title: "Identity subpaths"
+description: "Values exported by @kynesyslabs/demosdk/abstraction, /identity, /identity/cci and /identity/vlei in SDK 4.0.33."
+icon: "fingerprint"
+---
+
+Generated from the `@kynesyslabs/demosdk` 4.0.33 exports map and `src/abstraction/` and `src/identity/` in the SDK source. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+
+| Subpath | Values |
+|---|---|
+| `@kynesyslabs/demosdk/abstraction` | 7: `Identities`, `CoinFinder`, `EvmCoinFinder`, `XM_PROOF_DOMAIN`, `XM_PROOF_MAX_AGE_MS`, `canonicalXmAddress`, `xmBoundProofMessage` |
+| `@kynesyslabs/demosdk/identity` | 2 namespaces: `humanpassport`, `cci` |
+| `@kynesyslabs/demosdk/identity/cci` | 11 functions (also reachable as the `cci` namespace above) |
+| `@kynesyslabs/demosdk/identity/vlei` | 31 values |
+
+For which identities exist and how to link each one, see [Identities](/sdk/identities/overview).
+
+## `Identities` class
+
+```typescript
+import { Identities } from "@kynesyslabs/demosdk/abstraction"
+const identities = new Identities()
+```
+
+Every method takes a connected `Demos` instance as its first argument, except `createHumanPassportPayload` and `generateUDChallenge`.
+
+### Methods that add or remove an identity
+
+Each of these builds an `identity` transaction, signs it with the connected wallet and calls `demos.confirm`. It returns the confirm result (`RPCResponseWithValidityData`) and sends nothing. Submit the result with `demos.broadcast`. At this build, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. See [Fees and units](/concepts/fees-and-units).
+
+`options.nonce` sets the nonce. Without it, the SDK uses its auto-nonce sequence or the confirmed nonce + 1.
+
+| Method | Arguments after `demos` |
+|---|---|
+| `inferXmIdentity` | `payload: InferFromSignaturePayload, referralCode?, options?` |
+| `removeXmIdentity` | `payload: XMCoreTargetIdentityPayload, options?` |
+| `inferWeb2Identity` | `payload: Web2CoreTargetIdentityPayload, options?` |
+| `removeWeb2Identity` | `payload, options?` |
+| `addGithubIdentity` | `payload: GithubProof, referralCode?, options?` |
+| `addTwitterIdentity` | `payload: TwitterProof, referralCode?, options?` |
+| `addDiscordIdentity` | `payload: DiscordProof, referralCode?, options?` |
+| `addTelegramIdentity` | `payload: TelegramSignedAttestation, referralCode?, options?` |
+| `addWeb2IdentityViaTLSN` | `context, proof, recvHash, proofRanges, revealedRecv, username, userId, referralCode?, options?` |
+| `removeWeb2IdentityViaTLSN` | `context, username, options?: { nonce?, userId? }` |
+| `addDomainIdentity` | `hostname: string, referralCode?, options?` |
+| `removeDomainIdentity` | `hostname: string, options?` |
+| `bindPqcIdentity` | `algorithms?: "all" \| PQCAlgorithm[], options?` |
+| `removePqcIdentity` | `algorithms?: "all" \| PQCAlgorithm[], options?` |
+| `addUnstoppableDomainIdentity` | `signingAddress, signature, challenge, resolutionData, referralCode?, options?` |
+| `removeUnstoppableDomainIdentity` | `domain: string, options?` |
+| `addNomisIdentity` / `removeNomisIdentity` | `payload: NomisWalletIdentity, options?` |
+| `addHumanPassportIdentity` | `payload: HumanPassportIdentityData, options?` |
+| `removeHumanPassportIdentity` | `address: string, options?` |
+| `addEthosIdentity` | `payload: EthosWalletIdentity, options?` |
+| `removeEthosIdentity` | `payload: EthosIdentityRemoveData, options?` |
+
+GitHub, Discord and X accounts link only through TLSNotary on a network where the fork `keylessWeb2Identity` is active; it is active from block 0 on mainnet. There, `addGithubIdentity`, `addTwitterIdentity`, `addDiscordIdentity` and `inferWeb2Identity` for those contexts throw before signing: `<context> accounts link through TLSNotary on this network (keylessWeb2Identity); use addWeb2IdentityViaTLSN.`
+
+`addWeb2IdentityViaTLSN` reads the network rules first and throws before signing when:
+
+| Condition | Error text |
+|---|---|
+| `context` is `"twitter"` and `keylessWeb2Identity` is not active | `TLSN identity links for the twitter context need keylessWeb2Identity active on the network.` |
+| `context` is `"telegram"` and `tlsnVerified` is active | `TLSN identity links for the telegram context are refused on networks with tlsnVerified active; link Telegram with addTelegramIdentity.` |
+
+### Proof builders
+
+| Method | Signature | Returns |
+|---|---|---|
+| `createXmProofMessage` | `(demos, chain, targetAddress, issuedAt?)` | `Promise<string>`: `demos-xm:v1:<chain>:<targetAddress>:<ed25519Address>:<issuedAt>` |
+| `createXmIdentityProof` | `(demos, target, sign: (message) => Promise<string>, options?: { issuedAt?, legacy? })` | `Promise<InferFromSignaturePayload>` for `inferXmIdentity` |
+| `createWeb2ProofPayload` | `(demos, claim?: { context, username }, options?: { legacy? })` | `Promise<string>`: `demos:dw2p:<algorithm>:<signature>`. Throws without `claim` unless `legacy: true`. |
+| `createDomainProofPayload` | `(demos, hostname)` | `Promise<string>`: the proof the domain must host |
+| `createHumanPassportPayload` | `(claim, options?)` | the payload for `addHumanPassportIdentity` |
+| `generateUDChallenge` | `(demosPublicKey, signingAddress)` | `string` |
+
+### Reads
+
+These send an RPC request to the node and return its answer. `resolveUDDomain` uses the nodeCall `resolveUdDomain`; most others use the RPC method `gcr_routine`. They do not sign a transaction. `getIdentities` without an address throws when no wallet is connected.
+
+| Method | Arguments after `demos` | Returns |
+|---|---|---|
+| `getIdentities` | `call?, address?` | `Promise<RPCResponse>` |
+| `getXmIdentities` | `address?` | `Promise<RPCResponse>` |
+| `getWeb2Identities` | `address?` | `Promise<RPCResponse>` |
+| `getUDIdentities` | `address?` | `Promise<RPCResponse>` |
+| `getEthosIdentities` | `address?` | `Promise<RPCResponse>` |
+| `getHumanPassportIdentities` | `demosAddress` | `Promise<SavedHumanPassportIdentity[]>` |
+| `getUserPoints` | `address?` | `Promise<RPCResponse>` |
+| `validateReferralCode` | `referralCode` | `Promise<RPCResponse>` |
+| `getReferralInfo` | `address?` | `Promise<RPCResponse>` |
+| `getDemosIdsByIdentity` | `identity` | `Promise<Account[]>` |
+| `getDemosIdsByWeb2Identity` | `context: "twitter" \| "github" \| "discord" \| "telegram", username, userId?` | `Promise<Account[]>` |
+| `getDemosIdsByWeb3Identity` | `chain: "<chain>.<subchain>", address` | `Promise<Account[]>` |
+| `getDemosIdsByTwitter`, `getDemosIdsByGithub`, `getDemosIdsByDiscord`, `getDemosIdsByTelegram` | `username, userId?` | `Promise<Account[]>` |
+| `resolveUDDomain` | `domain` | `Promise<UnifiedDomainResolution>` |
+| `getNomisScore` | `walletAddress, chain?, subchain?, scoreType?` | `Promise<RPCResponse>` |
+| `getHumanPassportScore` | `address` | `Promise<RPCResponse>` |
+| `getHumanPassportClaim` | `address` | `Promise<HumanPassportClaim>` |
+| `getEthosScore` | `walletAddress` | `Promise<RPCResponse>` |
+
+Check `result` on every `RPCResponse`. See [SDK errors](/sdk/errors).
+
+## Cross-chain proof helpers
+
+| Name | Kind | Value or signature |
+|---|---|---|
+| `XM_PROOF_DOMAIN` | string | `"demos-xm:v1"` |
+| `XM_PROOF_MAX_AGE_MS` | number | `600000`. The node refuses a proof older than 10 minutes or more than 60 seconds ahead of its clock. |
+| `canonicalXmAddress` | function | `(chain, address) => string`. Trims the address; lower-cases it for `evm` and `aptos`. |
+| `xmBoundProofMessage` | function | `(chain, targetAddress, sender, issuedAt) => string`. Throws `issuedAt must be epoch milliseconds, got <value>` unless `issuedAt` is a non-negative integer of at most 15 digits. |
+
+The node checks the same message under the fork `xmProofBinding`, active from block 0 on mainnet.
+
+## `CoinFinder` and `EvmCoinFinder`
+
+Static helpers that look up native and wrapped tokens on other chains through public RPC providers.
+
+| Class | Static members |
+|---|---|
+| `CoinFinder` | `findWrappedToken`, `getNativeForSupportedChain`, `validateChain` |
+| `EvmCoinFinder` | `findNativeEth`, `findTokenPairs`, `findWrappedAssets`, `getChainName`, `getChainNameFromId`, `getNativeForSupportedChain`, `getRandomProvider`, `isValidAddress`, `validateChainId` |
+
+## `humanpassport` namespace
+
+| Name | Kind |
+|---|---|
+| `HumanPassportClient`, `HumanPassportClientDefault` | class (Human Passport API client): `initialize`, `getInstance`, `isInitialized`, `create`, `getScore`, `isHuman`, `getScorerId` |
+| `HumanPassportOnchain`, `HumanPassportOnchainDefault` | class (on-chain score reader, takes an ethers provider and a chain id): `getSupportedChains`, `isChainSupported`, `getChainName`, `getDecoderAddress`, `getScore`, `isHuman`, `getPassport`, `getFullScore`, `getChainId` |
+| `HumanPassportError` | object of error codes |
+| `HumanPassportException` | error class |
+
+## `cci` claim references
+
+A claim reference is a string `<scheme>:<identifier>`. A Demos account's claim is `demos:0x<64 lowercase hex>`.
+
+| Function | Signature | Notes |
+|---|---|---|
+| `parseClaimRef` | `(ref) => { scheme, identifier }` | Throws on a missing colon or an empty part. |
+| `demosClaimRefForAddress` | `(address) => ClaimReference` | |
+| `isDemosClaim` | `(ref) => boolean` | Never throws. |
+| `normalizeDemosAddress` | `(address) => string` | `0x` + 64 lowercase hex. Throws on other input. |
+| `demosAddressFromClaim` | `(ref) => string` | Throws when the scheme is not `demos`. |
+| `signWithPrimaryClaim` | `(claim, payload: Uint8Array, demos) => Promise<Uint8Array>` | Signs with the connected wallet. |
+| `verifyPrimaryClaimSignature` | `(claim, payload, signature) => boolean` | |
+| `resolveCciRecord` | `(demos, subject?) => Promise<CciRecord>` | Reads the account's linked identities from the node. |
+| `cciLinksFrom` | `(identities) => CciLink[]` | Turns an identities answer into claim links. |
+| `cciSchemes` | `(record) => ClaimScheme[]` | |
+| `cciClaimFor` | `(record, scheme) => ClaimReference \| undefined` | |
+
+The node build this page describes has no code that reads claim references; they are a client-side format.
+
+## `identity/vlei`
+
+The subpath exports helpers to verify a vLEI credential chain, build and sign a digest-only attestation, and anchor it through a storage program. The node build this page describes has no code that reads vLEI attestations.
+
+| Group | Names |
+|---|---|
+| Schemas | `VLEI_SCHEMAS`, `AGENT_AUTHORITY_SCHEMA`, `ALL_SCHEMAS`, `SCHEMA_NAME_BY_SAID`, `CHAIN_RULES`, `VLEI_RECIPE` |
+| Verification | `verifyChain`, `txDigest`, `acdcSaid`, `hasValidSaid`, `saidify` |
+| Attestation | `buildAttestation`, `signAttestation`, `verifyAttestation`, `attestationSigningBytes`, `attestationCommitment`, `stripAttestationSignature`, `canonicalDigest`, `ATTESTATION_DOMAIN_PREFIX` |
+| Anchoring | `anchorAttestation`, `resolveAttestation`, `attestationProgramName`, `attestationRefFor`, `AnchorBroadcastError` |
+| Results | `toVerifyResult`, `signVerifyResult`, `verifyVerifyResultSignature`, `verifyResultSigningBytes`, `VERIFYRESULT_DOMAIN_PREFIX` |
+| Claims | `keriClaim`, `vleiClaim` |
+
+## Example
+
+```typescript
+import { xmBoundProofMessage, XM_PROOF_MAX_AGE_MS } from "@kynesyslabs/demosdk/abstraction"
+import { cci } from "@kynesyslabs/demosdk/identity"
+
+const demosAddress = "0x" + "ab".repeat(32) // your account's ed25519 address
+const message = xmBoundProofMessage(
+    "evm",
+    "0x" + "CD".repeat(20), // the wallet you link
+    demosAddress,
+    Date.now(),
+)
+console.log(message.startsWith("demos-xm:v1:evm:0x" + "cd".repeat(20))) // true: EVM addresses are lower-cased
+console.log(XM_PROOF_MAX_AGE_MS) // 600000
+
+const claim = cci.demosClaimRefForAddress(demosAddress)
+console.log(claim.startsWith("demos:")) // true
+console.log(cci.isDemosClaim(claim)) // true
+console.log(cci.demosAddressFromClaim(claim) === cci.normalizeDemosAddress(demosAddress)) // true
+```
+
+Tested with SDK 4.0.33 on Node.js 22.23.3, offline, 2026-12-14. Save as an `.mjs` file.
+
+## Related pages
+
+- [Identities](/sdk/identities/overview)
+- [Cross-chain identities](/sdk/identities/cross-chain)
+- [Web2 accounts](/sdk/identities/web2-accounts)
+- [TLSNotary subpath](/sdk/reference/tlsnotary)
+- [Network rules](/protocol/network-rules)

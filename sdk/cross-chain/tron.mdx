@@ -1,111 +1,157 @@
 ---
-title: "Tron"
-description: "TRON is a decentralized blockchain platform that focuses on high-throughput, scalability, and content distribution. The DEMOS TRON SDK lets you prepare and sign TRX transfer payloads from a Demos transaction."
+title: "Sign and send TRX transfers"
+description: "Use the SDK's TRON class to create a key, sign messages, and sign and broadcast TRX transfers directly to a TRON node. Demos nodes do not run TRON operations."
 icon: "bolt"
 ---
 
-# TRON
+The SDK's `TRON` class signs TRX transfers and messages with your key, and broadcasts signed transfers straight to a TRON node that you choose. It is a thin wrapper around [TronWeb](https://github.com/tronprotocol/tronweb).
 
-TRON is a decentralized blockchain platform that focuses on high-throughput, scalability, and content distribution. The DEMOS TRON SDK lets you prepare and sign TRX transfer payloads from a Demos transaction.
+TRON support is signing and direct broadcast only. Demos nodes do not run TRON operations:
 
-The SDK is built on top of [TronWeb](https://tronweb.network/docu/docs/intro/) and exposes a small set of helpers covering the common operations.
+- An XM script that names the chain `tron` is refused with `operation "<name>" names an unknown chain`.
+- Nodes have no TRON pay executor.
+- You cannot link a TRON address to a Demos identity.
 
-### Setting up a wallet
+No Demos transaction is involved, so nothing on this page costs DEM. Any fee on a transfer is charged by TRON.
 
-Install the [TronLink](https://www.tronlink.org/) wallet extension or any wallet that exposes a TRON private key. You will need the raw private key (with or without a leading `0x`) to connect the SDK.
+## Before you start
 
-### Creating the SDK instance
+- **SDK:** `@kynesyslabs/demosdk@4.0.33`.
+- **Runtime:** Node.js 20.19.0 or later (the SDK's `engines` field). The samples are ES modules (`.mjs`) with top-level `await`.
+- **TRON endpoint:** the HTTP URL of a TRON full node (TronWeb's `fullHost`). The samples read it from `TRON_RPC`.
+- **Key:** a throwaway TRON private key, as hex, in `TRON_PRIVATE_KEY`. Step 1 shows how to create one. Never use a key that holds real funds for testing.
 
-You need a TRON HTTP RPC endpoint. The TRON Foundation provides public mainnet and testnet endpoints; alternatively, [TronGrid](https://www.trongrid.io/) and [GetBlock](https://getblock.io/) offer hosted endpoints.
+```bash
+npm install @kynesyslabs/demosdk@4.0.33
+```
 
-```ts
+Import the class from either entry point. Both give the same class.
+
+```js
 import { TRON } from "@kynesyslabs/demosdk/xm-localsdk"
-
-const instance = await TRON.create("https://api.shasta.trongrid.io")
+// or
+import { TRON } from "@kynesyslabs/demosdk/xmcore/tron"
 ```
 
-### Connecting your wallet
+`TRON` is not exported from `@kynesyslabs/demosdk/xm-websdk`.
 
-```ts
-await instance.connectWallet("your_tron_private_key")
-```
+## Steps
 
-The private key may be passed with or without a leading `0x`; whitespace is trimmed automatically.
+<Steps>
+  <Step title="Create a throwaway key">
+    `createWallet("")` makes a new key locally. It needs no TRON endpoint.
 
-### Getting your address
+    ```js create-wallet.mjs
+    import { TRON } from "@kynesyslabs/demosdk/xm-localsdk"
 
-```ts
-const address = instance.getAddress()
-// returns a base58 address (e.g. TXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX)
-```
+    // No URL: the instance has no provider, which createWallet does not need.
+    const tron = await TRON.create()
 
-### Getting your balance
+    const { address, privateKey } = await tron.createWallet("")
+    console.log("address:", address)
+    // Keep privateKey in your secret store. Do not print or commit it.
+    ```
 
-```ts
-const balanceSun = await instance.getBalance(address)
-// balance is returned as a string in SUN
-// 1 TRX = 1,000,000 SUN
-```
+    The password must be empty. Any other value throws `Password encryption is not implemented. Refusing to return an unencrypted TRON private key.`
 
-### Creating a transaction
+    Tested with SDK 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.
+  </Step>
 
-`preparePay` produces a signed TRX transfer ready to broadcast. The amount is specified in **SUN** (the smallest TRX unit, where 1 TRX = 1,000,000 SUN):
+  <Step title="Connect, load the key, and sign a message">
+    `TRON.create(url)` sets the TronWeb provider and asks the node for its current block. If that fails, it logs `[TRON] Connection failed:` and sets `connected` to `false`. It does not throw, so check `connected`. It also prints `setting rpc url` and the URL to the console.
 
-```ts
-const tx = await instance.preparePay(
-    "TXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX", // receiver (base58)
-    "1000000",                            // 1 TRX, in SUN
-)
-```
+    `connectWallet(key)` takes the hex key with or without a leading `0x`, and trims spaces. `getAddress()` returns the base58 address (it starts with `T`).
 
-For multiple transfers in one batch, use `preparePays`:
+    ```js sign.mjs
+    import { TRON } from "@kynesyslabs/demosdk/xm-localsdk"
 
-```ts
-const txs = await instance.preparePays([
-    { address: "TXXXXX...", amount: "1000000" },
-    { address: "TYYYYY...", amount: "2000000" },
-])
-```
+    const rpc = process.env.TRON_RPC
+    const key = process.env.TRON_PRIVATE_KEY
+    if (!rpc || !key) throw new Error("Set TRON_RPC and TRON_PRIVATE_KEY")
 
-### Broadcasting a transaction
+    const tron = await TRON.create(rpc)
+    console.log("connected:", tron.connected)
 
-```ts
-const response = await instance.sendTransaction(tx)
-// response.result is "success" or "error"
-// response.hash is the txid on success
-```
+    await tron.connectWallet(key)
+    const address = tron.getAddress()
+    console.log("address:", address)
 
-### Signing messages
+    const message = "hello from my app"
+    const signature = await tron.signMessage(message)
+    const verified = await tron.verifyMessage(message, signature, address)
+    console.log("verified:", verified)
+    ```
 
-```ts
-const message = "Hello, world!"
+    Signing and verifying run locally. `verifyMessage(message, signature, address)` recovers the signer's base58 address and compares it with `address`, ignoring case. It returns `false` on a mismatch or an error.
 
-const signature = await instance.signMessage(message)
+    Tested with SDK 4.0.33 on Node.js 20.20.0 and 22.23.3, with no TRON node reachable (`connected: false`), 2026-12-14.
+  </Step>
 
-const verified = await instance.verifyMessage(
-    message,
-    signature,
-    instance.getAddress(),
-)
-```
+  <Step title="Sign and send a TRX transfer">
+    Amounts are in SUN, the smallest TRX unit: 1 TRX = 1 000 000 SUN (`TRON.SUN_PER_TRX`). `TRON.trxToSun("1.5")` returns `1500000n`. `TRON.sunToTrx(2500000n)` returns `"2.5"`.
 
-### Hacking
+    - `getBalance(address)` returns the balance in SUN, as a string.
+    - `preparePay(to, amountSun)` builds and signs one transfer. It does not send it.
+    - `preparePays([{ address, amount }, ...])` builds and signs one transfer per entry, and returns them in an array.
+    - `sendTransaction(signedTx)` broadcasts one signed transfer. It returns `{ result: "success", hash }` or `{ result: "error", error }`, and does not throw.
 
-The DEMOS TRON SDK is a thin wrapper around [TronWeb](https://github.com/tronprotocol/tronweb). For advanced operations (smart contracts, TRC10/TRC20 tokens, resources, etc.) you can access the underlying TronWeb instance directly:
+    ```js send.mjs
+    import { TRON } from "@kynesyslabs/demosdk/xm-localsdk"
 
-| Property            | Type       | Description                                      |
-| ------------------- | ---------- | ------------------------------------------------ |
-| `instance.provider` | `TronWeb`  | Provides read-only access to blockchain data     |
-| `instance.wallet`   | `TronWeb`  | Initialized with a private key for signing       |
+    const rpc = process.env.TRON_RPC
+    const key = process.env.TRON_PRIVATE_KEY
+    const to = process.env.TRON_TO
+    if (!rpc || !key || !to) throw new Error("Set TRON_RPC, TRON_PRIVATE_KEY and TRON_TO")
 
-### Resources
+    const tron = await TRON.create(rpc)
+    if (!tron.connected) throw new Error("TRON node not reachable")
+    await tron.connectWallet(key)
 
-1. [Official TRON Website](https://tron.network/)
-2. [Official TRON Developer Docs](https://developers.tron.network/)
-3. [TronWeb GitHub](https://github.com/tronprotocol/tronweb)
-4. [Tronscan Block Explorer](https://tronscan.org/)
-5. [Shasta Testnet Faucet](https://www.trongrid.io/shasta)
+    const balanceSun = await tron.getBalance(tron.getAddress())
+    console.log("balance:", TRON.sunToTrx(BigInt(balanceSun)), "TRX")
 
-### API Reference
+    const amountSun = TRON.trxToSun("1").toString() // 1 TRX = 1000000 SUN
+    const signedTx = await tron.preparePay(to, amountSun)
 
-[https://kynesyslabs.github.io/demosdk-api-ref/classes/xmwebsdk.TRON.html](https://kynesyslabs.github.io/demosdk-api-ref/classes/xmwebsdk.TRON.html)
+    const res = await tron.sendTransaction(signedTx)
+    if (res.result === "success") {
+        console.log("txid:", res.hash)
+    } else {
+        console.error("broadcast failed:", res.error)
+    }
+    ```
+
+    `preparePay` and `preparePays` round a fractional SUN amount down to a whole number.
+  </Step>
+</Steps>
+
+## Check it worked
+
+- Step 2 prints `verified: true`.
+- Step 3 prints `txid:` and the transaction ID. Look it up on a TRON block explorer for the same network as `TRON_RPC`.
+
+## If it fails
+
+| What you see | Cause and fix |
+|---|---|
+| `connected: false`, and `[TRON] Connection failed:` in the log | The TRON endpoint did not answer. Check `TRON_RPC`. |
+| `[REQUIRED] Provider not initialized. Call setRpc first.` | The instance has no URL. Create it with `TRON.create(url)`. |
+| `[REQUIRED] Wallet not connected` | Call `connectWallet(key)` before `getAddress`, `signMessage` or `preparePay`. |
+| `Invalid payment amount: <amount>` | The amount is negative or not a number. |
+| `Payment amount <amount> SUN exceeds maximum safe integer (9007199254740991)` | TronWeb takes the amount as a JavaScript number. Split the transfer. |
+| `{ result: "error", error: "..." }` from `sendTransaction` | The TRON node refused the transfer. `error` holds its message. |
+
+## Use TronWeb directly
+
+For anything the class does not wrap, such as TRC-10 or TRC-20 tokens and contracts, use the TronWeb instances it holds:
+
+- `tron.provider`: a TronWeb instance for the `TRON_RPC` URL, without a key.
+- `tron.wallet`: a TronWeb instance with your key, set by `connectWallet`.
+
+`JSON.stringify(tron)` leaves out the key and the URL. It returns only `name`, `connected` and `walletConnected`.
+
+## Related pages
+
+- [Cross-chain overview](/sdk/cross-chain/overview)
+- [Wallets and keys](/sdk/wallets-and-keys)
+- [Link a cross-chain address](/sdk/identities/cross-chain)
