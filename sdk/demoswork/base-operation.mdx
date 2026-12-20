@@ -7,12 +7,12 @@ icon: "layer-group"
 A base operation is an ordered list of work steps. It is the only kind of operation the node runs. This page shows how to build one and add it to a script.
 
 <Warning>
-A script built with the SDK does not run on the node at the launch build. The node refuses it at broadcast with `DEMOSWORK_SCRIPT_REFUSED`, because the steps in the script have no `id` and no `output` object. See the status box on the [DemosWork overview](/sdk/demoswork/overview).
+A script built with SDK base steps does not run on node `v1.0.0-rc.33`. The node refuses it at broadcast with `DEMOSWORK_SCRIPT_REFUSED`, because the steps in the script have no `id` and no `output` object. See the status box on the [DemosWork overview](/sdk/demoswork/overview).
 </Warning>
 
 ## Before you start
 
-- Install `@kynesyslabs/demosdk@4.0.33`.
+- Install `@kynesyslabs/demosdk@4.0.34`.
 - Build the steps first. See [Work steps](/sdk/demoswork/work-steps). The sample below uses two web2 steps so that it is complete on its own.
 
 ## Build a base operation
@@ -61,7 +61,7 @@ A script built with the SDK does not run on the node at the launch build. The no
   </Step>
 </Steps>
 
-Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 22.23.3, 2026-12-15. Nothing in this sample uses the network.
+Tested offline with `@kynesyslabs/demosdk` 4.0.34 and Node.js 22.23.3 on 2026-12-19. Node behavior refers to `v1.0.0-rc.33` on the beta mainnet.
 
 ## Check it worked
 
@@ -93,7 +93,7 @@ steps in script: 4
 - The node runs steps with these contexts: `xm`, `web2`, `native`, and `l2ps`.
 - The node does not read `critical` or `depends_on`.
 
-The script's base operation carries its step list under the key `id`, and the same list under `order`. The node reads the list from `id`.
+In the serialized script, a base operation carries its step list under the key `id`, and the same list under `order`. The node reads the list from `id`.
 
 ### Limits
 

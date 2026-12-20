@@ -4,7 +4,7 @@ description: "How referral codes are derived, when a referral pays points, how t
 icon: "user-plus"
 ---
 
-Read from `node/src/features/incentive/referrals.ts` and the GCR routines of a node build after `v1.0.0-rc.22`, and from `@kynesyslabs/demosdk@4.0.33`. Regenerate this page at each release.
+Read from `node/src/features/incentive/referrals.ts` and the GCR routines of `v1.0.0-rc.33`, and from `@kynesyslabs/demosdk@4.0.34`. Regenerate this page at each release.
 
 Every account has a referral code. When a new account includes someone's code in its first identity link that earns points, the referrer gets 2 points and the new account gets 1 point. Both go to the `referrals` bucket of each account's points. See [Points](/protocol/incentives/points).
 
@@ -29,7 +29,7 @@ The node stores the code in the account's `referralInfo` when it creates the acc
 
 ## When a referral pays
 
-The node handles the code while it applies the block with the identity link:
+The node handles the code when it awards identity points after the block commits.
 
 1. The link must earn identity points (see [Points](/protocol/incentives/points), "Rules for identity points"). ZK attestation points and campaign awards carry no referral.
 2. The new account must be eligible. It is not eligible if any of these is true:
@@ -123,7 +123,7 @@ console.log("my code:", mine.response.referralCode)
 console.log("accounts I referred:", mine.response.totalReferrals)
 ```
 
-Tested with: not run against a network. Read against `@kynesyslabs/demosdk@4.0.33` and a node build after `v1.0.0-rc.22`, 2026-12-14. `DEMOS_RPC`: see [Networks and endpoints](/concepts/networks-and-endpoints).
+Tested with: not run against a network. Read against `@kynesyslabs/demosdk@4.0.34` and `v1.0.0-rc.33`, 2026-12-19. `DEMOS_RPC`: see [Networks and endpoints](/concepts/networks-and-endpoints).
 
 ## Related pages
 

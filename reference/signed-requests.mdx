@@ -4,7 +4,7 @@ description: "The auth headers a Demos node reads, the two signed forms, the exa
 icon: "fingerprint"
 ---
 
-Written from `src/libs/network/` of the node, in a build after `v1.0.0-rc.22`, and from `@kynesyslabs/demosdk@4.0.33`.
+Written from `src/libs/network/` of the node, in node `v1.0.0-rc.33`, and from `@kynesyslabs/demosdk@4.0.34`.
 
 A client proves which key sends a request by adding auth headers to it. The node reads the same headers on every route. It accepts two forms: the **timestamp form**, which signs the identity and a time, and the **body-bound form**, which also signs the exact body, the network and, optionally, the node the request is for. Some calls accept only the body-bound form.
 
@@ -48,7 +48,7 @@ Rules:
 - The body the node receives must hash to `body-hash`. Send the body as the exact bytes you hashed.
 - The timestamp must be within 5 minutes of the node's clock, before or after.
 - Generate fresh authentication headers for each request, including retries.
-- The node refuses a body-bound request dated before the node last started.
+- The node refuses a body-bound request dated more than 2 seconds before the node last started.
 - With `audience`, the node serves the request only if the key named is its own. Send the request to the node whose key you signed for. A URL that spreads requests over several nodes can deliver it to another node, which refuses it.
 - `audience` without `body-hash` is refused.
 
@@ -57,6 +57,7 @@ Rules:
 | Call | Needs | If the request does not meet it |
 |---|---|---|
 | Peer methods `hello_peer`, `mempool`, `consensus_routine` (node to node) | body-bound form with `audience` | `401`, `<method> requires a body-bound signature`, or `<method> must be signed for this node: name its public key as the audience` |
+| Peer sync calls `syncNewBlock` and `updateSyncData` in `gcr_routine` | body-bound form with `audience` | `401`, `<method> requires a body-bound signature naming this node as the audience` |
 | SUDO methods `rate-limit/unblock`, `getCampaignData`, `awardPoints` | body-bound form with `audience`, signed by the genesis `sudoPubkey`; see below | `401` with the same texts as peer methods |
 | `nodeCall` message `requestTLSNproxy` | body-bound form with `audience` | `401`, `requestTLSNproxy requires a body-bound signature naming this node as the audience` |
 | Storage program reads that check an ACL: `nodeCall` messages `getStorageProgram`, `getStorageProgramAll`, `getStorageProgramFields`, `getStorageProgramFieldType`, `getStorageProgramItem`, `getStorageProgramValue`, `getStorageProgramsByOwner`, `hasStorageProgramField`, `searchStoragePrograms`; `gcr_routine` methods `getStorageProgram`, `getStorageProgramsByOwner`, `searchStoragePrograms`; every `GET /storage-program/...` route | body-bound form with `audience`; on `GET` routes, signed over the empty body | the read is served as anonymous: public programs only |
@@ -132,7 +133,7 @@ console.log(headers)
 
 It prints an object with the keys `identity`, `signature`, `timestamp`, `body-hash` and `audience`. To send the request, `POST` the same `body` string to the node's RPC URL with these headers and `Content-Type: application/json`, within 5 minutes of signing.
 
-Tested with `@kynesyslabs/demosdk@4.0.33` on Node.js 20.20.0 and 22.23.3, offline (no network), 2026-12-14. The signature was checked against the message format the node verifies.
+Written for `@kynesyslabs/demosdk@4.0.34`. This signing example was not run.
 
 ## Related pages
 

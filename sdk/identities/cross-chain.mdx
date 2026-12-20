@@ -8,12 +8,14 @@ You link a wallet address on another chain to your Demos account by signing a sh
 
 ## Before you start
 
-- SDK: `@kynesyslabs/demosdk@4.0.33`, Node.js 22, ES modules (the samples use top-level `await`).
-- Network: set `DEMOS_RPC` to the RPC URL in [Networks and endpoints](/concepts/networks-and-endpoints). The samples fall back to `https://omnipoint.demos.network/rpc`.
+- SDK: `@kynesyslabs/demosdk@4.0.34`, Node.js 22, ES modules (the samples use top-level `await`).
+- Set `DEMOS_RPC` to a validator RPC URL for your network. Signing needs the current block height, network parameters and fork rules. See [Networks and endpoints](/concepts/networks-and-endpoints).
 - A throwaway Demos wallet with testnet DEM, its recovery phrase in `DEMOS_MNEMONIC`. At this build, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. See [Fees and units](/concepts/fees-and-units).
 - The private key of the wallet you link, in an environment variable. The samples link an EVM address and read `EVM_PRIVATE_KEY`.
 
 ### Chain keys
+
+Use a `chain` and `subchain` pair configured on the node. You can link a mainnet or testnet wallet. Only eligible mainnet links earn wallet points. For `evm`, send the numeric `chainId` for that exact subchain. For example, Ethereum uses `subchain: "mainnet"` and `chainId: 1`.
 
 The `chain` field takes one of these keys:
 
@@ -30,9 +32,11 @@ The `chain` field takes one of these keys:
 | `btc` | Bitcoin |
 | `aptos` | Aptos |
 
-For `xrpl`, `ton`, `ibc`, `atom`, `near` and `aptos`, also send the wallet's public key in `publicKey`.
+For `xrpl`, `ton`, `ibc`, `atom`, `near` and `aptos`, also send the wallet's public key in `publicKey`. For `atom`, use the `cosmos` address prefix. For `ibc`, use `cosmos`, `osmo` or `stars`. If you provide `displayAddress`, use the canonical form of the wallet address. For EVM, set `isEVM: true`.
 
 ## What the wallet signs
+
+If you build the payload yourself, keep `chain` and `subchain` within 64 characters each. Each address and `publicKey` can take up to 256 characters. The limits for `signature` and `signedData` are 1 024 and 2 048 characters respectively.
 
 The wallet signs this text:
 
@@ -40,7 +44,7 @@ The wallet signs this text:
 demos-xm:v1:<chain>:<targetAddress>:<demosEd25519Address>:<issuedAtMs>
 ```
 
-`issuedAtMs` is the time in epoch milliseconds. Sign and submit within 10 minutes of that time. `Identities.createXmIdentityProof` builds the text, calls your signing function with it, and returns the payload to submit. If the wallet signs outside the SDK, `Identities.createXmProofMessage(demos, chain, targetAddress)` returns the text alone.
+`issuedAtMs` is the time in epoch milliseconds. Sign and submit within 10 minutes of that time. The node refuses a timestamp more than 1 minute ahead of its clock. The message uses lowercase for the chain and Demos address. It also uses lowercase for EVM and Aptos target addresses. `Identities.createXmIdentityProof` builds the text, calls your signing function with it, and returns the payload to submit. If the wallet signs outside the SDK, `Identities.createXmProofMessage(demos, chain, targetAddress)` returns the text alone.
 
 ## Link an address
 
@@ -51,7 +55,8 @@ demos-xm:v1:<chain>:<targetAddress>:<demosEd25519Address>:<issuedAtMs>
     import { Identities } from "@kynesyslabs/demosdk/abstraction"
     import { EVM } from "@kynesyslabs/demosdk/xmcore"
 
-    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const rpc = process.env.DEMOS_RPC
+    if (!rpc) throw new Error("Set DEMOS_RPC to a validator RPC URL")
 
     const demos = new Demos()
     await demos.connect(rpc)
@@ -94,7 +99,7 @@ demos-xm:v1:<chain>:<targetAddress>:<demosEd25519Address>:<issuedAtMs>
   </Step>
 </Steps>
 
-SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 22, a node build after `v1.0.0-rc.22`, 2026-12-14. Step 1 ran offline; steps 2 and 3 were not run on a network.
+Written for `@kynesyslabs/demosdk@4.0.34`, Node.js 22 and node `v1.0.0-rc.33`. The examples were not run.
 
 ## Check it worked
 
@@ -103,11 +108,11 @@ A successful broadcast replies with `result` 200 and `response` set to `null`. T
 | Field | Value |
 |---|---|
 | `extra.message` | Text that ends with `. Transaction applied.` |
-| `extra.confirmationBlock` | The block number the node recorded for the transaction in its mempool |
+| `extra.confirmationBlock` | The estimated inclusion block |
 | `extra.lastBlockNumber` | The node's last block |
 | `extra.hash` | The transaction hash |
 
-Read your linked addresses back:
+After the transaction is included in a block, read your linked addresses back.
 
 ```typescript
 const linked = await identities.getXmIdentities(demos)
@@ -134,7 +139,10 @@ console.log(removed.result, JSON.stringify(removed.extra))
 ## If it fails
 
 - `inferXmIdentity` and `removeXmIdentity` throw `[Confirm] Transaction is not valid: <message>` when the node refuses the transaction at confirm. The message says why.
-- A refused broadcast replies with `result` 400. When the node refuses the identity itself, `extra.message` ends with `. Transaction not applied.`
+- A refused broadcast replies with `result` 400. Check `extra.message` for a proof refusal and `extra.error` for an admission error.
+- `Failed: Unsupported chain` means you need to check the chain and subchain, including letter case.
+- `Failed: ChainId does not match the given subchain` means you need the EVM chain ID for the subchain you named.
+- If the node asks for a canonical address, use the form in its message and sign a new proof.
 - A proof older than 10 minutes is refused. Build a new proof and submit it again.
 
 See [SDK errors](/sdk/errors) for errors the SDK raises.

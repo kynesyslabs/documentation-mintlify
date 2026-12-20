@@ -9,8 +9,8 @@ Each case below starts from a `TLSNotaryService` built on a connected `Demos` in
 ## Before you start
 
 - **Browser.** Attestation runs in a browser (Web Worker and WebAssembly).
-- **Network.** On mainnet (chain id `8587492`) `@kynesyslabs/demosdk` 4.0.33 cannot attest: it has no mainnet notary pinned, and `createTLSNotary` throws before it sends anything. See [Requirements](/sdk/web2/tlsnotary/api-reference#requirements).
-- **Cost.** Each attestation pays 1 DEM for its `tlsn_request`. Each store pays `1 + ceil(proof.length / 1024)` DEM. Both pay the transaction fee as well. See [Charges](/sdk/web2/tlsnotary/api-reference#charges).
+- **Network.** These examples target node `v1.0.0-rc.33`. On mainnet (chain id `8587492`) `@kynesyslabs/demosdk` 4.0.34 cannot attest: it has no mainnet notary pinned, and `createTLSNotary` throws before it sends anything. See [Requirements](/sdk/web2/tlsnotary/api-reference#requirements).
+- **Cost.** Your wallet pays in testnet DEM. A `tlsn_request` costs 1 DEM. A store costs `1 + ceil(proof.length / 1024)` DEM. Both pay the transaction fee as well. See [Charges](/sdk/web2/tlsnotary/api-reference#charges).
 - **Deadline.** Store or link a proof within 3600 s of attesting it.
 - **Public data.** What a stored proof reveals is public: the store transaction carries the presentation.
 
@@ -100,7 +100,8 @@ Then link `result.presentation` within 3600 s with `addWeb2IdentityViaTLSN`; see
 - **Custom ranges** (`attest(request, { sent, recv })`) are byte offsets into the raw transcript, not into the response body. The first received bytes are the status line and headers, so `recv: [{ start: 0, end: 200 }]` reveals the start of the headers, not a field of the body.
   - The SDK always adds the request line, `Host` and `X-Demos-Bind` to `sent`.
   - A range over a credential value throws before notarisation, for example `TLSNotary reveal ranges expose the value of the authorization request header; reveal its name only`. You have paid only the request.
-  - Header order can change between runs, so offsets taken from one run may not fit the next.
+  - Reveal the header names and line endings. On the response side, hide only `Set-Cookie` values in the headers. You can still hide the body for a store.
+  - The SDK sets `Connection: close`. Header order can change between runs. If the SDK says the ranges could cover two exchanges, request a fresh session. See [Reveal rules](/sdk/web2/tlsnotary/api-reference#reveal-rules).
 - **To see the layout**, read a transcript with `getTranscript`. It uses the instance's proxy session, and a session serves one connection, so do it on a separate request (1 DEM) from the one you attest with:
 
 ```js

@@ -1,10 +1,10 @@
 ---
 title: "WebSDK: Demos and DemosTransactions"
-description: "Members of the Demos class and the DemosTransactions functions in @kynesyslabs/demosdk 4.0.33, with signatures, defaults and errors."
+description: "Members of the Demos class and the DemosTransactions functions in @kynesyslabs/demosdk 4.0.34, with signatures, defaults and errors."
 icon: "code"
 ---
 
-This page lists the public members of `Demos` and `DemosTransactions` in `@kynesyslabs/demosdk` 4.0.33, from the published type declarations (`build/websdk/demosclass.d.ts`, `build/websdk/DemosTransactions.d.ts`). Members whose name starts with `_` are internal and are not listed. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+This page lists the public members of `Demos` and `DemosTransactions` in `@kynesyslabs/demosdk` 4.0.34, from the published type declarations (`build/websdk/demosclass.d.ts`, `build/websdk/DemosTransactions.d.ts`). Members whose name starts with `_` are internal and are not listed. Node behaviour is that of `v1.0.0-rc.33`.
 
 ```javascript
 import { Demos, DemosTransactions } from "@kynesyslabs/demosdk/websdk"
@@ -41,7 +41,7 @@ Set `expectedChainId` on each connection used to sign transactions. For chain id
 | `newMnemonic` | `newMnemonic(strength?: 128 \| 256): string` | Default 128 bits: 12 words. 256 bits: 24 words. |
 | `connectWallet` | `connectWallet(mnemonic: string, options?: { algorithm?, dual_sign? }): Promise<string>` | Returns the address: `0x` and 64 hex characters. `algorithm` defaults to `"ed25519"`; `dual_sign` defaults to `false`. Passing `Uint8Array` seed bytes is deprecated and gives a different address. |
 | `connectWalletFromPrivateKey` | `connectWalletFromPrivateKey(privateKeyHex: string, options?): Promise<string>` | Takes 64 hex characters, with or without `0x`. The SDK uses them as a master seed and derives the keypair from it, so the result is not the ed25519 key of another tool. |
-| `walletConnected` | `get walletConnected(): boolean` | |
+| `walletConnected` | `get walletConnected(): boolean` | After `disconnect()` the getter returns `null`, while `toJSON()` reports `false`. |
 | `getAddress` | `getAddress(): string` | The public key of the connected wallet as `0x` hex. |
 | `getEd25519Address` | `getEd25519Address(): Promise<string>` | The ed25519 address, also when the wallet signs with a post-quantum algorithm. |
 | `keypair` | `get keypair(): { publicKey: Uint8Array; privateKey: Uint8Array }` | The keys of the connected wallet's algorithm. |
@@ -75,7 +75,7 @@ const valid = await demos.verifyMessage("hello", signature.data, address, {
 console.log(valid) // true
 ```
 
-Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 20.20.0, no network, 2026-12-14.
+This example signs a local message with SDK 4.0.34. It needs no node.
 
 ## Messages
 
@@ -102,7 +102,7 @@ Defaults for `payAndWait` are those of `broadcastAndWait`. `pay` throws `[REQUIR
 | Member | Signature | Notes |
 | --- | --- | --- |
 | `sign` | `sign(raw_tx: Transaction, options?: { nonce?, l2ps?: { uid, chainId } }): Promise<Transaction>` | Signs a transaction you built. Needs a connected node: it reads the chain head as the reference block. |
-| `confirm` | `confirm(transaction: Transaction): Promise<RPCResponseWithValidityData>` | Asks the node to validate the transaction and quote its fee (`confirmTx`). It sends nothing to the chain. |
+| `confirm` | `confirm(transaction: Transaction): Promise<RPCResponseWithValidityData>` | Asks the node to validate the transaction (`confirmTx`). For a native send, the reply includes a fee quote. This call does not broadcast. |
 | `broadcast` | `broadcast(validationData): Promise<RPCResponse>` | Submits the confirmed transaction once (`broadcastTx`). Check `result === 200`. |
 | `broadcastAndWait` | `broadcastAndWait(validationData, opts?: { timeoutMs?, pollIntervalMs?, failFastOnBroadcastError?, waitForResultCommitment? })` | Broadcasts, then polls `getTransactionStatus` until the state is `included` or `failed`. |
 | `store` | `store(bytes: Uint8Array, options?: { nonce? }): Promise<Transaction>` | Builds and signs a `storage` transaction. |
@@ -117,15 +117,18 @@ Defaults for `payAndWait` are those of `broadcastAndWait`. `pay` throws `[REQUIR
 
 `confirm` throws `[Confirm] Transaction is not valid: <message>` when the node answers that the transaction is not valid. A valid answer from `confirm` is not a balance check for non-native transaction types. `broadcast` throws `[Broadcast] Transaction is not valid: <message>` if you pass it a refused `confirm` answer.
 
-The fee quote is in the `confirm` answer. `totalFeeOs(validityData)` from `./websdk` returns it in OS as a `bigint`.
+For a native send, read `response.data.transaction.attrs.total_fee` from the `confirm` reply. The node quotes the fee in OS as a decimal string.
 
-The next sample reads three environment variables: `DEMOS_RPC` (optional), `DEMOS_MNEMONIC` (the recovery phrase of a throwaway wallet) and `DEMOS_TO` (the receiving address).
+`totalFeeOs(validityData)` returns the cost that `demos.run` checks against its cap, in OS as a `bigint`. It uses the native quote when available and otherwise reads fee fields. It also accounts for charges in the signed transaction. See [How the runner checks fees](/sdk/transactions/programmatic).
+
+Set `DEMOS_RPC` to a [validator RPC URL](/concepts/networks-and-endpoints). Signing needs the node’s block height and network rules. In production mode, the node must be a staked validator to accept the broadcast. Set `DEMOS_MNEMONIC` to a throwaway wallet’s recovery phrase and `DEMOS_TO` to the receiving address. The sample spends 1 testnet DEM plus the fee.
 
 ```javascript
-import { Demos, totalFeeOs } from "@kynesyslabs/demosdk/websdk"
+import { Demos } from "@kynesyslabs/demosdk/websdk"
 import { demToOs, osToDem } from "@kynesyslabs/demosdk/utils"
 
-const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const rpc = process.env.DEMOS_RPC
+if (!rpc) throw new Error("Set DEMOS_RPC to a validator RPC URL")
 const demos = new Demos()
 await demos.connect(rpc)
 await demos.connectWallet(process.env.DEMOS_MNEMONIC)
@@ -134,7 +137,9 @@ const amount = demToOs("1")
 const signed = await demos.pay(process.env.DEMOS_TO, amount)
 const validity = await demos.confirm(signed)
 
-const fee = totalFeeOs(validity)
+const quote = validity.response.data.transaction.attrs?.total_fee
+if (quote === undefined) throw new Error("Missing native fee quote")
+const fee = BigInt(quote)
 console.log("amount:", amount, "OS =", osToDem(amount), "DEM")
 console.log("fee:", fee, "OS =", osToDem(fee), "DEM")
 
@@ -142,7 +147,7 @@ const { hash, status } = await demos.broadcastAndWait(validity)
 console.log(hash, status.state)
 ```
 
-This sample sends a transaction and spends testnet DEM. Use a throwaway wallet. See [Wallets and keys](/sdk/wallets-and-keys).
+See [Wallets and keys](/sdk/wallets-and-keys) for setup.
 
 ## Low-level calls
 
@@ -161,11 +166,11 @@ This sample sends a transaction and spends testnet DEM. Use a throwaway wallet. 
 | --- | --- | --- |
 | `getLastBlockNumber` | `(): Promise<number>` | The head height. |
 | `getLastBlockHash` | `(): Promise<string \| null>` | The head hash. |
-| `getBlocks` | `(start?: number \| "latest", limit?: number): Promise<Block[]>` | |
+| `getBlocks` | `(start?: number \| "latest", limit?: number): Promise<Block[]>` | Supply both arguments. Start at `"latest"` or a nonnegative block number (inclusive). Use a positive limit. Numeric inputs must be safe integers. Blocks come back in descending order. Invalid arguments give node result 400. |
 | `getBlockByNumber` | `(blockNumber: number): Promise<Block>` | |
 | `getBlockByHash` | `(blockHash: string): Promise<Block>` | |
 | `getTxByHash` | `(txHash?: string): Promise<Transaction>` | |
-| `getTransactions` | `(start?: number \| "latest", limit?: number): Promise<RawTransaction[]>` | |
+| `getTransactions` | `(start?: number \| "latest", limit?: number): Promise<RawTransaction[]>` | Starts at `"latest"` (default) or a nonnegative transaction ID (inclusive), in descending ID order. Use safe integers for numeric inputs. The positive limit defaults to 100 and the node returns at most 100 rows. The reply size limit can shorten a page. |
 | `getTransactionHistory` | `(address: string, type?: TransactionContent["type"] \| "all", options?: { start?, limit? }): Promise<Transaction[]>` | `type` defaults to `"all"`. |
 | `getMempool` | `(): Promise<Transaction[]>` | |
 | `getPeerlist` | `(): Promise<IPeer[]>` | |
@@ -214,7 +219,7 @@ Every builder takes an optional `nonce`. If you leave it out, the builder resolv
 | Member | Signature | Returns |
 | --- | --- | --- |
 | `getValidatorInfo` | `(address: string): Promise<ValidatorInfo \| null>` | `null` if the address never was a validator. |
-| `getValidators` | `(blockNumber?: number): Promise<ValidatorInfo[]>` | The validators the node records at that block. When the node cannot be reached, the error envelope comes back instead of an array. |
+| `getValidators` | `(blockNumber?: number): Promise<ValidatorInfo[]>` | Returns active records with `valid_at <= blockNumber`. The height defaults to the latest block. For historical membership, use `getValidatorSet(blockNumber)`. When the node cannot be reached, the error envelope comes back instead of an array. |
 | `getValidatorByMint` | `(mint: string): Promise<ValidatorInfo \| null>` | The validator whose seat the Solana NFT mint backs. |
 | `getStakedAmount` | `(address: string): Promise<string>` | The staked amount as a decimal string. `"0"` when the address has no validator record, and for any answer that is not a string. |
 
@@ -251,13 +256,17 @@ Not active on mainnet: fork `networkGovernance` has no activation height.
 
 | Member | Notes |
 | --- | --- |
-| `run` | One call per transaction type: `pay`, `transfer`, `attest`, `tokens`, `storage`, `escrow`, `validator`, `governance`, `xm`, `bridge`, `demoswork`, `ipfs`, `d402`, `contracts`. It confirms and broadcasts within a fee cap (`DEFAULT_MAX_FEE_DEM` is 5). `tokens`, `escrow`, `ipfs` and `contracts` build transaction types the network does not accept. At this build the node refuses a `demoswork` script built with SDK 4.0.33 at broadcast; see [DemosWork](/sdk/demoswork/overview). See [Send transactions in one call with demos.run](/sdk/transactions/programmatic). |
+| `run` | One call per transaction type: `pay`, `transfer`, `attest`, `tokens`, `storage`, `escrow`, `validator`, `governance`, `xm`, `bridge`, `demoswork`, `ipfs`, `d402`, `contracts`. It confirms and broadcasts within a fee cap (`DEFAULT_MAX_FEE_DEM` is 5). `tokens`, `escrow`, `ipfs` and `contracts` build transaction types the network does not accept. At broadcast, the node refuses a `demoswork` script from SDK 4.0.34 if a base operation runs a step. See [DemosWork](/sdk/demoswork/overview). See [Send transactions in one call with demos.run](/sdk/transactions/programmatic). |
 | `tx` | The `DemosTransactions` functions, with `tx.sign(raw_tx)` bound to this instance. |
 | `DemosTransactions`, `transactions` | The `DemosTransactions` object. Kept for old code; use `tx`. |
 | `web2` | `createDahr()`, `getTweet(url)`, `getDiscordMessage(url)`, `getDomainProof(url)`. See [DAHR reference](/sdk/web2/dahr-reference). |
 | `tlsnotary` | `tlsnotary(config?): Promise<TLSNotary>`. See [TLSNotary](/sdk/reference/tlsnotary). |
 | `DemosWebAuth` | The `DemosWebAuth` class. |
 | `skeletons` | Empty request and transaction shapes. |
+
+For `web2.createDahr()`, use a public HTTP or HTTPS target outside the Demos network. Keep the normalized URL within 4096 characters and the whole `web2ProxyRequest` within 64 KiB, with at most 128 headers. The relay drops hop-by-hop headers such as `Connection`, `Keep-Alive` and `Upgrade`. It marks outbound requests with `X-Demos-DAHR-Relay`. Node RPC and metrics endpoints refuse marked requests with HTTP 403. The RPC node checks the submitted result against its own fetch. Other validators do not fetch the origin again.
+
+For `web2.getDomainProof(url)`, use `https://<host>/.well-known/demos-cci.txt` on the default HTTPS port. Serve up to 4096 bytes directly from a public host. The node follows no redirects. If the node returns 429, wait for `retryAfterSeconds` before retrying.
 
 ## Deprecated and not served
 
@@ -277,7 +286,7 @@ Not active on mainnet: fork `networkGovernance` has no activation height.
 | `prepare` | `(data?: any): Promise<Transaction>` | |
 | `pay` | `(to, amount: number \| bigint, demos, options?: { nonce? }): Promise<Transaction>` | Signed `native` transfer. |
 | `transfer` | same as `pay` | |
-| `atomicWork` | `(payload: AtomicWorkPayload, demos, options?: { nonce? }): Promise<Transaction>` | Signed `atomicWork` transaction. |
+| `atomicWork` | `(payload: AtomicWorkPayload, demos, options?: { nonce? }): Promise<Transaction>` | Builds and signs an `atomicWork` transaction. The `atomicWork` fork has no activation height at mainnet genesis. The node refuses Work edits while the fork is inactive. |
 | `sign` | `(raw_tx, keypair, options: { algorithm, chainId?, referenceBlock }): Promise<Transaction>` | Low-level signing. `demos.sign` fills these for you. |
 | `signWithAlgorithm` | `(data: string, keypair, options: { algorithm }): Promise<{ type, data }>` | Throws `Unsupported algorithm: <name>`. |
 | `confirm` | `(transaction, demos): Promise<RPCResponseWithValidityData>` | Same as `demos.confirm`. |

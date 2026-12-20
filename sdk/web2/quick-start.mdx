@@ -8,12 +8,12 @@ At the end of this page you will have fetched `https://example.com` through a De
 
 ## What you need
 
-- **Network.** The samples read the RPC URL from `DEMOS_RPC`. See [Networks and endpoints](/concepts/networks-and-endpoints) for the value.
-- **SDK and runtime.** `@kynesyslabs/demosdk@4.0.33` on Node.js 20.19.0 or later, as ES modules (`.mjs` files with top-level `await`).
+- **Network.** Set `DEMOS_RPC` to the RPC URL of a trusted validator that serves Web2 requests. Keep the session on that node. Reading a transaction by hash only needs an RPC on the same network. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- **SDK and runtime.** `@kynesyslabs/demosdk@4.0.34` on Node.js 20.19.0 or later, as ES modules (`.mjs` files with top-level `await`).
 - **A throwaway wallet with testnet DEM.** Each request sends one transaction and pays its fee. See [Fees and units](/concepts/fees-and-units). `startProxy` does not show the fee before it pays.
 
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
 ## Steps
@@ -41,7 +41,7 @@ npm install @kynesyslabs/demosdk@4.0.33
 
     Expected output: `Address: 0x` followed by 64 hex characters. Fund that address with testnet DEM before the next step.
 
-    Tested with SDK 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.
+    Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19.
   </Step>
   <Step title="Connect, open a session and fetch a page">
     Call `connect` before `connectWallet`. The SDK reads the network rules from the node before it signs, and throws `NetworkInfoUnavailableError` when it cannot.
@@ -49,7 +49,8 @@ npm install @kynesyslabs/demosdk@4.0.33
     ```javascript dahr-get.mjs
     import { Demos } from "@kynesyslabs/demosdk/websdk"
 
-    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const rpc = process.env.DEMOS_RPC
+    if (!rpc) throw new Error("Set DEMOS_RPC")
 
     const demos = new Demos()
     await demos.connect(rpc)
@@ -81,10 +82,10 @@ npm install @kynesyslabs/demosdk@4.0.33
 
     Expected output: `Status: 200` with the status text, two 64-character hex hashes and a transaction hash.
 
-    Written for SDK 4.0.33 and a node build after `v1.0.0-rc.22`.
+    Written for SDK 4.0.34 and node `v1.0.0-rc.33`.
   </Step>
   <Step title="Send a POST with a body">
-    Bodies are sent with `POST`, `PUT` and `PATCH`. The node drops the body of a `GET` or `DELETE`. An object payload is sent as canonical JSON, and the SDK adds `Content-Type: application/json` when you did not set one. Point `TARGET_URL` at an endpoint of yours that answers `POST` with a 2xx status.
+    Keep the whole RPC request within 64 KiB, including the JSON wrapper and up to 128 headers. Bodies are sent with `POST`, `PUT` and `PATCH`. The node drops the body of a `GET` or `DELETE`. An object payload is sent as canonical JSON, and the SDK adds `Content-Type: application/json` when you did not set one. Point `TARGET_URL` at an endpoint of yours that answers `POST` with a 2xx status.
 
     ```javascript
     const posted = await dahr.startProxy({
@@ -120,7 +121,8 @@ npm install @kynesyslabs/demosdk@4.0.33
     import { createHash } from "node:crypto"
     import { Demos } from "@kynesyslabs/demosdk/websdk"
 
-    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const rpc = process.env.DEMOS_RPC
+    if (!rpc) throw new Error("Set DEMOS_RPC")
     const demos = new Demos()
     await demos.connect(rpc)
 
@@ -153,8 +155,9 @@ npm install @kynesyslabs/demosdk@4.0.33
 | `Web2 proxy request was not accepted (502): Origin responded with HTTP 404 Not Found; …` | The origin did not answer 2xx; redirects count. Fix the URL, or set `allowNonSuccessStatus: true` to record the non-2xx answer. |
 | `Web2 proxy request was not accepted (400): DAHR instance not found` | The session expired (15 minutes after its last use, by default) or was closed. Call `createDahr` again. |
 | `Web2 proxy request was not accepted (400): Localhost targets are not allowed` | The node does not fetch `localhost`, loopback, private or link-local addresses. |
+| HTTP 413 `Request body too large` | Reduce the size of the whole RPC request. |
 | `Web2 proxy request was not accepted (429): web2 fetch refused: … Retry after <n> s.` | You hit a fetch cap. Wait the number of seconds in the message. |
-| `Web2 broadcast was not accepted (<result>) for <hash>: …` | The node refused the transaction, so nothing was recorded. Check the wallet balance and the message. |
+| `Web2 broadcast was not accepted (<result>) for <hash>: …` | Check the transaction status by hash before retrying. The node checks the result against its own fetch. A missing broadcast reply does not tell you whether it was recorded. |
 | `NetworkInfoUnavailableError` | The SDK could not read the network rules. Call `connect` first and check `DEMOS_RPC`. |
 
 For the limits behind the 429 answers, see [Web2 data: DAHR and TLSNotary](/sdk/web2/overview#limits).

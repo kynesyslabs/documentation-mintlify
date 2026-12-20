@@ -144,7 +144,7 @@ docker compose -f docker-compose.yml -f docker-compose.fixture.yml -f docker-com
 |---|---|
 | The height stays at 0 | The committee size is larger than the number of running validators. Check step 4 and start again with `down -v`. |
 | `We are not in the shard` in a node's log (`docker compose logs node-1`) | The node's key is not in the genesis it runs. Run `./scripts/setup.sh` again (it regenerates the keys and the genesis together), redo step 4 and start with `down -v`. |
-| A port is already in use | Change the port in `testing/devnet/.env`: `NODE<N>_PORT`, `NODE<N>_OMNI_PORT`, `POSTGRES_HOST_PORT` or `TLSNOTARY_HOST_PORT`. Run `./scripts/setup.sh` again after you change a `NODE<N>_PORT`: the genesis and the peer list carry those ports. |
+| A port is already in use, or a container fails with `address already in use` although nothing listens on it | The default node ports 53551 to 53558 lie inside the Linux range for outgoing connections (32768 to 60999 by default; check `cat /proc/sys/net/ipv4/ip_local_port_range`), so a busy host can hold one briefly. Start the stack again, or change the port in `testing/devnet/.env`: `NODE<N>_PORT`, `NODE<N>_OMNI_PORT`, `POSTGRES_HOST_PORT` or `TLSNOTARY_HOST_PORT`. Run `./scripts/setup.sh` again after you change a `NODE<N>_PORT`: the genesis and the peer list carry those ports. |
 | `Missing identity for node<N>` from a setup script | Run `./scripts/setup.sh` from `testing/devnet`; it creates the keys first. |
 
 ## More validators

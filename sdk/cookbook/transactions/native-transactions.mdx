@@ -8,8 +8,8 @@ This recipe sends DEM to another address and waits until the transaction is in a
 
 ## Before you start
 
-- **SDK:** `@kynesyslabs/demosdk@4.0.33`, in an ES module (the samples use top-level `await`).
-- **Network:** an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints). The samples read it from `DEMOS_RPC`.
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`, in an ES module (the samples use top-level `await`).
+- **Network.** The samples read `DEMOS_RPC` and default to `https://omnipoint.demos.network/rpc`. Use the same staked validator for confirmation and broadcast. See [Networks and endpoints](/concepts/networks-and-endpoints).
 - **A funded wallet.** A new recovery phrase holds no DEM, and the node refuses a send it cannot pay for. Create a wallet as shown on [Wallets and keys](/sdk/wallets-and-keys), fund its address from the faucet at `https://faucet.demos.network`, and put the recovery phrase in `DEMOS_MNEMONIC`. Never print it or commit it.
 - **A recipient:** a Demos address (`0x` and 64 hex characters) in `DEMOS_TO`.
 - **Cost:** the amount plus the transaction fee. With the launch parameters (the fee-separated path in [Fees and units](/concepts/fees-and-units#what-a-transaction-pays)) a native send pays a fee of 2 DEM: network fee 1 DEM plus RPC fee 1 DEM. Fees are paid in testnet DEM.
@@ -25,7 +25,7 @@ console.log(denomination.demToOs(100))   // 100000000000n
 console.log(denomination.demToOs("1.5")) // 1500000000n
 ```
 
-A `number` amount in whole DEM is deprecated. SDK 4.0.33 still accepts it and converts it to OS.
+A `number` amount in whole DEM is deprecated. SDK 4.0.34 still accepts it and converts it to OS.
 
 ## Send in one call
 
@@ -83,7 +83,11 @@ const tx = await demos.transfer(to, amount)
 // 2. Confirm: the node validates the transaction and quotes the fee.
 //    Throws "[Confirm] Transaction is not valid: ..." if the node refuses it.
 const validity = await demos.confirm(tx)
-console.log("Fee quote:", validity.response.data.transaction.content.transaction_fee)
+const quote = validity.response.data.transaction.attrs?.total_fee
+if (quote === undefined) throw new Error("Missing native fee quote")
+const fee = BigInt(quote)
+console.log(`Amount: ${amount} OS (${denomination.osToDem(amount)} DEM)`)
+console.log(`Fee quote: ${fee} OS (${denomination.osToDem(fee)} DEM)`)
 
 // 3. Broadcast and wait for a block.
 const { hash, status } = await demos.broadcastAndWait(validity)
@@ -95,7 +99,7 @@ console.log(`Transaction ${hash}: ${status.state} in block ${status.blockNumber}
     `transfer` (an alias of `pay`) builds and signs the transaction. It sends nothing.
   </Step>
   <Step title="Confirm">
-    `confirm` sends the signed transaction to the node for validation. The node checks it, including the balance for the amount plus the fee, and returns the fee quote. Nothing is applied yet.
+    `confirm` sends the signed transaction to the node for validation. The node checks it, including the balance for the amount plus the fee, and returns the total fee in `transaction.attrs.total_fee` as a string of OS digits. Nothing is applied yet.
   </Step>
   <Step title="Broadcast">
     `broadcastAndWait` submits the transaction and polls the node until it is `included` or `failed`. Plain `broadcast` submits once and returns the node's answer to the submission. It does not wait for a block; check the transaction later with `demos.getTransactionStatus(hash)`.
@@ -106,21 +110,22 @@ A signed transaction names a reference block. On mainnet the node accepts it onl
 
 ## Check it worked
 
-The script prints `included` and a block number. To check again later, call `await demos.getTransactionStatus(hash)`; its `state` is `included` once the transaction is in a block.
+On success, the script prints `included` and a block number. To check again later, call `await demos.getTransactionStatus(hash)`; its `state` is `included` if the block applied the transfer and `failed` if execution failed.
 
 ## If it fails
 
 | Message | What to do |
 |---|---|
 | `NetworkInfoUnavailableError` | `connect` was not called, or the node did not answer. Call `await demos.connect(rpc)` first and check `DEMOS_RPC`. |
+| `[Confirm] Transaction is not valid: [Tx Validation] [FEE ERROR] sender balance X < amount Y + fee Z` | The balance is lower than the amount plus the fee. Fund the address, or send less, and try again. |
 | `[Confirm] Transaction is not valid: [Tx Validation] [BALANCE ERROR] Insufficient balance for native send: ...` | The wallet cannot pay the amount plus the fee. Fund the address and try again. |
 | `[Confirm] Transaction is not valid: [Tx Validation] [REFERENCE BLOCK ERROR] ... sign the transaction again` | Too many blocks passed since signing. Sign and confirm again. |
-| `This node is not a staked validator and does not accept transactions; submit to a validator RPC` | The node you broadcast to does not take transactions. Use an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints). |
+| `[Broadcast] node refused the transaction (txHash=…): NOT_A_VALIDATOR` | The node you broadcast to does not take transactions. Use an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints). |
 | `BroadcastTimeoutError` | No final state before `timeoutMs`. The transaction may still land: check the hash with `getTransactionStatus` before you send again. |
 
 More error texts are on [SDK errors](/sdk/errors).
 
-Tested with: `@kynesyslabs/demosdk@4.0.33`, node build after `v1.0.0-rc.22`, Node.js 22.23.3, 2026-12-14. The amount conversion ran; the send samples were checked against the SDK types and not run against a network.
+Written for `@kynesyslabs/demosdk@4.0.34`, node `v1.0.0-rc.33` on the beta mainnet, Node.js 22.23.3, 2026-12-19. Only the amount conversion ran, offline. The send samples were type-checked.
 
 ## Related pages
 

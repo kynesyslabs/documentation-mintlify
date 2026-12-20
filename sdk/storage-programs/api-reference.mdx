@@ -1,10 +1,10 @@
 ---
 title: "Storage program API"
-description: "Reference for the storage program members of @kynesyslabs/demosdk 4.0.33: Demos methods, StorageProgram builders and helpers, read helpers and types."
+description: "Reference for the storage program members of @kynesyslabs/demosdk 4.0.34: Demos methods, StorageProgram builders and helpers, read helpers and types."
 icon: "code"
 ---
 
-This reference covers `@kynesyslabs/demosdk@4.0.33`: the subpath `@kynesyslabs/demosdk/storage` and the storage members of `Demos` from `@kynesyslabs/demosdk/websdk`. Signatures are taken from the package's type definitions. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+This reference covers `@kynesyslabs/demosdk@4.0.34`: the subpath `@kynesyslabs/demosdk/storage` and the storage members of `Demos` from `@kynesyslabs/demosdk/websdk`. Signatures are taken from the package's type definitions. Node behaviour is that of node `v1.0.0-rc.33`.
 
 ```javascript
 import { Demos } from "@kynesyslabs/demosdk/websdk"
@@ -34,7 +34,7 @@ Builds and signs a `storageProgram` transaction with `payload` as its data and `
 
 - Needs a connected wallet. Throws `[REQUIRED] Wallet not connected` without one.
 - Throws `[REQUIRED] Storage address Not found in payload` when `payload.storageAddress` is empty.
-- When `options.nonce` is omitted, the SDK sets the nonce from the node.
+- By default the SDK uses the confirmed nonce plus 1. With auto-nonce enabled, it reserves a nonce locally.
 - Returns the signed transaction. It sends nothing: pass it to `demos.confirm` and then `demos.broadcast`.
 
 ### `demos.storagePrograms.read`
@@ -43,10 +43,12 @@ Builds and signs a `storageProgram` transaction with `payload` as its data and `
 read(address: string): Promise<StorageProgramResponse>
 ```
 
+For `read.mjs`, set `DEMOS_RPC` to an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints). Set `STORAGE_ADDRESS` to the public program’s `stor-` address. For `create.mjs`, use a validator RPC URL and put a throwaway wallet’s recovery phrase in `DEMOS_MNEMONIC`.
+
 Sends `GET {rpc}/storage-program/{address}`. With a connected wallet it adds the headers `identity`, `signature` and `timestamp`. The node answers this form as an anonymous read: only programs in `public` mode come back.
 
 - Returns the program as one flat object, including its `acl`, with `success: true`.
-- Throws `storage program read failed (HTTP {status})` for any status other than 200, for example 400, 403, 404 or 500. The error carries no response body.
+- Throws `storage program read failed (HTTP {status})` for any status other than 200, for example 400, 403, 404, 500 or 503. On 503, wait before retrying. The error carries no response body.
 - For programs that are not public, read with a signed node call. See [Read storage programs](/sdk/storage-programs/rpc-queries).
 
 ```javascript read.mjs
@@ -71,7 +73,7 @@ program(payload: StorageProgramPayload, opts?: ProgrammaticTxOptions): Promise<P
 
 Signs the payload with `demos.storagePrograms.sign`, confirms it, and broadcasts it in one call.
 
-- `opts.maxFee`: fee ceiling in DEM, default `5`. The fee checked against it includes the storage size fee. Above the ceiling the call throws `FeeCapExceededError` and broadcasts nothing. Pass `null` to remove the ceiling.
+- `opts.maxFee`: fee ceiling in DEM, default `5`. The fee checked against it is the quote the node returns for the transaction, which does not include the storage size fee: a create under 10 240 bytes is quoted at 2 DEM and debits 3 DEM. In `"auto"` mode, above the ceiling the call throws `FeeCapExceededError` and broadcasts nothing. Pass `null` to remove the ceiling.
 - `opts.confirm`: `"auto"` (default), `"manual"` (confirm only; broadcast later with `demos.broadcast(result.validityData)`), or a function that gets the fee quote and returns `true` to broadcast. With a function, `maxFee` is not applied.
 - `opts.wait`: `true` waits for inclusion in a block. Default `false`.
 - `opts.nonce`: passed to `sign`.
@@ -155,17 +157,21 @@ Returns `stor-` followed by the first 40 hex characters of the SHA-256 of `{depl
 |---|---|---|
 | `getDataSize` | `(data, encoding?: StorageEncoding): number` | Bytes: for `json` the UTF-8 length of `JSON.stringify(data)`; for `binary` the decoded length of the base64 string |
 | `validateSize` | `(data, encoding?: StorageEncoding): boolean` | `true` when the size is at most 1 048 576 bytes |
-| `validateNestingDepth` | `(data: any, maxDepth?: number): boolean` | `true` when JSON nesting is at most `maxDepth`, default 64 |
+| `validateNestingDepth` | `(data: any, maxDepth?: number): boolean` | `true` when the deepest value is at most `maxDepth`, default 64. The helper counts the root as 1 and includes scalar leaves |
 | `calculateStorageFee` | `(data, encoding?: StorageEncoding): bigint` | The size fee in OS |
+
+`validateSize` checks data alone. Check the [node limits](/sdk/storage-programs/overview#limits-and-fees) for metadata, JSON counts, ACLs and the full broadcast envelope too.
 
 `calculateStorageFee` returns a fee in OS. See [Fees and units](/concepts/fees-and-units).
 
 | Data size | Size fee |
 |---|---|
-| 5 KB (5 120 bytes) | 1 DEM |
-| 15 KB (15 360 bytes) | 2 DEM |
-| 100 KB (102 400 bytes) | 10 DEM |
-| 1 MB (1 048 576 bytes) | 103 DEM |
+| 5 KiB (5 120 bytes) | 1 DEM |
+| 15 KiB (15 360 bytes) | 2 DEM |
+| 100 KiB (102 400 bytes) | 10 DEM |
+| 1 MiB (1 048 576 bytes) | 103 DEM |
+
+For this offline example, set `OWNER_ADDRESS` to the signer’s address and `NONCE` to its confirmed nonce. In a connected app, `demos.getAddressNonce(owner)` returns that value. The builder uses it to derive the storage address.
 
 ```javascript payload.mjs
 import { StorageProgram } from "@kynesyslabs/demosdk/storage"
@@ -232,7 +238,7 @@ Exported from `@kynesyslabs/demosdk/storage` as types:
 
 Exported as values: `StorageProgram`, `StorageProgramQueryError`, `STORAGE_PROGRAM_CONSTANTS`, `isStorageProgramPayload`, `isValidEncoding`, `isValidStorageLocation`.
 
-Tested with `@kynesyslabs/demosdk@4.0.33` on Node.js 20.20.0, 2026-12-14: `payload.mjs` offline, and `read.mjs` offline against a local stand-in for the node's HTTP route. `create.mjs` sends a transaction and was not run.
+Tested `payload.mjs` offline with `@kynesyslabs/demosdk@4.0.34` on Node.js 22.23.3, 2026-12-19. The node examples `read.mjs` and `create.mjs` were not run.
 
 ## Related pages
 

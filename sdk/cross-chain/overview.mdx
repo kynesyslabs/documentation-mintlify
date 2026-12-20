@@ -42,7 +42,7 @@ The SDK's `TRON` class signs TRON transactions, but the node does not run TRON o
 
 ## SDK classes and import paths
 
-Each chain has one class. All classes share a base with the same methods.
+Each chain has one class. All classes share a base. The arguments and return values depend on the chain.
 
 | Import path | Classes |
 |---|---|
@@ -62,11 +62,11 @@ Each chain has one class. All classes share a base with the same methods.
 | `await Chain.create(rpcUrl)` | Builds an instance and connects to `rpcUrl`. Without a URL, the instance has no provider and is not connected. |
 | `setRpc(rpcUrl)`, then `await connect()` | Changes the RPC URL. `connect()` returns `true` or `false`. |
 | `await connectWallet(privateKey)` | Loads the key that signs. |
-| `getAddress()` | The address of the loaded key. `getPublicKey()` returns the public key on classes that expose one, else `undefined` (as on `EVM`). |
+| `getAddress()` | The address of the loaded key, or the public key for NEAR. `getPublicKey()` returns the public key on classes that expose one, else `undefined` (as on `EVM`). |
 | `await getBalance(address)` | The balance of an address. |
 | `await preparePay(to, amount)`, `await preparePays([{ address, amount }])` | Build and sign transfers. `prepareTransfer` and `prepareTransfers` are aliases. Each signed transfer goes in its own XM operation. |
 | `await signMessage(message)`, `await verifyMessage(message, signature, publicKey)` | Sign and check a message. |
-| `await disconnect()` | Drops the provider and the key. |
+| `await disconnect()` | Clears the provider and marks the instance as disconnected. |
 
 `JSON.stringify` and `console.log` of an instance show only `name`, `connected` and `walletConnected`. They do not show the key or the RPC URL.
 
@@ -79,7 +79,7 @@ console.log(evm.getAddress(), await evm.getBalance(evm.getAddress()))
 await evm.disconnect()
 ```
 
-SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 22, 2026-12-14. Not run: it needs an EVM RPC.
+SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 22, 2026-12-19. Not run: it needs an EVM RPC.
 
 ### Differences between classes
 
@@ -93,29 +93,31 @@ SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 22, 2026-12-14. Not run: it needs an 
 | Limit | Value |
 |---|---|
 | Operations per script | 32 |
-| Operation name length | 128 characters |
+| Operation name length | 128 UTF-16 code units |
 | Signed payloads per `pay` or `contract_write` operation | exactly 1 |
 
-Operations run in the key order of `operations`. The node does not read `operations_order`.
+EVM contract reads, Aptos contract reads and Aptos balance queries share [read limits](/sdk/cross-chain/the-xmscript#contract_read) across the script.
+
+Operations run in the key order of `operations`. `operations_order` does not set the execution order.
 
 ## Results
 
 The broadcast reply's `response` has three fields:
 
 - `message`: `all_ops_ok` when every operation is `ok`, `all_ops_failed` when every operation failed, otherwise `partial_success`.
-- `results[name]`: what the executor returned for that operation. A sent transaction carries its `hash`.
+- `results[name]`: what the executor returned for that operation. A successful payment or write carries its `hash`.
 - `outcomes[name]`: `ok`, `failed` or `unknown`.
 
 `unknown` means the node submitted the transaction but cannot tell whether it landed. The result carries the hash. The node returns `unknown` for XRP Ledger, for example after 30 seconds without a validated result, and for Aptos, for example when the submit gets no answer within 10 seconds. Look up the hash on the target chain before you sign a new transaction.
 
-The node admits the Demos transaction unless every operation failed. When every operation failed, the broadcast is refused.
+A script with at least one `ok` or `unknown` outcome passes the XM check. If every operation fails, the node refuses the broadcast.
 
 ## What XM does not do
 
 - It is not atomic. Operations go to independent chains one after another. When one fails, the ones before it may already be final, and the node cannot undo them.
 - It does not hold your keys for other chains. You sign every transaction on the other chain before you submit.
 - It does not pay the other chain's fees. The signed transaction pays them from your wallet on that chain.
-- It does not send a transaction twice. A node refuses to run the operations of a transaction it already ran: `This node already ran the outbound operations of this transaction; they are not sent twice. Sign a new transaction to try again.`
+- A node can refuse a repeated broadcast with the message `This node already ran the outbound operations of this transaction; they are not sent twice. Sign a new transaction to try again.`
 
 ## Status, cost and operator switches
 
@@ -124,7 +126,7 @@ XM is not tied to a fork. Each node operator can turn it off:
 | Variable | Default | Effect |
 |---|---|---|
 | `XM_ENABLED` | `true` | When `false`, confirm refuses the transaction with `Cross-chain (XM) operations are disabled on this node (XM_ENABLED=false)`. |
-| `XM_RPC_ALLOWLIST` | empty | The node uses its own RPC URL for each chain and subchain. It uses an operation's `rpc` only when the host is in this list. |
+| `XM_RPC_ALLOWLIST` | empty | The node uses its configured endpoints for reads. For payments and writes that accept an operation's `rpc`, the host must be on this list. |
 
 The mainnet parameter sheet sets `XM_ENABLED=true`.
 

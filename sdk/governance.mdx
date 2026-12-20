@@ -12,13 +12,13 @@ A validator changes a network parameter in two transaction types. A `networkUpgr
 
 ## Before you start
 
-- **Network.** A network where `networkGovernance` is active. Put its RPC URL in `DEMOS_RPC`. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- **Network.** A network where `networkGovernance` is active. Put a validator’s RPC URL in `DEMOS_RPC`. See [Networks and endpoints](/concepts/networks-and-endpoints).
 - **Seat.** Your account is an active validator. Only an active validator can propose, and only validators in the proposal's snapshot can vote. On mainnet each seat is backed by a node NFT from block 0 (fork `nftValidatorGating`), so you stake an amount of `"0"` with an NFT proof, not DEM. See [Validator seats](/operators/validator-seats).
 - **Wallet.** The validator's recovery phrase in `DEMOS_MNEMONIC`. Each transaction pays the fee that `confirm` quotes. See [Fees and units](/concepts/fees-and-units).
-- **SDK.** `@kynesyslabs/demosdk@4.0.33` on Node.js 22. The samples are ES modules (save them as `.mjs`) and use top-level `await`.
+- **SDK.** `@kynesyslabs/demosdk@4.0.34` on Node.js 22. The samples are ES modules (save them as `.mjs`) and use top-level `await`.
 
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
 ## What you can change
@@ -83,7 +83,7 @@ const tx = await DemosTransactions.proposeNetworkUpgrade(
     demos,
 )
 
-// confirm checks the transaction and quotes the fee. It sends nothing.
+// confirm sends the signed proposal to the validator for a fee quote.
 const validity = await demos.confirm(tx)
 console.log("fee quote:", validity.response.data.transaction.content.transaction_fee)
 
@@ -160,7 +160,7 @@ console.log("active:", history.some((p) => p.proposalId === proposalId))
 </Step>
 </Steps>
 
-Written for `@kynesyslabs/demosdk@4.0.33` and a node build after `v1.0.0-rc.22`.
+Written for `@kynesyslabs/demosdk@4.0.34` and node `v1.0.0-rc.33`.
 
 ### One call per step
 
@@ -178,7 +178,7 @@ Written for `@kynesyslabs/demosdk@4.0.33` and a node build after `v1.0.0-rc.22`.
 - Voting opens in the block after the snapshot block and closes after the tally block. The window is 100 blocks and the grace period is 50 blocks. Both are fixed constants.
 - The threshold is two thirds of the whole snapshot weight, rounded up. A validator that does not vote counts as a no.
 - On mainnet each vote weighs one seat (fork `nftValidatorGating`). On a network without that fork a vote weighs the validator's stake.
-- `getActiveProposals()` returns `pending` and `activating` proposals. `getUpgradeHistory()` returns `active` ones only. A `rejected` proposal is in neither list.
+- `getActiveProposals()` returns `pending`, `approved` and `activating` proposals. `getUpgradeHistory()` returns `active` ones only. A `rejected` proposal is in neither list. Each list returns at most 256 proposals, ordered by `effectiveAtBlock` then `proposalId`.
 
 ## Read calls
 
@@ -203,7 +203,7 @@ Signing needs a connected node: `sign()` reads the chain height and the network 
 
 ## Check it worked
 
-Run `watch.mjs` after the tally block. A passed proposal shows status `activating`. After `effectiveAtBlock` it is listed by `getUpgradeHistory()`, and `getNetworkParameters()` returns the new values.
+Run `watch.mjs` after the tally block. A passed proposal shows status `activating`. After `effectiveAtBlock` it can appear in `getUpgradeHistory()`, and `getNetworkParameters()` returns the new values.
 
 ## If it fails
 

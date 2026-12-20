@@ -6,7 +6,7 @@ icon: "messages"
 
 The SDK has two messaging clients. Each opens a WebSocket to a server that runs inside a node. The two servers are different programs, so a node can run one, both or neither.
 
-This page describes `@kynesyslabs/demosdk` 4.0.33 and a node build after `v1.0.0-rc.22`.
+This page describes `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33`.
 
 | | `MessagingPeer` | `L2PSMessagingPeer` |
 |---|---|---|
@@ -57,11 +57,11 @@ Operators: see [Run the messaging servers](/operators/services/messaging-server)
 `L2PSMessagingPeer` registers a key for one L2PS subnet and sends messages by key.
 
 - **Encryption.** None. `send()` takes `{ ciphertext, nonce, ephemeralKey? }` and sends it as it is. You produce it. `L2PSChannelTransport` (in `@kynesyslabs/demosdk/l2ps`, as `channel.L2PSChannelTransport`) is one producer: it encrypts with a subnet AES-256 key. The [quickstart](/sdk/messaging/quickstart) shows a plain AES-GCM pair.
-- **Proofs.** `connect()` signs a register proof. `history()` signs a separate history proof. The node checks each signature with its own signing algorithm (`ed25519` by default). It accepts a proof only if its timestamp is within 5 minutes of the node clock, and it accepts each proof once. The SDK builds the strings. Your `signFn` signs them.
+- **Proofs.** `connect()` signs a register proof. `history()` signs a separate history proof. The node can rate-limit either call when its proof checks are busy. The node checks each signature with its own signing algorithm (`ed25519` by default). It accepts a proof only if its timestamp is within 5 minutes of the node clock, and it accepts each proof once. The SDK builds the strings. Your `signFn` signs them.
 - **What the node records.** For each message the node stores a database row: sender key, recipient key, `messageHash`, ciphertext, timestamp and status. It also submits an L2PS transaction to the subnet's L2PS mempool. The node signs that transaction, and its fee fields are 0. Under fork `l2psSettlement`, settlement records and proofs cover transfers only, so a message is not proved on L1.
 - **Who you can reach.** A client reaches the clients registered in the same subnet on the same node. A message is sent as a WebSocket frame: you sign no Demos transaction and pay no fee.
 - **Statuses.** The node sets four: `delivered` (the recipient was online), `queued` (it was not), `sent` (delivered later from the queue) and `failed`. The node does not record a batch, L1 proof or finality status for a message.
-- **Duplicates.** The node treats a second `send()` with the same subnet, sender key, recipient key and `messageHash` as a resend. It returns the first answer and does not route the message again.
+- **Duplicates.** The node treats a second `send()` with the same subnet, sender key, recipient key and `messageHash` as a resend. For an accepted message it returns a duplicate reply without routing it again. It retries a failed submission.
 
 ## Connection behaviour
 

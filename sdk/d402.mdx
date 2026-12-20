@@ -6,18 +6,18 @@ icon: "code"
 
 d402 puts a Demos payment behind an HTTP `402 Payment Required` answer. A server answers `402` with the price. The client pays with a `d402_payment` transaction, then repeats the request with the transaction hash in the `X-Payment-Proof` header. The server reads the transaction back from the network, checks it against the price, and lets the request through.
 
-This page shows both sides with `@kynesyslabs/demosdk` 4.0.33: an Express route that charges, and a client that pays.
+This page shows both sides with `@kynesyslabs/demosdk` 4.0.34: an Express route that charges, and a client that pays.
 
 ## Before you start
 
-- **SDK:** `@kynesyslabs/demosdk@4.0.33`.
-- **Runtime:** Node.js 22 (the server sample ran on it). The client and server sides are separate imports, so you can run them in different processes.
-- **Network:** both sides use a node RPC URL. See [Networks and endpoints](/concepts/networks-and-endpoints). The server sample uses `https://omnipoint.demos.network/rpc`. The client sample reads the URL from `DEMOS_RPC`; set it to the same value.
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`.
+- **Runtime:** Node.js 22. The client and server sides are separate imports, so you can run them in different processes.
+- **Network.** Both sides use a node RPC URL. See [Networks and endpoints](/concepts/networks-and-endpoints). The server sample uses `https://omnipoint.demos.network/rpc` for `getTxByHash`. Set the client’s `DEMOS_RPC` to one validator’s RPC URL on the same network. Send the payment back to the validator that confirmed it.
 - **Two addresses:** a merchant address that receives the payment, and a payer wallet that pays it. Use throwaway wallets. `new Demos().newMnemonic()` creates a recovery phrase, and `connectWallet` returns its address. Fund the payer with testnet DEM. Testnet DEM has no market value.
-- **Cost to the payer:** the amount in the price, plus the transaction fee that `confirm` quotes in `content.transaction_fee`. See [Fees and units](/concepts/fees-and-units). A d402 payment is charged that fee once fork `txShapeBinding` is active; see [Network rules](/protocol/network-rules).
+- **Cost to the payer:** the price plus the transaction fee in testnet DEM that `confirm` quotes in `content.transaction_fee`. See [Fees and units](/concepts/fees-and-units). A d402 payment is charged that fee once fork `txShapeBinding` is active; see [Network rules](/protocol/network-rules).
 
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33 express
+npm install @kynesyslabs/demosdk@4.0.34 express
 ```
 
 ## What the SDK gives you
@@ -75,8 +75,10 @@ The server sends, and the client reads, a requirement object:
     ```
   </Step>
   <Step title="Run it and request the route without a proof">
+    Set `EXPECTED_MERCHANT` to the merchant’s address (`0x` followed by 64 hex digits). Run the curl command in a second terminal.
+
     ```bash
-    MERCHANT_ADDRESS=0x<64 hex digits> node server.mjs
+    MERCHANT_ADDRESS="$EXPECTED_MERCHANT" node server.mjs
     curl -i http://127.0.0.1:3000/premium
     ```
 
@@ -88,7 +90,7 @@ The server sends, and the client reads, a requirement object:
   </Step>
 </Steps>
 
-Tested with `@kynesyslabs/demosdk` 4.0.33, Node.js 22, 2026-12-15. The sample ran on a local port with a throwaway merchant address and answered `402` as shown. No request with a proof was sent, so the check against a node was not run here.
+This server example was not run.
 
 ### What the middleware does with a proof
 
@@ -199,7 +201,7 @@ main().catch(error => {
 })
 ```
 
-This sample was not run against a network, because it sends a transaction. Its `createPayment` step and the server-side checks were run offline with SDK 4.0.33 on Node.js 22 on 2026-12-15.
+This client example was not run. It sends a transaction.
 
 ### Shorter paths
 

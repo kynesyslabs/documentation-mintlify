@@ -8,13 +8,13 @@ At the end of this tutorial you have a web page, bundled with webpack, that pays
 
 ## What you need
 
-- **SDK**: `@kynesyslabs/demosdk@4.0.33`.
+- **SDK and node.** `@kynesyslabs/demosdk@4.0.34` and node `v1.0.0-rc.33`.
 - **Runtime**: Node.js 22 and npm to build. The attestation runs in a browser: it needs Web Workers and WebAssembly. `TLSNotary.initialize()` throws in Node.js with `TLSNotary initialization requires a browser or Web Worker runtime.`
-- **A network whose notary the SDK can use.** The RPC URL comes from the `DEMOS_RPC` environment variable; see [Networks and endpoints](/concepts/networks-and-endpoints) for its value.
-  - On mainnet (chain id `8587492`) the SDK uses only the notary URL and keys pinned in the SDK build. SDK 4.0.33 has no mainnet notary pinned, so `createTLSNotary` throws `This SDK build has no mainnet TLSNotary notary pinned yet (placeholders in tlsnotary/network.ts). Use a release that pins the notary from the key ceremony.` It throws before it sends any transaction, so nothing is charged.
+- **A network whose notary the SDK can use.** Set `DEMOS_RPC` to the RPC URL of a validator that runs TLSNotary on that network. See [Networks and endpoints](/concepts/networks-and-endpoints).
+  - On mainnet (chain id `8587492`) the SDK uses only the notary URL and keys pinned in the SDK build. SDK 4.0.34 has no mainnet notary pinned, so `createTLSNotary` throws `This SDK build has no mainnet TLSNotary notary pinned yet (placeholders in tlsnotary/network.ts). Use a release that pins the notary from the key ceremony.` It throws before it sends any transaction, so nothing is charged.
   - On other networks the SDK takes the notary URL and key from the connected node (`tlsnotary.getInfo`).
 - **A throwaway wallet** funded only for this tutorial. See [Wallets and keys](/sdk/wallets-and-keys) to create and fund one. You type its recovery phrase into the page when you run it; it is never written into the bundle.
-- **Cost**, paid in DEM from that wallet:
+- **Cost.** Your wallet pays both charges in testnet DEM.
   - the request: 1 DEM plus the transaction fee;
   - the store: 1 DEM plus 1 DEM per started 1024 characters of the proof's JSON string, plus the transaction fee.
 
@@ -27,7 +27,7 @@ At the end of this tutorial you have a web page, bundled with webpack, that pays
     ```bash
     mkdir tlsn-webapp && cd tlsn-webapp
     npm init -y
-    npm install @kynesyslabs/demosdk@4.0.33
+    npm install @kynesyslabs/demosdk@4.0.34
     npm install --save-dev webpack@5 webpack-cli@5 webpack-dev-server@5 copy-webpack-plugin@12
     mkdir src
     ```
@@ -65,6 +65,7 @@ At the end of this tutorial you have a web page, bundled with webpack, that pays
         resolve: { fallback: tlsn.resolve.fallback },
         experiments: tlsn.experiments,
         devServer: {
+            port: 8080,
             static: dirname,
             headers: getCrossOriginHeaders(),
         },
@@ -140,7 +141,7 @@ At the end of this tutorial you have a web page, bundled with webpack, that pays
             const { txHash, storageFee } = await service.storeProof(tokenId, proof, {
                 storage: "onchain",
             })
-            log(`Proof stored: ${txHash} (${denomination.osToDem(storageFee)} DEM)`)
+            log(`Store submitted: ${txHash} (${denomination.osToDem(storageFee)} DEM)`)
         } finally {
             tlsn.destroy()
         }
@@ -160,8 +161,10 @@ At the end of this tutorial you have a web page, bundled with webpack, that pays
   </Step>
 
   <Step title="Run it">
+    Run this in the shell where you exported `DEMOS_RPC`. Webpack reads the URL when it builds the app.
+
     ```bash
-    DEMOS_RPC=https://omnipoint.demos.network/rpc npx webpack serve
+    npx webpack serve
     ```
 
     Check the headers in a second terminal:
@@ -177,11 +180,11 @@ At the end of this tutorial you have a web page, bundled with webpack, that pays
     Cross-Origin-Embedder-Policy: require-corp
     ```
 
-    Open `http://localhost:8080`, paste the throwaway recovery phrase and select **Attest and store**. The log shows the progress messages from the SDK (`Getting notary configuration...`, `Requesting attestation token...`, `Token obtained: ...`, `TLSNotary ready for attestation!`, then the attestation steps), then `Server: api.github.com` and `Proof stored: <hash> (<fee> DEM)`.
+    Open `http://localhost:8080`, paste the throwaway recovery phrase and select **Attest and store**. The log shows the progress messages from the SDK (`Getting notary configuration...`, `Requesting attestation token...`, `Token obtained: ...`, `TLSNotary ready for attestation!`, then the attestation steps), then `Server: api.github.com` and `Store submitted: <hash> (<fee> DEM)`.
 
     `storeProof` returns once the node has accepted the transaction, not once it is in a block.
 
-    Bundle and headers checked with SDK 4.0.33, webpack 5.113.0, webpack-dev-server 5.2.7 and copy-webpack-plugin 12.0.2 on Node.js 22.23.3, 2026-12-14.
+    Built with SDK 4.0.34 and webpack 5.114.1 on Node.js 22.23.3, 2026-12-19. The browser flow needs a node with TLSNotary.
   </Step>
 
   <Step title="Verify a saved proof">
@@ -223,12 +226,13 @@ At the end of this tutorial you have a web page, bundled with webpack, that pays
 
 | Error text | Cause and fix |
 |---|---|
-| `This SDK build has no mainnet TLSNotary notary pinned yet ...` | You are on mainnet with SDK 4.0.33. Nothing was charged. |
+| `This SDK build has no mainnet TLSNotary notary pinned yet ...` | You are on mainnet with SDK 4.0.34. Nothing was charged. |
 | `Node does not support TLSNotary or tlsnotary.getInfo failed. ...` | The node at `DEMOS_RPC` does not run TLSNotary. Use another node. Nothing was charged. |
 | `TLSNotary attestation request <hash> not included after 60000 ms (last state: ...); it may still land, check it before paying again` | The request was sent but not seen in a block. Check its status before you pay for another one. |
 | `Failed to submit attestation request: <reason>` | The node refused the request transaction; the reason is the node's. |
 | `Failed to get proxy URL from node (<code>): <reason>` | The node did not open a proxy session for the request. |
 | `TLSNotary presentation is <n> bytes, over the network limit of 65536 bytes` | The presentation is too large to store. Nothing was signed. Attest a smaller response. |
+| `TLSNotary: a response header value is hidden while the request hides a value before Connection: close` … | The SDK stopped before notarisation. Use a fresh session. The request was already paid. See [Reveal rules](/sdk/web2/tlsnotary/api-reference#reveal-rules). |
 | `Failed to store proof: tlsn_store presentation refused: attestation is stale: ...` | The store came more than 3600 s after the attestation. Attest again. |
 
 More errors: [TLSNotary API](/sdk/web2/tlsnotary/api-reference#errors) and [SDK errors](/sdk/errors).

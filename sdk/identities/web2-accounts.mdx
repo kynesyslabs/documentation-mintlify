@@ -13,8 +13,8 @@ This page links one GitHub, Discord or X account to your Demos account, and remo
 
 ## Before you start
 
-- SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 20.19.0 or later, ES modules (the samples use top-level `await`).
-- The network's RPC URL in `DEMOS_RPC`. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 20.19.0 or later, ES modules (the samples use top-level `await`).
+- Set `DEMOS_RPC` to a validator RPC URL for your network. See [Networks and endpoints](/concepts/networks-and-endpoints).
 - A throwaway wallet: its recovery phrase in `DEMOS_MNEMONIC`, funded with testnet DEM. See [Wallets and keys](/sdk/wallets-and-keys).
 - The account you want to link, signed in.
 
@@ -37,7 +37,7 @@ console.log(keyless ? "TLSNotary path" : "Proof-post path")
 
 ## Mainnet: link through TLSNotary
 
-On mainnet the node reads the account from a TLSNotary attestation of one request per provider. You make the request in the browser with the user's OAuth token for that provider.
+On mainnet the node reads the account from a TLSNotary attestation of one request per provider. You make the request in the browser with the user's OAuth token for that provider. Keep the authorization and cookie values hidden in the presentation. Reveal the host and the `X-Demos-Bind` header that binds the request to the provider and your Demos account.
 
 | Provider | SDK `context` | Attested request | Account read from the response |
 |---|---|---|---|
@@ -51,14 +51,14 @@ The link call is `addWeb2IdentityViaTLSN(demos, context, presentation, recvHash,
 - the context is `"twitter"` and the network does not have `keylessWeb2Identity` active.
 
 <Warning>
-SDK 4.0.33 cannot make a TLSNotary attestation on mainnet. Its mainnet notary URL and keys are placeholders, and `demos.tlsnotary()` throws on chain id 8587492: `This SDK build has no mainnet TLSNotary notary pinned yet (placeholders in tlsnotary/network.ts). Use a release that pins the notary from the key ceremony.` With this SDK you cannot link GitHub, Discord or X accounts on mainnet.
+SDK 4.0.34 cannot make a TLSNotary attestation on mainnet. Its mainnet notary URL and keys are placeholders, and `demos.tlsnotary()` throws on chain id 8587492: `This SDK build has no mainnet TLSNotary notary pinned yet (placeholders in tlsnotary/network.ts). Use a release that pins the notary from the key ceremony.` With this SDK you cannot link GitHub, Discord or X accounts on mainnet.
 </Warning>
 
 To remove a TLSNotary link, call `removeWeb2IdentityViaTLSN(demos, context, username, { userId })` and broadcast the result.
 
 ## Other networks: link with a proof post
 
-Use this path only on a network where `keylessWeb2Identity` is not active. On such a network, every validator fetches your post with its own provider credentials: `GITHUB_TOKEN` for GitHub, `RAPID_API_KEY` for X, `DISCORD_BOT_TOKEN` for Discord. A validator without the credential refuses every link of that provider.
+Use this path only on a network where `keylessWeb2Identity` is not active. A node that checks the post uses its own provider credentials: `GITHUB_TOKEN` for GitHub, `RAPID_API_KEY` for X, `DISCORD_BOT_TOKEN` for Discord. If the node lacks the credential, it cannot verify the post.
 
 <Steps>
 <Step title="Make the proof">
@@ -78,11 +78,11 @@ const proof = await new Identities().createWeb2ProofPayload(demos, { context, us
 console.log(proof)
 ```
 
-Tested with SDK 4.0.33 on Node.js 20.20.0 and 22.23.3, offline (this step sends nothing), 2026-12-14.
+Written for SDK 4.0.34 and node `v1.0.0-rc.33`. The proof example was not run.
 
 The output is one line of the form `demos:dw2p:ed25519:0x<signature hex>`. A proof is valid only for that provider, that account name and your Demos account. Upper and lower case in the name do not matter.
 
-Called without the second argument, `createWeb2ProofPayload` throws: `createWeb2ProofPayload needs the claim ({ context, username })`.
+Without the second argument, `createWeb2ProofPayload` throws an error that starts with `createWeb2ProofPayload needs the claim ({ context, username })`.
 </Step>
 <Step title="Post the proof">
 The post must contain the proof string and nothing else.
@@ -136,7 +136,7 @@ console.log(reply.result, reply.extra?.message)
 
 ## Check it worked
 
-An accepted link prints `200 Verified github proof. Transaction applied.` (`twitter` or `discord` for the other providers). After the block in `extra.confirmationBlock`, read your links:
+An accepted link prints `200 Verified github proof. Transaction applied.` (`twitter` or `discord` for the other providers). Wait for inclusion before you read your links. The block number in `extra.confirmationBlock` is an estimate.
 
 ```javascript list-links.mjs
 import { Demos } from "@kynesyslabs/demosdk/websdk"
@@ -166,7 +166,7 @@ Broadcast the result as for a link. An accepted remove says `Identity removed. T
 
 ## If it fails
 
-The node's reason is in `extra.message`, followed by `Transaction not applied.`
+For a proof refusal, look for the reason in `extra.message`, followed by `Transaction not applied.` For an admission error, check `extra.error` too.
 
 | Message | Cause and fix |
 |---|---|

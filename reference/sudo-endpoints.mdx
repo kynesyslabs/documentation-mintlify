@@ -4,7 +4,7 @@ description: "The three RPC methods only the genesis sudo key may call, how they
 icon: "user-lock"
 ---
 
-Written from the node source of a build after `v1.0.0-rc.22`.
+Written from the source of node `v1.0.0-rc.33`.
 
 Three RPC methods (the SUDO methods) answer only to the sudo key: `rate-limit/unblock`, `getCampaignData` and `awardPoints`. They use the main RPC route, `POST /` on `RPC_PORT`.
 
@@ -32,7 +32,7 @@ The timestamp must:
 
 - be within 5 minutes of the node's clock;
 - be no more than 5 seconds ahead of the node's clock;
-- not be before the node last started;
+- be no more than 2 seconds before the node last started;
 - be later than the last SUDO call this node accepted. The node keeps that time in a file named `<identity>.sudo-floor.json`, next to its signing record on the state volume.
 
 A call signed for one node is refused by every other node. Call each node separately.

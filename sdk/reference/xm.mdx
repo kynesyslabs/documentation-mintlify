@@ -1,10 +1,10 @@
 ---
 title: "Cross-chain subpaths"
-description: "Chain classes and values exported by @kynesyslabs/demosdk/xmcore, /xmcore/<chain>, /xm-websdk and /xm-localsdk in SDK 4.0.33."
+description: "Chain classes and values exported by @kynesyslabs/demosdk/xmcore, /xmcore/<chain>, /xm-websdk and /xm-localsdk in SDK 4.0.34."
 icon: "link"
 ---
 
-Generated from the `@kynesyslabs/demosdk` 4.0.33 exports map and `src/multichain/` in the SDK source. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+Generated from the `@kynesyslabs/demosdk` 4.0.34 exports map and `src/multichain/` in the SDK source. Node behaviour is that of `v1.0.0-rc.33`.
 
 These subpaths hold one class per external chain. A class connects to that chain's RPC, holds a wallet for it, and prepares signed transactions for an XM script. To submit an XM script to Demos, see [Cross-chain overview](/sdk/cross-chain/overview).
 
@@ -24,6 +24,10 @@ These subpaths hold one class per external chain. A class connects to that chain
 | `TRON` | yes | no | yes | none: the node does not run TRON operations |
 
 There is no TEN class.
+
+When you submit contract reads in an XM script, the node limits the transaction to 32 KiB for ABI data, method names and arguments together, 128 ABI fragments and 256 KiB of read replies. Each Aptos view uses one fragment. For EVM reads, keep each ABI fragment and method name within 4096 bytes and the arguments within 16 KiB. The node accepts up to 8 levels of ABI nesting and 1024 words each for declared inputs and outputs. A read can also fail if decoding the result exceeds the node's budget.
+
+EVM return data and Aptos view replies each have a 64 KiB limit per read. An Aptos view request can be at most 64 KiB. The node limits Aptos replies to 16 levels of nesting, 1024 containers and 4096 elements. The default contract read timeout is 10 seconds.
 
 - `xm-websdk` classes prepare and sign transactions. They have no `sendTransaction`.
 - `xm-localsdk` classes add `sendTransaction`, `createWallet` and `getInfo`, and send to the chain themselves. The `xm-localsdk` entry in the exports map has no `browser` or `types` condition.
@@ -112,7 +116,7 @@ console.log(EVM_DEFAULT_MAX_TOTAL_FEE) // 500000000000000000n (wei)
 console.log(typeof FeeCapError) // function
 ```
 
-Tested with SDK 4.0.33 on Node.js 22.23.3, offline, 2026-12-14. Save as an `.mjs` file. Loading these subpaths loads every chain library they depend on.
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19. Save as an `.mjs` file. Loading these subpaths loads every chain library they depend on.
 
 ## Related pages
 

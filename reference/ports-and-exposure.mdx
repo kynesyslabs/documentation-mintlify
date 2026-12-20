@@ -4,11 +4,11 @@ description: "Every port a Demos node and its Docker Compose stack use, where ea
 icon: "server"
 ---
 
-Read from the node source, `docker-compose.yml` and `INSTALL.md` of a build after `v1.0.0-rc.22`.
+Read from the node source, `docker-compose.yml` and `INSTALL.md` of node `v1.0.0-rc.33`.
 
 ## Docker Compose
 
-Compose publishes each port with the same number on the host and in the container. The **port variable** moves both sides. The **bind variable** sets the host interface the port is published on; a port without one is published on every interface.
+The table shows the base Compose file. For most ports the **port variable** moves both sides. The metrics, Prometheus and Neo4j host ports map to fixed container ports. The **bind variable** sets the host interface the port is published on; a port without one is published on every interface.
 
 | Port | Protocol | Service | Port variable | Published on (default) | Bind variable | Open to the internet |
 |---|---|---|---|---|---|---|
@@ -30,7 +30,9 @@ Compose publishes each port with the same number on the host and in the containe
 | 80, 443 | TCP, UDP (443) | Caddy (`proxy` profile) | none (fixed) | every interface | none | Only with the `proxy` profile |
 | 123 | UDP, outbound | NTP: the host's time service and the node's clock check | none | not applicable | none | Outbound only |
 
-The node service publishes the TLSNotary proxy ports (`55688` and `55000-55063`) whatever the profiles, so they must be free on the host even with TLSNotary off.
+With `docker-compose.proxy.yml`, the node service publishes only OmniProtocol and gossip. Caddy serves the public HTTP routes. The override also removes host mappings for the notary, Prometheus, Grafana, node-exporter and Neo4j.
+
+In direct mode the node service publishes the TLSNotary proxy ports (`55688` and `55000-55063`) whatever the profiles, so they must be free on the host even with TLSNotary off.
 
 A validator leaves the `neo4j` and `reaper` profiles off.
 

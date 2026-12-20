@@ -21,9 +21,9 @@ The MCP server has no authentication of its own. Keep it on loopback: never publ
 
 ## Before you start
 
-- A node installed from the signed release image with Docker Compose. See [Install with Docker](/operators/install-docker). This page describes a build after `v1.0.0-rc.22`.
+- A node installed from the signed release image with Docker Compose. See [Install with Docker](/operators/install-docker). This page describes node `v1.0.0-rc.33`.
 - Shell access to the host, in the directory that holds the node's `docker-compose.yml` and `.env`.
-- Read the node's [MCP security runbook](https://github.com/kynesyslabs/node/blob/c6fc601b5eea45031fdd916ac18471129f32293d/docs/runbooks/mcp-security.md) before you turn the server on.
+- Read the node's [MCP security runbook](https://github.com/kynesyslabs/node/blob/v1.0.0-rc.33/docs/runbooks/mcp-security.md) before you turn the server on.
 
 ## Settings
 
@@ -95,21 +95,20 @@ A started server answers:
 docker compose exec node curl -sN -m 2 http://localhost:3001/sse
 ```
 
-The first event names the message endpoint for this session:
+The server expects the session id in the message URL.
 
 ```text
-event: endpoint
-data: /message?sessionId=<session id>
+/message?sessionId=<session id>
 ```
 
-`curl` then stops at the two-second limit and exits with code 28. That is expected.
+The check stops after two seconds. Use an MCP client for a persistent connection.
 
 ## How a client talks to the server
 
 An MCP client follows the SSE handshake:
 
 1. The client sends `GET /sse` and keeps the stream open.
-2. The server's first event is `endpoint`, with a path of the form `/message?sessionId=<session id>`.
+2. The client uses a message URL of the form `/message?sessionId=<session id>`.
 3. The client sends its JSON-RPC requests as `POST` to that path. Answers come back on the SSE stream.
 
 A `POST /message` with a missing or unknown `sessionId` gets HTTP `401` with `{"error":"Invalid or missing sessionId"}`.
@@ -118,7 +117,7 @@ The client must run where it can reach `localhost` inside the node container, fo
 
 ## With the bundled reverse proxy
 
-If you run the node with `docker-compose.proxy.yml` and set `MCP_ENABLED=true`, the node refuses to start until `MCP_BASIC_AUTH_HASH` in `.env` is a real bcrypt hash, unless `PROXY_ALLOW_PLACEHOLDER_AUTH=true`. The proxy's `/mcp/` route still does not reach the MCP server: a request that passes the proxy's basic auth gets `502`. See [Reverse proxy](/operators/services/reverse-proxy) and [Boot refusals](/reference/boot-refusals).
+If you run the node with `docker-compose.proxy.yml` and set `MCP_ENABLED=true`, the node refuses to start until `MCP_BASIC_AUTH_HASH` in `.env` is a real bcrypt hash, unless `PROXY_ALLOW_PLACEHOLDER_AUTH=true`. The proxy's `/mcp/` route still does not reach the MCP server: it listens only on the node container’s loopback interface. See [Reverse proxy](/operators/services/reverse-proxy) and [Boot refusals](/reference/boot-refusals).
 
 ## If it fails
 
@@ -133,4 +132,4 @@ The full list of symptoms and fixes is in [MCP tools and troubleshooting](/opera
 - [Ports and exposure](/reference/ports-and-exposure)
 - [Environment variables](/reference/environment-variables)
 - [Health and readiness](/operators/health-and-readiness)
-- [Source of the MCP server](https://github.com/kynesyslabs/node/tree/c6fc601b5eea45031fdd916ac18471129f32293d/src/features/mcp)
+- [Source of the MCP server](https://github.com/kynesyslabs/node/tree/v1.0.0-rc.33/src/features/mcp)

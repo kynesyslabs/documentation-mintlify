@@ -1,10 +1,10 @@
 ---
 title: "Instant messaging subpath"
-description: "Values and types exported by @kynesyslabs/demosdk/instant-messaging in SDK 4.0.33: L2PSMessagingPeer, MessagingPeer and the proof helpers."
+description: "Values and types exported by @kynesyslabs/demosdk/instant-messaging in SDK 4.0.34: L2PSMessagingPeer, MessagingPeer and the proof helpers."
 icon: "signal"
 ---
 
-Generated from the `@kynesyslabs/demosdk` 4.0.33 exports map and `src/instant_messaging/` in the SDK source. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+Generated from the `@kynesyslabs/demosdk` 4.0.34 exports map and `src/instant_messaging/` in the SDK source. Node behaviour is that of `v1.0.0-rc.33`.
 
 ```typescript
 import { L2PSMessagingPeer } from "@kynesyslabs/demosdk/instant-messaging"
@@ -63,6 +63,12 @@ The constructor opens no connection.
 | `isConnected`, `isRegistered`, `peers` | getters | |
 
 It reconnects up to 10 times.
+
+For `send`, keep the entire message within 256 KiB and `messageHash` within 2048 bytes. The encrypted object takes only `ciphertext` (up to 128 KiB), `nonce` (up to 16 bytes) and an optional `ephemeralKey` (up to 66 bytes). Use nonempty strings for the ciphertext and nonce.
+
+For `history`, pass `before` as a whole millisecond timestamp. The default page size is 50 messages and the maximum is 200. A reply can be shorter to fit 1 MiB. Check `hasMore`. Keep at most three history reads active per key.
+
+The server replenishes its verification budget at 10 registration proofs and 15 history proofs per second. Keep proof timestamps within 5 minutes of the node clock. On `RATE_LIMITED`, pause before retrying. The error frame carries `retryAfterMs`. A waiting SDK call rejects with the message alone. Address limits use the socket address unless the operator enables proxy trust and the connection comes from a trusted proxy. In that case the server uses the last hop in `X-Forwarded-For`.
 
 ## `MessagingPeer`
 
@@ -137,7 +143,7 @@ console.log(registerProofMessage("nodekey", "session1", "example_subnet", public
 // l2ps-im:v2:register
 ```
 
-Tested with SDK 4.0.33 on Node.js 22.23.3, offline, 2026-12-14. Save as an `.mjs` file. The server URL is an example and is never contacted.
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19. Save as an `.mjs` file. The server URL is an example and is never contacted.
 
 ## Related pages
 

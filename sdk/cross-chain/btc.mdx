@@ -8,20 +8,20 @@ The `BTC` class signs a Bitcoin payment on your machine. To send it, you put the
 
 ## Before you start
 
-- SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 22, ES modules (`"type": "module"` or `.mjs` files).
+- SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 22, ES modules (`"type": "module"` or `.mjs` files).
 - A throwaway Demos wallet, funded with testnet DEM. See [Networks and endpoints](/concepts/networks-and-endpoints) and [Fees and units](/concepts/fees-and-units).
 - A throwaway Bitcoin testnet key, as a WIF for testnet or a 12- or 24-word mnemonic, with testnet coins on it.
 - The URL of an Esplora-style HTTP API for Bitcoin testnet.
 
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
 ## Send a payment
 
 Set these environment variables first:
 
-- `DEMOS_RPC`: the Demos RPC URL. The script falls back to `https://omnipoint.demos.network/rpc`.
+- Set `DEMOS_RPC` to a Demos validator RPC URL for broadcast.
 - `DEMOS_MNEMONIC`: the throwaway Demos wallet.
 - `BTC_API`: the Esplora-style API URL for Bitcoin testnet.
 - `BTC_KEY`: the testnet WIF or mnemonic.
@@ -38,13 +38,13 @@ Set these environment variables first:
     `connectWallet` takes a WIF for the same network, or a 12- or 24-word mnemonic.
   </Step>
   <Step title="Sign the payment">
-    `preparePay(to, satoshis, feeRate?)` returns one signed transaction as a hex string. The amount is in satoshis, as a string. Without a fee rate, it uses the rate from the API's `/fee-estimates`. Change under 294 satoshis is not returned to you; it goes to the fee.
+    `preparePay(to, satoshis, feeRate?)` returns one signed transaction as a hex string. The amount is in satoshis, as a string. Without a fee rate, it uses the rate from the API's `/fee-estimates`. The SDK adds change below 294 satoshis to the fee.
   </Step>
   <Step title="Wrap it in an XM script">
     Use `chain: "btc"` and `subchain: "testnet"` or `"mainnet"`. Each operation carries exactly one signed transaction.
   </Step>
   <Step title="Build, confirm and broadcast the Demos transaction">
-    `prepareXMPayload(script, demos)` signs the Demos transaction with your confirmed nonce plus one. Pass `{ nonce }` as a third argument to choose it yourself. `confirm` returns the fee quote and sends nothing. `broadcast` runs the operation.
+    `prepareXMPayload(script, demos)` signs the Demos transaction with your confirmed nonce plus one. Pass `{ nonce }` as a third argument to choose it yourself. `confirm` asks the node to check the transaction and quote the fee without broadcasting it. `broadcast` runs the operation.
   </Step>
 </Steps>
 
@@ -53,7 +53,8 @@ import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/w
 import { BTC } from "@kynesyslabs/demosdk/xmcore"
 import { formatDem } from "@kynesyslabs/demosdk/utils"
 
-const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const DEMOS_RPC = process.env.DEMOS_RPC
+if (!DEMOS_RPC) throw new Error("Set DEMOS_RPC to a Demos validator RPC URL")
 const { DEMOS_MNEMONIC, BTC_API, BTC_KEY, BTC_TO } = process.env
 
 const demos = new Demos()
@@ -85,7 +86,7 @@ console.log("result:", res.result)
 console.log(JSON.stringify(res.response, null, 2))
 ```
 
-Versions: `@kynesyslabs/demosdk` 4.0.33, a node build after `v1.0.0-rc.22`, Node.js 22, 2026-12-14.
+Versions: `@kynesyslabs/demosdk` 4.0.34, node `v1.0.0-rc.33`, Node.js 22, 2026-12-19.
 
 ## Check it worked
 

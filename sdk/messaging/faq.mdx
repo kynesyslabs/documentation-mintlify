@@ -4,7 +4,7 @@ description: "Short answers about L2PSMessagingPeer and MessagingPeer: which ser
 icon: "circle-question"
 ---
 
-The answers describe `@kynesyslabs/demosdk` 4.0.33 and a node build after `v1.0.0-rc.22`. Each links to the page that holds the details.
+The answers describe `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33`. Each links to the page that holds the details.
 
 ## Choosing a class
 
@@ -46,7 +46,7 @@ For `L2PSMessagingPeer`, the node stores each message as a row in its database a
 
 ### Can I read old messages?
 
-With `L2PSMessagingPeer`, call `history(peerKey)`. `MessagingPeer` has no history call. See [`history`](/sdk/messaging/api-reference#historypeerkey-options).
+With `L2PSMessagingPeer`, call `history(peerKey)`. Check `hasMore` even on a short page. If the node limits your history reads, wait before calling again. Each call signs a new proof. `MessagingPeer` has no history call. See [`history`](/sdk/messaging/api-reference#historypeerkey-options).
 
 ### Does the client reconnect?
 

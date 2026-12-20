@@ -8,13 +8,13 @@ The `SOLANA` class signs Solana transactions on your machine. To send one, you p
 
 ## Before you start
 
-- SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 22, ES modules (`"type": "module"` or `.mjs` files).
+- SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 22, ES modules (`"type": "module"` or `.mjs` files).
 - A throwaway Demos wallet, funded with testnet DEM. See [Networks and endpoints](/concepts/networks-and-endpoints) and [Fees and units](/concepts/fees-and-units).
 - A throwaway Solana devnet key with devnet SOL on it. `connectWallet` takes a base58 secret key or a mnemonic.
 - A Solana devnet RPC URL.
 
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
 Use these values in the XM script:
@@ -27,7 +27,7 @@ Use these values in the XM script:
 
 Set these environment variables first:
 
-- `DEMOS_RPC`: the Demos RPC URL. The script falls back to `https://omnipoint.demos.network/rpc`.
+- Set `DEMOS_RPC` to a Demos validator RPC URL for broadcast.
 - `DEMOS_MNEMONIC`: the throwaway Demos wallet.
 - `SOL_RPC`: a Solana devnet RPC URL.
 - `SOL_KEY`: the throwaway Solana key (base58 secret key or mnemonic).
@@ -47,7 +47,7 @@ Set these environment variables first:
     `prepareXMScript` builds a script with one operation. Each `pay` or `contract_write` operation carries exactly one signed transaction.
   </Step>
   <Step title="Build, confirm and broadcast the Demos transaction">
-    `prepareXMPayload(script, demos)` signs the Demos transaction with your confirmed nonce plus one. Pass `{ nonce }` as a third argument to choose it yourself. `confirm` returns the fee quote and sends nothing. `broadcast` runs the operation.
+    `prepareXMPayload(script, demos)` signs the Demos transaction with your confirmed nonce plus one. Pass `{ nonce }` as a third argument to choose it yourself. `confirm` asks the node to check the transaction and quote the fee without broadcasting it. `broadcast` runs the operation.
   </Step>
 </Steps>
 
@@ -58,7 +58,8 @@ import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/w
 import { SOLANA } from "@kynesyslabs/demosdk/xmcore"
 import { formatDem } from "@kynesyslabs/demosdk/utils"
 
-const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const DEMOS_RPC = process.env.DEMOS_RPC
+if (!DEMOS_RPC) throw new Error("Set DEMOS_RPC to a Demos validator RPC URL")
 const { DEMOS_MNEMONIC, SOL_RPC, SOL_KEY, SOL_TO } = process.env
 
 const demos = new Demos()
@@ -90,7 +91,7 @@ console.log("result:", res.result)
 console.log(JSON.stringify(res.response, null, 2))
 ```
 
-Versions: `@kynesyslabs/demosdk` 4.0.33, a node build after `v1.0.0-rc.22`, Node.js 22, 2026-12-14.
+Versions: `@kynesyslabs/demosdk` 4.0.34, node `v1.0.0-rc.33`, Node.js 22, 2026-12-19.
 
 ## Check it worked
 

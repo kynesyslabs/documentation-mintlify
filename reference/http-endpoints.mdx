@@ -4,15 +4,17 @@ description: "The plain HTTP routes a node serves next to the JSON-RPC entry poi
 icon: "globe"
 ---
 
-Next to the JSON-RPC entry point (`POST /`, see [RPC methods](/reference/rpc-methods)), a node serves plain HTTP routes for status, discovery and a few features. This page lists the routes of a node build after `v1.0.0-rc.22`.
+Next to the JSON-RPC entry point (`POST /`, see [RPC methods](/reference/rpc-methods)), a node serves plain HTTP routes for status, discovery and a few features. This page lists the routes of node `v1.0.0-rc.33`.
 
-All routes are on the RPC port. With the Docker Compose install that is `RPC_PORT` from `.env`, default 53550. Ports and binds are on [Ports and exposure](/reference/ports-and-exposure).
+All routes are on the RPC port. In Docker direct mode this is `RPC_PORT` from `.env`, default 53550. With the proxy override, use the HTTPS URL served by Caddy. Ports and binds are on [Ports and exposure](/reference/ports-and-exposure).
+
+OmniPoint forwards `/rpc` to a node’s `/` and `/rpc/info` to its `/info`. It selects an upstream for each request. By default it picks the highest-scoring healthy node with fresh data. The gateway’s own `GET /health` and `GET /status` report on its upstreams. Use `GET /rpc/health` for the selected node’s health.
 
 ## Rate limits and body size
 
 - The health and version routes are available for monitoring.
-- The node applies rate limits per client address. Over the limit, it answers HTTP 429 with a `Retry-After` header.
-- A request body can be up to 4 MiB (`RPC_MAX_BODY_BYTES`). Larger bodies get HTTP 413.
+- The node applies rate limits per client address. Over the limit, it answers HTTP 429. Follow `Retry-After` when present.
+- Send a `Content-Length` header with a POST body. The default body limit is 4 MiB (`RPC_MAX_BODY_BYTES`). Some methods have smaller limits. See [RPC limits](/reference/rpc-methods#limits). Larger bodies get HTTP 413.
 
 ## Status and discovery
 
@@ -96,7 +98,7 @@ All storage program routes are GET. A read checks the program's ACL against the 
 | `/storage-program/owner/:owner?limit=&offset=` | Programs of that owner the caller may read. `limit` 1 to 200, default 200. |
 | `/storage-program/search?q=<name>&exact=&limit=&offset=` | Programs whose name matches. `exact=true` for an exact match. `limit` 1 to 200, default 50. |
 
-Status codes: 400 for a bad request, 403 when the ACL refuses, 404 when the program or field is not found, 500 on a node error. The body carries `errorCode` (`NOT_FOUND`, `PERMISSION_DENIED`, `INVALID_REQUEST`, `FIELD_NOT_FOUND`, `INDEX_OUT_OF_BOUNDS`, `INVALID_FIELD_TYPE`, `INTERNAL_ERROR`).
+Status codes: 400 for a bad request, 403 when the ACL refuses, 404 when the program or field is not found, 500 on a node error. On 503, wait the number of seconds in `Retry-After`. The 503 body contains `error` and `retryAfterMs` (milliseconds). Other errors carry `errorCode` (`NOT_FOUND`, `PERMISSION_DENIED`, `INVALID_REQUEST`, `FIELD_NOT_FOUND`, `INDEX_OUT_OF_BOUNDS`, `INVALID_FIELD_TYPE`, `INTERNAL_ERROR`).
 
 ## TLSNotary
 
@@ -114,7 +116,7 @@ These routes exist only when `TLSNOTARY_ENABLED` is `true`. The Docker Compose f
 
 ## Examples
 
-Run these on the host of your own node.
+Run these on the host of your own node in Docker direct mode.
 
 ```bash
 curl -s http://127.0.0.1:53550/version

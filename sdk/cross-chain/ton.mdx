@@ -8,12 +8,13 @@ You sign a TON transfer with the SDK's `TON` class and put it in an XM script. T
 
 ## Before you start
 
-- **SDK:** `@kynesyslabs/demosdk@4.0.33`, used as an ES module on Node.js. The samples on this page ran on Node.js 22 and 20.
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`, used as an ES module on Node.js. Use Node.js 22.
 - **A 24-word TON mnemonic.** The SDK checks it with TON's own validation (`mnemonicValidate` from `@ton/crypto`).
 - **The network:** `mainnet` or `testnet`. You must name it before you connect a wallet (see step 2).
 - **TON in the wallet** for the amount and the TON fees.
 - **A TON HTTP API endpoint** for the same network. The SDK uses the `TonClient` of `@ton/ton`, which talks to a toncenter API v2 JSON-RPC endpoint (for example `https://testnet.toncenter.com/api/v2/jsonRPC` for testnet). An API key is optional.
-- **A Demos wallet with testnet DEM** to pay the Demos fee. For the RPC URL see [Networks and endpoints](/concepts/networks-and-endpoints); for fees see [Fees and units](/concepts/fees-and-units).
+- **A Demos wallet with testnet DEM** to pay the Demos fee. See [Fees and units](/concepts/fees-and-units).
+- Set `DEMOS_RPC` to a [Demos validator RPC URL](/concepts/networks-and-endpoints) for broadcast.
 
 Keep mnemonics in environment variables. Use a throwaway wallet while you test.
 
@@ -32,7 +33,7 @@ So the same mnemonic can show a different address here than in a wallet app that
 <Steps>
 <Step title="Install the SDK">
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 </Step>
 
@@ -77,7 +78,7 @@ public key: <64 hex characters>
 verified: true
 ```
 
-Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 22.23.3 and 20.20.0, offline, 2026-12-14.
+SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 22, 2026-12-19. This example was not run.
 </Step>
 
 <Step title="Sign the transfer">
@@ -96,7 +97,7 @@ Put the BOC in an XM script with `prepareXMScript`:
 - `type`: `"pay"`. The node also accepts `"contract_write"` for TON and handles it the same way: it sends the signed BOC;
 - `signedPayloads`: exactly one BOC per operation, as a `0x`-prefixed hex string. The node turns it back into bytes.
 
-Then sign the Demos transaction with `prepareXMPayload`, check it with `confirm`, and send it with `broadcast`. `prepareXMPayload` reads the nonce of your Demos account and signs with the next one. `confirm` returns the fee quote and sends nothing. It is not a balance check.
+Then sign the Demos transaction with `prepareXMPayload`, check it with `confirm`, and send it with `broadcast`. `prepareXMPayload` reads the nonce of your Demos account and signs with the next one. `confirm` checks that the Demos account can pay the Demos fee. It returns the fee quote without broadcasting.
 
 The node sends the BOC through its own TON endpoint for that `subchain`. It ignores the `rpc` field of an operation unless the node operator lists that host in `XM_RPC_ALLOWLIST`.
 </Step>
@@ -110,7 +111,8 @@ import { TON } from "@kynesyslabs/demosdk/xmcore/ton"
 import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
 import { formatDem } from "@kynesyslabs/demosdk/utils"
 
-const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const DEMOS_RPC = process.env.DEMOS_RPC
+if (!DEMOS_RPC) throw new Error("Set DEMOS_RPC to a Demos validator RPC URL")
 const TON_NETWORK = process.env.TON_NETWORK ?? "testnet" // "mainnet" or "testnet"
 
 // 1. Sign the TON transfer
@@ -170,7 +172,7 @@ To see that the transfer landed, read the balance with `getBalance` or look up y
 | `Invalid TON mnemonic: validation failed` | The words are not a valid TON mnemonic. |
 | `TON amount must be greater than zero` | Pass a positive amount in TON. |
 | `[Confirm] Transaction is not valid: <message>` | The node refused the Demos transaction. See [SDK errors](/sdk/errors). |
-| `res.result` is `400` and `message` is `all_ops_failed` | The TON endpoint refused the BOC. Read `res.response.results[<operation id>].error`. |
+| `res.result` is `400` and `message` is `all_ops_failed` | The transfer failed. Read `res.response.results[<operation id>].error`. |
 | `RPC URL not found for ton.<subchain>` | `subchain` must be `"mainnet"` or `"testnet"`. |
 
 ## Sign and verify a message

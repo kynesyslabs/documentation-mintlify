@@ -1,10 +1,10 @@
 ---
 title: "Storage"
-description: "StorageProgram payload builders and reads, StorageProgramProvider, and the storage constants in @kynesyslabs/demosdk 4.0.33."
+description: "StorageProgram payload builders and reads, StorageProgramProvider, and the storage constants in @kynesyslabs/demosdk 4.0.34."
 icon: "database"
 ---
 
-This page lists the exports of `@kynesyslabs/demosdk/storage` in `@kynesyslabs/demosdk` 4.0.33, from the published `build/storage/*.d.ts`. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+This page lists the exports of `@kynesyslabs/demosdk/storage` in `@kynesyslabs/demosdk` 4.0.34, from the published `build/storage/*.d.ts`. Node behaviour is that of `v1.0.0-rc.33`.
 
 ```javascript
 import { StorageProgram, StorageProgramProvider } from "@kynesyslabs/demosdk/storage"
@@ -70,6 +70,8 @@ Everything in a storage program transaction is public on the chain. Do not put s
 | `blacklistACL` | `(mode, blacklisted: string[], allowed?: string[]): StorageProgramACL` | |
 | `checkPermission` | `(acl, ownerAddress, requestingAddress, permission: "read" \| "write" \| "delete"): boolean` | A local check of an ACL object. It does not ask the node. |
 
+At mainnet genesis, `storageAclCap` applies on creation and ACL updates. Keep the ACL within 8192 bytes of UTF-8 JSON. Use at most 128 entries in total across `allowed`, `blacklisted` and all group member lists. Use at most 16 groups with names of 1 to 64 characters. List each group permission (`read`, `write` or `delete`) at most once. Use 2 to 256 lowercase hex digits per address, with an optional `0x` prefix. The node compares hex account keys in lowercase with a common `0x` prefix.
+
 For how the node applies an ACL, see [Access control](/sdk/storage-programs/access-control).
 
 ### Size and fee helpers
@@ -103,7 +105,7 @@ console.log(payload.storageAddress === address) // true
 console.log(StorageProgram.calculateStorageFee(payload.data)) // 1000000000n
 ```
 
-Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 20.20.0, no network, 2026-12-14.
+Tested with: `@kynesyslabs/demosdk` 4.0.34, Node.js 22.23.3, no network, 2026-12-19.
 
 ## Read a storage program
 
@@ -127,6 +129,8 @@ Answers:
 - Any other `result` throws `StorageProgramQueryError` with `Storage program <message> failed with result <code>`; `resultCode` holds the code.
 
 These calls are not signed. The node checks read access against the verified sender of a request, not against a field in its body, so it answers them as an anonymous reader: only programs whose ACL allows public reads come back, whatever you pass as `identity`. To read as your own account, send the read with `demos.bodyBoundNodeCall`; see [Read storage programs](/sdk/storage-programs/rpc-queries#who-can-read-what). `demos.storagePrograms.read(address)` sends a GET to `/storage-program/<address>`. With a wallet connected it adds the `identity`, `signature` and `timestamp` headers, but the node still answers it as an anonymous read. It throws `storage program read failed (HTTP <status>)` for any status other than 200.
+
+RPC and REST reads share a limit of 4 active reads and 32 waiting per node. If the queue is full or the wait exceeds 2000 ms, the node returns RPC `result` 503 or HTTP 503. Wait 2 seconds before retrying (`extra.retryAfterMs` on RPC, `Retry-After` on REST).
 
 The next sample reads `DEMOS_RPC` (optional) and `STORAGE_ADDRESS`.
 

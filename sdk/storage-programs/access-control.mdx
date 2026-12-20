@@ -4,7 +4,7 @@ description: "Who can read, write, delete and change the rules of a storage prog
 icon: "lock"
 ---
 
-Every storage program has an owner and an access control list (ACL). The node checks them when a storage read call asks for a program's data, and on each operation that changes the program. The rules differ by operation: read, write and delete each have their own. Written for SDK 4.0.33 and a node build after `v1.0.0-rc.22`.
+Every storage program has an owner and an access control list (ACL). The node checks them when a storage read call asks for a program's data, and on each operation that changes the program. The rules differ by operation: read, write and delete each have their own. Written for SDK 4.0.34 and node `v1.0.0-rc.33`.
 
 ## The owner
 
@@ -30,6 +30,15 @@ Only the owner can change the ACL. Check the `owner` field of every program your
 
 If you create a program without an ACL, the mode is `owner`. The node reads only `acl`. The older payload fields `accessControl` and `allowedAddresses` have no effect.
 
+On mainnet, `storageAclCap` applies from block 0. Check the whole ACL before you create a program or replace its ACL.
+
+- Use only the fields above. The UTF-8 encoding of `JSON.stringify(acl)` can take up to 8 192 bytes.
+- Count up to 128 entries across `allowed`, `blacklisted` and all group member lists together. Repeated addresses count each time.
+- Use up to 16 groups. Each name takes 1 to 64 UTF-16 code units. Give each group a `members` array and a `permissions` array. Use each of `read`, `write` and `delete` at most once per group.
+- Use 2 to 256 lowercase hex digits per address, optionally prefixed with `0x`. Copy the full signer address, including its `0x` prefix, for write and delete checks. Read checks compare hex keys in lowercase with a common `0x` prefix.
+
+For example, `ACL allowed entries must be addresses in lowercase hex` means you need to check each address in `allowed`. If you see `ACL has <n> entries, more than 128`, count group members too.
+
 ## Rules by operation
 
 The owner is not listed in the rows below; the owner's rights are in [The owner](#the-owner), with one exception for `blacklisted` described further down.
@@ -54,7 +63,7 @@ Never list the owner's address in `blacklisted`. In `public` mode the node then 
 
 The node checks the ACL against your address only when the read carries a body-bound signature: a signature over the exact request that names the node. `demos.bodyBoundNodeCall` sends one. `demos.storagePrograms.read` and the `StorageProgram` read helpers do not. The node answers them as an anonymous read, so they return programs in `public` mode only, and a program in `owner` or `restricted` mode answers 403. See [Read storage programs](/sdk/storage-programs/rpc-queries#who-can-read-what).
 
-The samples on this page use `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.19.0 or later, as ES modules (`.mjs`). Set `DEMOS_RPC` to the RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints).
+The samples on this page use `@kynesyslabs/demosdk` 4.0.34 on Node.js 20.19.0 or later, as ES modules (`.mjs`). Set `DEMOS_RPC` to a validator RPC URL for your network. See [Networks and endpoints](/concepts/networks-and-endpoints).
 
 ```js
 import { Demos } from "@kynesyslabs/demosdk/websdk"
@@ -72,7 +81,7 @@ const reply = await demos.bodyBoundNodeCall("getStorageProgram", { storageAddres
 
 if (reply.result !== 200) {
     // 403 PERMISSION_DENIED: this address may not read it
-    console.error(reply.result, reply.response.errorCode, reply.response.error)
+    console.error(reply.result, reply.response, reply.extra?.retryAfterMs)
 } else if (reply.response === null) {
     console.log("No program at this address, or it was deleted")
 } else {
@@ -84,6 +93,8 @@ if (reply.result !== 200) {
 The answer of the node call has no `acl` field. The HTTP route `GET /storage-program/<address>`, which `demos.storagePrograms.read` calls, includes it.
 
 ## Change the ACL
+
+Use a disposable program you own. Set `STORAGE_ADDRESS` to its address and `DEMOS_MNEMONIC` to the recovery phrase of its throwaway owner wallet. Fund that wallet with testnet DEM. Set `READER_ADDRESS` and `EDITOR_ADDRESS` to the two members’ full Demos addresses.
 
 `StorageProgram.updateAccessControl` builds the payload. Only the owner can send it. The new ACL replaces the old one completely: send the whole ACL, with `mode`, every time.
 
@@ -120,7 +131,7 @@ if (status.state !== "included") throw new Error(`ACL update ended as ${status.s
 console.log("ACL updated:", hash)
 ```
 
-After this update, `reader` can read, `editor` can read and write, and everyone else is refused. An ACL update pays no storage fee, only the transaction fee: 2 DEM at the launch values. See [Fees and units](/concepts/fees-and-units).
+After this update, `reader` can read, `editor` can read and write, and the owner keeps full access. No other account has access. An ACL update costs 2 testnet DEM at launch. Only the transaction fee applies. See [Fees and units](/concepts/fees-and-units).
 
 If a sender other than the owner sends the update, the node refuses it with `Only owner can update access control`.
 

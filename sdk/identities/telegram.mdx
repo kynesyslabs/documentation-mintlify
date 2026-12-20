@@ -10,11 +10,12 @@ Telegram does not use TLSNotary. On mainnet, fork `keylessWeb2Identity` (from bl
 
 ## Before you start
 
-- **SDK:** `@kynesyslabs/demosdk@4.0.33`, used from Node.js as ES modules (`.mjs` files with top-level `await`).
-- **Network:** set `DEMOS_RPC` to an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints):
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`, used from Node.js as ES modules (`.mjs` files with top-level `await`).
+- **Network.** Choose your network in [Networks and endpoints](/concepts/networks-and-endpoints). Ask a validator operator for the RPC URL and paste it at the Bash prompt. Signing needs the current block height, network parameters and fork rules.
 
   ```bash
-  export DEMOS_RPC=https://omnipoint.demos.network/rpc
+  read -r -p "Validator RPC URL: " DEMOS_RPC
+  export DEMOS_RPC
   ```
 
 - **Wallet:** the recovery phrase of the Demos account you want to link, in `DEMOS_MNEMONIC`. See [Wallets and keys](/sdk/wallets-and-keys). Never print or commit it.
@@ -25,7 +26,7 @@ Telegram does not use TLSNotary. On mainnet, fork `keylessWeb2Identity` (from bl
 
 <Steps>
 <Step title="Sign the bot's challenge">
-The bot gives you a challenge string. Sign it with your account's ed25519 key, unprefixed: call `demos.signMessage(challenge, { algorithm: "ed25519" })` and do not set `personal`. The node checks the signature against the exact challenge text, so a prefixed (`personal: true`) signature fails.
+Use only a challenge from the network's bot. If the SDK refuses to sign it, request another challenge. Sign it with your account's ed25519 key, unprefixed: call `demos.signMessage(challenge, { algorithm: "ed25519" })` and do not set `personal`. The node checks the signature against the exact challenge text, so a prefixed (`personal: true`) signature fails.
 
 ```js sign-challenge.mjs
 import { Demos } from "@kynesyslabs/demosdk/websdk"
@@ -54,11 +55,11 @@ node sign-challenge.mjs "$CHALLENGE"
 
 The script prints your ed25519 public key (`0x` and 64 hex characters) and the signature (`0x` and 128 hex characters). It sends nothing to the network. Give the signature to the bot the way the bot asks.
 
-Tested with SDK 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.
+Written for SDK 4.0.34 and node `v1.0.0-rc.33`. The signing example was not run.
 </Step>
 
 <Step title="Save the attestation">
-The bot returns a signed attestation, a `TelegramSignedAttestation`. Save it unchanged as `attestation.json`. The bot's signature covers the payload as serialized, so editing a field or reordering the fields makes the node refuse it.
+The bot returns a signed attestation, a `TelegramSignedAttestation`. Save it unchanged as `attestation.json`. The serialized `payload` must fit 2 048 UTF-8 bytes. If it is too large, request a new attestation from the bot. The bot's signature covers the payload as serialized, so editing a field or reordering the fields makes the node refuse it.
 
 The SDK exports these types from `@kynesyslabs/demosdk/abstraction`:
 
@@ -133,7 +134,7 @@ console.log("transaction_fee field:", validityData.response.data.transaction.con
 
 const reply = await demos.broadcast(validityData)
 console.log("result:", reply.result)
-console.log("message:", reply.extra?.message ?? reply.extra?.error)
+console.log("message:", reply.extra?.error ?? reply.extra?.message)
 console.log("confirmation block:", reply.extra?.confirmationBlock)
 ```
 
@@ -207,7 +208,7 @@ console.log("transaction_fee field:", validityData.response.data.transaction.con
 
 const reply = await demos.broadcast(validityData)
 console.log("result:", reply.result)
-console.log("message:", reply.extra?.message ?? reply.extra?.error)
+console.log("message:", reply.extra?.error ?? reply.extra?.message)
 ```
 
 When the node accepts the removal, `extra.message` is `Identity removed. Transaction applied.` The node tries the removal on its current state before it accepts it. If the account holds no matching link, the reply has `result` `400` and `extra.error` `Failed to apply GCREdit: Identity not found`. After the transaction is in a block, read the identities again to confirm the link is gone. Removing needs no new attestation.
@@ -230,7 +231,7 @@ When the node refuses the attestation, the broadcast reply has `result` `400` an
 |---|---|
 | `Telegram attestation was not issued to the sender` | The attestation's `public_key` is not the key of the account that sent it. Connect the wallet whose key signed the challenge, or get a new attestation for this account. |
 | `Unauthorized bot - not a Telegram bot key of this network` | `bot_address` is not a bot key the network accepts. Get the attestation from the Demos Telegram bot for this network. |
-| `Bot signature verification failed` | The attestation changed after the bot signed it. Use the file exactly as the bot returned it. |
+| `Bot signature verification failed` | The signature does not match the payload and bot key. Use the file exactly as the bot returned it. |
 | `User challenge signature verification failed` | `payload.signature` is not your ed25519 signature of `challenge`. Sign the exact challenge text without `personal`, and get a new attestation. |
 
 The node also tries the link on its current state before it accepts it. If your account already holds a link for this Telegram `userId`, the reply has `result` `400` and `extra.error` `Failed to apply GCREdit: Identity already exists`.

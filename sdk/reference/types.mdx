@@ -1,10 +1,10 @@
 ---
 title: "Types"
-description: "The value helpers, enums and type names that @kynesyslabs/demosdk/types exports in SDK 4.0.33, and which transaction types the network accepts."
+description: "The value helpers, enums and type names that @kynesyslabs/demosdk/types exports in SDK 4.0.34, and which transaction types the network accepts."
 icon: "book"
 ---
 
-This page lists what `@kynesyslabs/demosdk/types` exports in `@kynesyslabs/demosdk` 4.0.33, from the published `build/types/index.d.ts`. The subpath has 35 run-time values and 220 type-only names. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+This page lists what `@kynesyslabs/demosdk/types` exports in `@kynesyslabs/demosdk` 4.0.34, from the published `build/types/index.d.ts`. The subpath has 35 run-time values and 220 type-only names. Node behaviour is that of `v1.0.0-rc.33`.
 
 ```javascript
 import { isTransactionType, RPCResponseSkeleton } from "@kynesyslabs/demosdk/types"
@@ -16,14 +16,14 @@ The same exports are on the `types` namespace of the package root. See [Subpaths
 
 `TransactionContent["type"]` in the SDK lists more types than the network accepts. The node checks the type when it validates a transaction, so `confirm` refuses a type it does not accept.
 
-| Type | Accepted from clients |
+| Type | Passes the client type check |
 | --- | --- |
 | `native`, `web2Request`, `crosschainOperation`, `demoswork`, `identity`, `nativeBridge`, `l2psEncryptedTx`, `subnet`, `l2ps_hash_update`, `storage`, `storageProgram`, `d402_payment`, `validatorStake`, `validatorUnstake`, `validatorExit`, `networkUpgrade`, `networkUpgradeVote`, `atomicWork` | Yes |
 | `validatorChallenge` | Only while fork `nftValidatorGating` is active. On mainnet it is active from block 0. |
-| `genesis`, `instantMessaging` | No. Refused with `<type> transactions are authored by nodes only`. |
+| `genesis`, `instantMessaging`, `l2psBatch` | No. Refused with `<type> transactions are authored by nodes only`. |
 | `contractDeploy`, `contractCall`, `escrow`, `ipfs`, `tokenCreation`, `tokenExecution`, `NODE_ONLINE`, `l2psInstantMessaging` | No. Refused with `transaction type "<type>" is not accepted`. |
 
-An accepted type can still depend on a fork. For which forks are on, see [Network rules](/protocol/network-rules).
+Passing the type check does not guarantee that the transaction can run. At mainnet genesis, `atomicWork` and `networkGovernance` have no activation height. The node refuses Work edits and network upgrade proposals and votes. For which forks are on, see [Network rules](/protocol/network-rules).
 
 `nativeBridge` passes this check, but the node has no handler for it and refuses it: the transaction fails with `Failed to handle native bridge transaction`. See [Bridges](/sdk/bridges/overview).
 
@@ -49,7 +49,7 @@ console.log(isValidCharge("10", "5")) // true
 console.log(isValidCharge("5", "10")) // false
 ```
 
-Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 20.20.0, no network, 2026-12-14.
+Tested with: `@kynesyslabs/demosdk` 4.0.34, Node.js 22.23.3, no network, 2026-12-19.
 
 ### Enums and constants
 

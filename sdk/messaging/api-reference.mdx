@@ -4,7 +4,7 @@ description: "Reference for L2PSMessagingPeer and MessagingPeer in @kynesyslabs/
 icon: "book"
 ---
 
-Reference for the two messaging clients in `@kynesyslabs/demosdk` 4.0.33. It was written from the SDK source at that version and the node source at a build after `v1.0.0-rc.22`.
+Reference for the two messaging clients in `@kynesyslabs/demosdk` 4.0.34. It was written from the SDK source at that version and the node source at `v1.0.0-rc.33`.
 
 | Class | Talks to | Encrypts | Use it for |
 |---|---|---|---|
@@ -17,9 +17,8 @@ Both classes load from the `instant-messaging` subpath, or from the `instantMess
 
 ```javascript
 import { L2PSMessagingPeer, MessagingPeer } from "@kynesyslabs/demosdk/instant-messaging"
-// or
+// Or use instantMessaging.L2PSMessagingPeer and instantMessaging.MessagingPeer
 import { instantMessaging } from "@kynesyslabs/demosdk"
-const { L2PSMessagingPeer, MessagingPeer } = instantMessaging
 ```
 
 The subpath also exports `PROOF_DOMAIN`, `registerProofMessage`, `historyProofMessage`, `PEER_MESSAGE_DOMAIN`, `peerMessagePreimage` and the frame types.
@@ -120,12 +119,12 @@ send(
 
 Sends an envelope to the peer whose public key is `to`. `L2PSMessagingPeer` does not encrypt or decrypt. It sends the envelope as you built it, and the recipient gets it as it is.
 
-The answer is one of:
+For a new message the answer is one of:
 
 | Payload | Meaning |
 |---|---|
-| `{ messageHash, l2psStatus: "submitted" }` | The recipient was online and got the message, and the node submitted it to the L2PS mempool. |
-| `{ messageHash, l2psStatus: "failed" }` | The recipient was online and got the message, but the L2PS submission has no transaction hash. |
+| `{ messageHash, l2psStatus: "submitted" }` | The node sent the message to the recipient’s socket, and the node submitted it to the L2PS mempool. |
+| `{ messageHash, l2psStatus: "failed" }` | The node sent the message to the recipient’s socket, but the L2PS submission has no transaction hash. |
 | `{ messageHash, status: "queued" }` | The recipient was not routable. The node keeps the message and delivers it when the recipient registers, with `offline: true`. |
 
 Errors:
@@ -143,9 +142,11 @@ history(
 ): Promise<{ messages: StoredMessage[]; hasMore: boolean }>
 ```
 
-Reads the stored conversation between you and `peerKey` on your `l2psUid`, newest first. `before` is a whole-millisecond timestamp: only messages older than it are returned. `limit` defaults to 50 and is cut to 200. Pass the `timestamp` of the last message as `before` to read the next page while `hasMore` is `true`.
+Reads the stored conversation between you and `peerKey` on your `l2psUid`, newest first. `before` is a whole-millisecond timestamp: only messages older than it are returned. The node defaults to 50 and clamps the requested `limit` to 1–200. The whole `history_response` frame must fit in 1 MiB. A page can be shorter to fit that limit or longer to keep messages with the same timestamp together. Pass the `timestamp` of the last message as `before` to read the next page while `hasMore` is `true`.
 
-Each call signs a new history proof. `peerKey` must be hex, 64 to 256 characters. It times out after 10 seconds.
+For a cursor that includes the message id, see the [history frame](/sdk/messaging/protocol#limits). The SDK accepts only the timestamp as a cursor.
+
+The node allows up to three active history reads per requesting key. If the call fails with `Too many active history reads`, wait for a read to finish before retrying. Each call signs a new history proof. `peerKey` must be hex, 64 to 256 characters. It times out after 10 seconds.
 
 A `StoredMessage` has `id`, `from`, `to`, `messageHash`, `encrypted`, `l2psUid`, `l2psTxHash` (`string` or `null`), `timestamp` and `status`. `status` is one of `"delivered"`, `"queued"`, `"sent"` or `"failed"`. It says how the message reached the recipient. It does not say how far the L2PS transaction has progressed.
 
@@ -210,7 +211,7 @@ The node sends these 11 codes:
 | `L2PS_DISABLED` | Fork `l2psGate` is active: `L2PS is not enabled on this network (fork l2psGate)`. |
 | `L2PS_SUBMIT_FAILED` | The node could not process the message or submit it to the L2PS mempool. |
 | `L2PS_BACKLOG_FULL` | The L2PS backlog cannot take the message now. `retryAfterMs` says when to retry. |
-| `RATE_LIMITED` | Registration, sending or history reads are too frequent. `retryAfterMs` says when to retry. |
+| `RATE_LIMITED` | Registration, sending, history reads or proof checks have reached a limit. `retryAfterMs` says when to retry. |
 | `QUEUE_FULL` | `Recipient has too many queued messages`. |
 | `INTERNAL_ERROR` | The node failed while handling the frame: `Internal server error`. |
 
@@ -277,7 +278,7 @@ peer.disconnect()
 
 Set `DEMOS_MNEMONIC` to the recovery phrase of a throwaway wallet, `L2PS_MESSAGING_URL` to the node's messaging URL, `L2PS_UID` to the network to join, and `RECIPIENT_KEY` to the recipient's public key. The file is an ES module.
 
-Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 22.23.3, 2026-12-15, against a local stand-in server that sends the frames described above. It was not run against a node.
+Written for SDK 4.0.34 on Node.js 22.23.3 and node `v1.0.0-rc.33`.
 
 ## MessagingPeer
 
@@ -428,7 +429,7 @@ bob.disconnect()
 
 Set `SIGNALING_URL` to the signaling server's URL. The file is an ES module.
 
-Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 22.23.3, 2026-12-15, against a local stand-in server that relays the frames described above. It was not run against a node.
+Written for SDK 4.0.34 on Node.js 22.23.3 and node `v1.0.0-rc.33`.
 
 ## Related pages
 

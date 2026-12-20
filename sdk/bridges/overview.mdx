@@ -12,7 +12,7 @@ What the node does and does not do:
 - It never signs, sends or tracks a swap, and it approves no token spending.
 - No Demos transaction is created, and no DEM is spent.
 
-The Demos native bridge is not available. A node answers the `nativeBridge` RPC with result `501` and `Native bridge operations are not implemented on this node`. A `nativeBridge` transaction fails on the node with `Failed to handle native bridge transaction`. The SDK still exports `NativeBridgeMethods` and the native bridge types, but no node acts on them.
+The Demos native bridge is not available in the beta. A node answers the `nativeBridge` RPC with result `501` and `Native bridge operations are not implemented on this node`. A `nativeBridge` transaction fails on the node with `Failed to handle native bridge transaction`. The SDK exports `NativeBridgeMethods` and the native bridge types.
 
 ## How it works
 
@@ -24,9 +24,9 @@ The node adds the Rubic referrer and integrator address that its operator config
 
 ## Before you start
 
-- **SDK:** `@kynesyslabs/demosdk@4.0.33`. `npm install @kynesyslabs/demosdk@4.0.33`.
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`. `npm install @kynesyslabs/demosdk@4.0.34`.
 - **Runtime:** Node.js 20.19.0 or later (the SDK's `engines` field). The samples are ES modules (`.mjs`) with top-level `await`.
-- **Demos RPC URL** in `DEMOS_RPC`. See [Networks and endpoints](/concepts/networks-and-endpoints) for the value.
+- Set `DEMOS_RPC` to a [Demos node RPC](/concepts/networks-and-endpoints) that serves the `bridge` method.
 - **Demos wallet** recovery phrase in `DEMOS_MNEMONIC`. The SDK signs the request header with it. The wallet needs no DEM, because the request is not a transaction. See [Wallets and keys](/sdk/wallets-and-keys) to create one.
 - **Source-chain wallet:** an address on the source chain that holds the tokens, and that chain's gas to send the swap.
 
@@ -56,7 +56,7 @@ for (const [chain, tokens] of Object.entries(SupportedTokens)) {
 }
 ```
 
-Tested with SDK 4.0.33 on Node.js 20.20.0, offline, 2026-12-14.
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19.
 
 The node passes `amount` to Rubic as `srcTokenAmount`, as a string, without converting it. It is not a DEM or OS amount.
 
@@ -66,7 +66,7 @@ The node passes `amount` to Rubic as `srcTokenAmount`, as a string, without conv
 |---|---|
 | `@kynesyslabs/demosdk/websdk` | `Demos`, `RubicBridge` |
 | `@kynesyslabs/demosdk/bridge` | `RubicBridge` (the same class), `SupportedChains`, `SupportedTokens`, native bridge types |
-| `@kynesyslabs/demosdk/bridge/rubic` | Rubic SDK names (`BLOCKCHAIN_NAME`, `CROSS_CHAIN_TRADE_TYPE`, `CrossChainTrade`, `RubicSdkError`, `WrappedCrossChainTrade`) |
+| `@kynesyslabs/demosdk/bridge/rubic` | `BLOCKCHAIN_NAME`, `CROSS_CHAIN_TRADE_TYPE`, `CrossChainTrade` and `RubicSdkError` at runtime. Use `import type` for `WrappedCrossChainTrade`. |
 
 `@kynesyslabs/demosdk/bridge/rubic` needs the optional `rubic-sdk` package. Without it, the import fails with `ERR_MODULE_NOT_FOUND`. The steps on this page do not need it.
 
@@ -146,7 +146,7 @@ The node passes `amount` to Rubic as `srcTokenAmount`, as a string, without conv
     console.log(JSON.stringify(swap.response, null, 2))
     ```
 
-    `executeTrade` does not execute anything. It returns Rubic's swap JSON, with the transaction for you to sign.
+    `executeTrade` returns Rubic's swap JSON. You sign and send the transaction yourself.
   </Step>
 
   <Step title="Sign and send on the source chain">
@@ -156,17 +156,17 @@ The node passes `amount` to Rubic as `srcTokenAmount`, as a string, without conv
 
 ## Check it worked
 
-- Steps 1 and 2 print Rubic's JSON with `result` `200`.
+- Steps 1 and 2 check that `result` is `200`, then print Rubic’s JSON from `response`.
 - After step 3, look up the transaction hash on a block explorer for the source chain.
 
 ## If it fails
 
-`getTrade` and `executeTrade` do not throw on a failed request. Check `result`.
+Connect the Demos wallet before calling either method. Signing the request can throw. If the request fails in transit, check `result`.
 
 | What you see | Cause and fix |
 |---|---|
-| `result` `500` and a `TransportError` in `response` | The node could not complete the request. It answers this way when a chain ID is not in the table above, or when Rubic returns an error. Check the IDs, tokens and amount, then try again. |
-| `result` `400` and `extra` `Payload failed to execute` | The node does not know the bridge method. `executeMockTrade` is deprecated and always gets this answer; use `getTrade` and `executeTrade`. |
+| `result` `500` and a `TransportError` in `response` | The SDK could not complete the RPC request. Check the node URL and the error in `response`. |
+| `result` `400` and `extra` `Payload failed to execute` | The node does not know the bridge method. `executeMockTrade` is deprecated and gets this answer. Use `getTrade` and `executeTrade`. |
 | `result` `501` from `nativeBridge` | The native bridge is not available. |
 
 ## Related pages

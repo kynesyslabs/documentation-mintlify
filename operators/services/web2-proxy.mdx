@@ -4,7 +4,7 @@ description: "What the node's DAHR web2 proxy does, its RPC actions and replies,
 icon: "globe"
 ---
 
-Written from the node source of a build after `v1.0.0-rc.22` and SDK `@kynesyslabs/demosdk` 4.0.33.
+Written from the source of node `v1.0.0-rc.33` and SDK `@kynesyslabs/demosdk` 4.0.34.
 
 DAHR (Data Agnostic HTTPS Relay) lets a client fetch an HTTP or HTTPS URL through a Demos node. The node makes the request, returns the response with hashes over its body and headers, and the client records the result on chain in a `web2Request` transaction.
 
@@ -14,9 +14,11 @@ The feature is on by default. This page is for operators who want to know what i
 
 1. The client calls the RPC method `web2ProxyRequest` with `raw.action` `CREATE`. The node opens a session and replies with `result: 200` and `response: { dahr }`, the serialized session, which carries the session id.
 2. The client calls `web2ProxyRequest` again with `raw.action` `START_PROXY`, the session id, the URL, method, headers and optional body. The node checks the URL, fetches it through a short-lived local proxy bound to `127.0.0.1`, and replies with the result (fields below).
-3. The SDK method `startProxy` then builds a `web2Request` transaction holding the request and the result's status, headers and hashes, signs it with the caller's wallet, and broadcasts it. That transaction pays the normal transaction fee in DEM; see [Fees and units](/concepts/fees-and-units).
+3. The SDK method `startProxy` then builds a `web2Request` transaction holding the request and the result's status, headers and hashes, signs it with the caller's wallet, and broadcasts it. On the beta mainnet that transaction pays the normal transaction fee in testnet DEM. See [Fees and units](/concepts/fees-and-units).
 
-The `web2ProxyRequest` RPC call itself is not signed. Only the `web2Request` transaction is.
+Keep the session on the same node. At broadcast, the node checks that the result matches the response it fetched. A mismatch returns result `409`.
+
+The SDK needs a connected wallet to sign the RPC headers for `web2ProxyRequest`. It signs the `web2Request` transaction separately.
 
 Everything in the `web2Request` transaction is public: the URL, the method, the request headers, and the response status, headers and hashes. Do not put secrets in URLs or headers.
 
@@ -28,8 +30,8 @@ Everything in the `web2Request` transaction is public: the URL, the method, the 
 |---|---|
 | `action` | `CREATE` or `START_PROXY`. Any other value gets `400` `Unsupported action: <action>`. |
 | `url` | Target URL. |
-| `method` | HTTP method. The node does not restrict the method. |
-| `headers` | Request headers. |
+| `method` | HTTP method. |
+| `headers` | Supply request headers as an object with at most 128 entries. An invalid shape or too many headers returns result `400`. |
 | `parameters` | List of `{ name, value }`. The node reads `allowNonSuccessStatus` from it. |
 
 ## Result fields
@@ -54,7 +56,7 @@ By default the node returns only 2xx origin answers. Redirects are not followed,
 - `response: null`
 - the message `Origin responded with HTTP <status>; non-2xx responses are not attested unless the request sets the allowNonSuccessStatus parameter`
 
-To accept any status, the request must carry `{ "name": "allowNonSuccessStatus", "value": true }` in `raw.parameters`. Only the boolean `true` counts. In SDK 4.0.33, pass `allowNonSuccessStatus: true` to `startProxy`, which adds that entry.
+To accept any status, the request must carry `{ "name": "allowNonSuccessStatus", "value": true }` in `raw.parameters`. Only the boolean `true` counts. In SDK 4.0.34, pass `allowNonSuccessStatus: true` to `startProxy`, which adds that entry.
 
 ## URL rules
 
@@ -67,15 +69,20 @@ The node refuses a URL with `result: 400` when:
 | No host name | `Invalid URL: URL must have a hostname` |
 | Host is `localhost` or ends in `.localhost` | `Localhost targets are not allowed` |
 | Host is an IP address outside public unicast space (loopback, private, link-local, reserved) | `Private, link-local, or loopback targets are not allowed` |
+| Normalized URL in `START_PROXY` exceeds 4096 characters | `Invalid URL: longer than 4096 characters` |
 | URL cannot be parsed | `Invalid URL format` |
 
 A host name is resolved when the request is made, and the node connects only to public addresses.
 
 TLS certificates of `https` targets are verified. `WEB2_INSECURE_TLS=true` turns verification off; the node refuses to start with it when `PROD=true`.
 
-## Headers kept out of storage and logs
+The relay rejects a target that resolves to a known node address on this network with `Target is a node of this network`.
 
-Do not put secrets in URLs or headers.
+## Request headers
+
+The relay drops hop-by-hop headers. If the request includes both `identity` and `signature`, the relay also drops the peer authentication headers. It discards any caller-supplied relay marker and sets `x-demos-dahr-relay: 1`. The node RPC returns HTTP `403` for requests with that marker.
+
+The SDK rejects credential headers such as `Authorization` and `X-API-Key` when you pass them to `startProxy` in `options.headers`.
 
 ## Sessions
 
@@ -85,7 +92,9 @@ Do not put secrets in URLs or headers.
 
 ## Limits
 
-All limits are local to your node. They do not affect blocks or state. Set them in `.env`; the Compose file passes each one to the `node` service, and an empty value means the default.
+The HTTP body of a `web2ProxyRequest` must fit in 64 KiB, including the payload for `START_PROXY`. Larger requests get HTTP `413`. The RPC also checks the JSON size of `params[0]` against the same 64 KiB limit. The limit on response bytes is separate.
+
+The fetch and session limits below are local to your node. Set them in `.env`; the Compose file passes each one to the `node` service, and an empty value means the default.
 
 | Variable | Default | What it limits |
 |---|---|---|
@@ -105,7 +114,7 @@ Configure caller limits and proxy trust according to your deployment. See [Rever
 
 ### The 429 reply
 
-Over a limit the node replies with `result: 429` and:
+Over a fetch limit or the node-wide session limit, the node replies with `result: 429` and:
 
 ```json
 { "error": "WEB2_FETCH_LIMITED", "reason": "<reason>", "retryAfterSeconds": <seconds> }

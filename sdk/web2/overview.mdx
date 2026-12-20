@@ -6,6 +6,8 @@ icon: "spider-web"
 
 Demos has two ways to put evidence of an HTTPS response on chain. With DAHR (Data Agnostic HTTPS Relay), the node you are connected to fetches the URL for you, and you record what it returned in a transaction. With TLSNotary, your browser takes part in the TLS session with a notary, and the chain verifies the resulting proof when you store it.
 
+This page covers SDK `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33`. Both methods charge your wallet in testnet DEM.
+
 ## DAHR
 
 ### How it works
@@ -13,12 +15,12 @@ Demos has two ways to put evidence of an HTTPS response on chain. With DAHR (Dat
 1. `demos.web2.createDahr()` opens a session on the node you are connected to. It sends no transaction. You can reuse the session for many requests.
 2. `startProxy({ url, method, options })` asks that node to fetch the URL. The node returns `status`, `statusText`, `headers`, `data` (the body), `responseHash` (SHA-256 of the body, hex), `responseHeadersHash`, and `requestHash` when the request had a body.
 3. The SDK then builds a `web2Request` transaction with the request and the result, signs it with your wallet, confirms it and broadcasts it. `startProxy` resolves with the result and its `txHash`.
-4. The node that receives the broadcast checks the result in the transaction.
-5. Validators that put the transaction in a block do not fetch the URL. A `web2Request` transaction changes no state except the sender's nonce and balance (the fee).
+4. The node checks the result against its own fetch. It can reuse a matching session response once. A broadcast without that response can trigger another fetch.
+5. Validators that put the transaction in a block do not fetch the URL. The sender pays the transaction fee and uses a nonce.
 
 ### Trust model
 
-The node you are connected to is the attester. It is the only party that fetches the URL. The chain records the hashes that node returned, in a transaction you sign and pay for. A reader of the chain trusts that node for the content.
+The node you are connected to is the attester. It is the only party that fetches the URL. The chain records the hashes that node returned, in a transaction you sign and pay for. A reader of the chain trusts that node for the content. Use a node you trust for the whole session. For a payment or contract that needs proof from the site, use TLSNotary.
 
 ### What is public
 
@@ -29,7 +31,7 @@ The `web2Request` transaction is public. It holds:
 - the status, status text and response headers (without `Set-Cookie`);
 - the hashes, the session id and a timestamp.
 
-The response body and the request body are not in the transaction; only their hashes are. The `options.authorization` token is not in the transaction. The node you are connected to sees the full request, the token and the full response.
+The SDK records hashes in place of the two bodies. If a transaction carries a response body, the node checks it against `responseHash` before admission. The `options.authorization` token is not in the transaction. The node you are connected to sees the full request, the token and the full response.
 
 ### Requests
 
@@ -37,10 +39,12 @@ The response body and the request body are not in the transaction; only their ha
 - **Body.** `options.payload` is sent as the request body. The node drops the body for `GET` and `DELETE`.
 - **Tokens.** Pass a bearer token as `options.authorization`, without the `Bearer ` prefix. The node sends it as `Authorization: Bearer <token>`.
 - **Credential headers.** Keep credentials out of request headers and URLs; use `options.authorization` for bearer tokens.
-- **Status.** Only 2xx answers are attested. The node does not follow redirects, so a 3xx answer is refused too. Set `allowNonSuccessStatus: true` in the `startProxy` parameters to record a non-2xx answer; the setting is part of the signed transaction.
-- **URLs.** `http` and `https` only, with no `user:password@` part. The node refuses `localhost`, loopback, private and link-local targets, and URLs longer than 4096 characters once normalised.
+- **Status.** By default, the node attests only 2xx answers. The node does not follow redirects, so a 3xx answer is refused too. Set `allowNonSuccessStatus: true` in the `startProxy` parameters to record a non-2xx answer; the setting is part of the signed transaction.
+- **URLs.** `http` and `https` only, with no `user:password@` part. The node refuses `localhost`, loopback, private and link-local targets, known network node addresses and URLs longer than 4096 characters once normalised. The relay drops hop-by-hop headers and marks requests. Demos nodes refuse marked requests.
 
 ### Limits
+
+Keep the whole `web2ProxyRequest` RPC body within 64 KiB and use at most 128 request headers. These limits apply before the fetch.
 
 Each node sets its own limits. These are the defaults; the node's operator can change them with the listed variables. A caller is the client address for a proxy call and the sender for a transaction.
 
@@ -56,7 +60,7 @@ Each node sets its own limits. These are the defaults; the node's operator can c
 | Largest response | `WEB2_MAX_RESPONSE_BYTES` | `10485760` (10 MiB) |
 | Time to fetch | none | 30 seconds |
 
-Over a cap, the node answers with result `429` and `{ error: "WEB2_FETCH_LIMITED", reason, retryAfterSeconds }`.
+Over a fetch rate, concurrency, hourly byte or node session cap, the node answers with result `429` and `{ error: "WEB2_FETCH_LIMITED", reason, retryAfterSeconds }`.
 
 An operator can switch DAHR off with `WEB2_ENABLED=false`. That node answers 403 `Web2 (DAHR) requests are disabled on this node (WEB2_ENABLED=false)`, and `createDahr` throws `Failed to create proxy session`.
 
@@ -89,7 +93,7 @@ See the [TLSNotary overview](/sdk/web2/tlsnotary/overview) for the flow, the lim
 
 - DAHR does not prove that the site sent the response. It records what one node says the site sent.
 - DAHR gives no privacy from the node you use. That node sees the request, the token and the response.
-- DAHR does not store the response body, and does not follow redirects.
+- The SDK omits the response body from the transaction. The relay does not follow redirects.
 - TLSNotary is selective disclosure by revealed byte ranges. It is not a zero-knowledge proof, and what you reveal is public.
 
 ## Related pages

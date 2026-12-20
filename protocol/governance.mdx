@@ -33,7 +33,7 @@ A proposal names the parameters it changes and their new values. These are the k
 
 A proposal that names any other key is refused. Two keys in particular cannot change by proposal:
 
-- `shardSize` never changes by proposal. The committee size is fixed in the genesis block and changes only with a new genesis.
+- `shardSize` never changes by proposal. The committee size comes from the genesis block and changes only with a new genesis.
 - `blockTimeMs` is not in the governable set today. Block time comes from `CONSENSUS_TIME`.
 
 ## Parameters before any proposal
@@ -53,9 +53,9 @@ The mainnet sheet is `docs/mainnet/parameters.env` in the node repository. Docke
 
 ## Fees are flat
 
-A transaction pays a flat fee. The size of its payload does not change the fee. On mainnet, from block 0 (fork `gasFeeSeparation`), a native send pays the amount plus `NETWORK_FEE` plus `RPC_FEE`. With the mainnet values that is the amount plus 2 DEM, in testnet DEM. See [Fees and units](/concepts/fees-and-units) for units and for what each transaction type pays.
+Transactions that pay gas have a flat transaction fee. The size of its payload does not change the fee. On mainnet, from block 0 (fork `gasFeeSeparation`), a native send pays the amount plus `NETWORK_FEE` plus `RPC_FEE`. With the mainnet values that is the amount plus 2 DEM, in testnet DEM. See [Fees and units](/concepts/fees-and-units) for units and for what each transaction type pays.
 
-A passed proposal on `networkFee`, `rpcFee` or `additionalFee` changes these flat amounts for every later transaction.
+A passed proposal on `networkFee`, `rpcFee` or `additionalFee` changes these flat amounts for fee-paying transactions once the change takes effect.
 
 ## How a proposal moves
 

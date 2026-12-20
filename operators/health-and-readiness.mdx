@@ -48,7 +48,7 @@ interval 30s, timeout 5s, start period 300s, retries 3
 
 The start period is long because the RPC server listens only after block 0 and the genesis snapshot are in the database.
 
-Readiness follows the node's sync flag. Right after a restart, a node can report `ready: true` for a short time while it is still behind the network. In one test it answered `200` for about 20 seconds while 9 blocks behind.
+Readiness follows the node's sync flag. A node at the tip still reports `not_synced` if its account state needs reconciliation. After a restart, compare the node’s height with the network head before moving to the next validator.
 
 ### `status` values
 
@@ -130,7 +130,7 @@ The shape of the body, shortened, with `<…>` for values that depend on your no
 
 ```text
 {
-  "version": "1.0.0-rc.22",
+  "version": "1.0.0-rc.33",
   "version_name": "Oxlong Michael",
   "accepting": true,
   "mempool_size": <number>,

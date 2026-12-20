@@ -6,21 +6,23 @@ icon: "arrows-rotate"
 
 The Global Change Registry (GCR) is the node's copy of the network state: accounts, balances, nonces, storage programs and the other tables that transactions change. A node does not download GCR rows from its peers. It downloads blocks and their transactions, checks them, and applies the transactions to its own GCR.
 
-This page describes the node at a build after `v1.0.0-rc.22`.
+This page describes the node at `v1.0.0-rc.33`.
 
 ## How a node syncs a block
 
-For each block it receives from a peer, the node runs these checks in order. If one fails, the node refuses the block and does not change its state.
+The node checks each block before storing it. It can check several blocks in a batch.
 
 1. **Signatures.** The block must carry enough validator signatures to count as certified. See [Consensus](/protocol/consensus).
 2. **Transactions.** The transactions the peer serves must match the transaction hashes the block commits to, one for one. Each transaction must hash correctly and carry a valid signature, judged by the rules in force at the block's height.
 3. **State before the block.** The block carries `native_tables_hashes`, hashes the forger took of its state tables before it applied the block. The node computes the same hashes on its own state and compares them. A difference means the two states already differ, so the node stops there.
-4. **Transactions that fail before apply.** Every transaction in the block must have the status `confirmed` or `failed`. The node works out which ones the forger could not apply: those already on chain, those whose reference block is out of range, and those whose nonce is already spent. A transaction already on chain must be listed as failed. For the other two kinds, the fork `executedTxsOnly` decides: before it, the block must list them as failed; from it on, the block must not contain them.
+4. **Transactions that fail before apply.** Every transaction in the block must have the status `confirmed` or `failed`. The node works out which ones the forger could not apply: those already on chain, those whose reference block is out of range, and those whose nonce is already spent. A transaction already on chain must be listed as failed. Under `executedTxsOnly`, the block must omit expired references and spent nonces. The node also rejects a gap in a sender’s nonce sequence.
 5. **Apply and compare.** The node applies the remaining transactions in memory, with the pipeline below. The status each one gets here must equal the status in the block.
 6. **Next block.** When the node already holds the next block, the results it is about to store must match the `parent_results_root` that the next block commits to.
 7. **Store.** The node writes the block and the state changes it produced in one database transaction. A failed write leaves neither.
 
-When a peer serves a block that fails a check, the node pauses that peer and fetches the block from another one.
+If only the stored failure codes of the parent disagree with an otherwise verified block, the node can fetch the parent’s transaction results again. It keeps corrected codes only if they reproduce the committed root.
+
+The node can pause a peer that serves a rejected block and try another peer.
 
 ## How a block is applied
 
@@ -39,7 +41,7 @@ Before any edit runs, the node refuses transactions it would not have accepted. 
 - a transaction whose shipped edits are not the ones its signed body implies;
 - a second transaction in the block that touches the same Work, slot or storage address as an earlier one.
 
-A refused transaction changes nothing and is reported as failed. Many of these checks start at a fork height. See [Network rules](/protocol/network-rules).
+A transaction refused before apply is reported as failed without applying its edits. On mainnet, `tlsnRefusalAccounting` sends a TLSNotary transition refused during preparation through the normal failure path instead. Under `nonceIntegrity` it uses its nonce and pays any applicable fee if the balance covers it. Many of these checks start at a fork height. See [Network rules](/protocol/network-rules).
 
 ### 3. Pre-filter
 
@@ -47,7 +49,7 @@ Transactions of type `web2Request`, `storage` and `escrow` keep only their `nonc
 
 ### 4. Partition
 
-The node groups the transactions so that no two groups touch the same entity. It uses union-find over the entities each transaction's edits touch: the sender's account, other accounts, storage program addresses, Works and TLSNotary tokens. Transactions that share any entity end up in the same group.
+The node groups the transactions so that no two groups touch the same entity. It uses union-find over the entities each transaction's edits touch: the sender's account, other accounts, storage program addresses, Works and TLSNotary tokens. Transactions that share any entity end up in the same group. Web2 identity links and unlinks also run in one group, even across accounts.
 
 ### 5. Apply in waves
 

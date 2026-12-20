@@ -4,7 +4,7 @@ description: "WebSocket frames, statuses, error codes and limits of the L2PS mes
 icon: "envelope"
 ---
 
-Written from the node's `src/features/l2ps-messaging/` and `src/features/InstantMessagingProtocol/signalingServer/` at a build after `v1.0.0-rc.22`, and from `@kynesyslabs/demosdk@4.0.33`.
+Written from the node's `src/features/l2ps-messaging/` and `src/features/InstantMessagingProtocol/signalingServer/` at `v1.0.0-rc.33`, and from `@kynesyslabs/demosdk@4.0.34`.
 
 You do not need to build these frames yourself. `L2PSMessagingPeer` and `MessagingPeer` send and parse them. This page is for debugging and for clients written without the SDK.
 
@@ -37,7 +37,7 @@ Every frame in both directions is one JSON object:
 |---|---|---|
 | `register` | `{ publicKey, l2psUid, proof }`. The SDK builds `proof` and your `signFn` signs it. | `registered` |
 | `send` | `{ to, encrypted: { ciphertext, nonce, ephemeralKey? }, messageHash }` | `message_sent` or `message_queued` |
-| `history` | `{ peerKey, before?, limit?, proof }`. The SDK builds `proof`. | `history_response` |
+| `history` | `{ peerKey, before?, beforeId?, limit?, proof }`. The SDK builds `proof`. | `history_response` |
 | `discover` | `{}` | `discover_response` |
 | `request_public_key` | `{ targetId }` | `public_key_response` |
 
@@ -50,7 +50,7 @@ The SDK type `ClientMessageType` also lists `ack`. The node does not accept it: 
 | `hello` | node identity and session | Once, when the socket opens. The SDK uses it to build proofs. |
 | `registered` | `{ success, publicKey, l2psUid, onlinePeers: string[] }` | After `register` |
 | `message` | `{ from, encrypted, messageHash, offline? }` | A message for you. `offline: true` means it came from the queue. |
-| `message_sent` | `{ messageHash, l2psStatus: "submitted" \| "failed" }` | The recipient was online and got the message. |
+| `message_sent` | `{ messageHash, l2psStatus: "submitted" \| "failed" }` | The node sent the message to the recipient’s socket. |
 | `message_queued` | `{ messageHash, status: "queued" }` | The recipient was offline. The node delivers it when the recipient registers. |
 | `history_response` | `{ messages: StoredMessage[], hasMore }` | After `history` |
 | `discover_response` | `{ peers: string[] }` | After `discover`. The list includes your own key. |
@@ -59,7 +59,7 @@ The SDK type `ClientMessageType` also lists `ack`. The node does not accept it: 
 | `peer_left` | `{ publicKey }` | A client left your subnet. |
 | `error` | `{ code, message, retryAfterMs? }` | A refused frame, or an error with no request |
 
-The node returns public keys as lowercase hex without `0x`. A resend of a message the node already accepted gets the first answer again with `duplicate: true` in the payload.
+The node returns public keys as lowercase hex without `0x`. For a duplicate, the node adds `duplicate: true`. It answers `message_queued` for a queued message, even after delivery from the queue, and `message_sent` for a message routed directly. A failed submission can be retried.
 
 ### What the node does with `send`
 
@@ -68,7 +68,7 @@ The node returns public keys as lowercase hex without `0x`. A resend of a messag
 3. Submits an L2PS transaction that carries the message. The node signs it.
 4. Routes the message to the recipient and answers `message_sent`, or queues it and answers `message_queued`.
 
-`l2psStatus: "failed"` in `message_sent` means the message reached the recipient but no L2PS transaction was submitted for it.
+`l2psStatus: "failed"` in `message_sent` means the node sent the message to the socket but has no L2PS transaction hash for it.
 
 ### Stored message and statuses
 
@@ -107,7 +107,7 @@ The status is about delivery. The L2PS transaction has its own status; look it u
 | `L2PS_DISABLED` | L2PS is off on this network (fork `l2psGate`) |
 | `L2PS_SUBMIT_FAILED` | The node could not submit the message's L2PS transaction |
 | `L2PS_BACKLOG_FULL` | The node's L2PS backlog is full; retry after `retryAfterMs` |
-| `RATE_LIMITED` | Too many requests; retry after `retryAfterMs` |
+| `RATE_LIMITED` | The request or proof verification limit is reached. Retry after `retryAfterMs` |
 | `QUEUE_FULL` | The recipient has too many queued messages |
 | `INTERNAL_ERROR` | The node failed while handling the request |
 
@@ -117,19 +117,24 @@ The status is about delivery. The L2PS transaction has its own status; look it u
 
 | Limit | Value |
 |---|---|
-| Frame size | 256 KB |
-| `ciphertext` length | 128 KB (counted in base64 characters) |
-| `messageHash` length | 2048 bytes |
-| Registration proof age | within 5 minutes of the node's clock; each proof is accepted once |
+| Frame size | 256 KiB |
+| `ciphertext` length | 128 KiB of the encoded string |
+| `nonce` and optional `ephemeralKey` | Up to 16 and 66 bytes respectively, as strings |
+| `messageHash` length | 1 to 2048 bytes |
+| Registration and history proof age | within 5 minutes of the node's clock; each proof is accepted once |
 | `register` frames | 5 per socket per 10 seconds; 30 per address per 60 seconds |
 | Idle socket | closed after 120 seconds |
 | Send rate per sender | 5 per second, burst of 30 (node settings `L2PS_MESSAGING_SEND_RATE`, `L2PS_MESSAGING_SEND_BURST`) |
 | Queued messages per sender | 200 |
 | Queued messages per recipient | 1 000 |
 
+The node limits history reads by socket, key and client address. It limits concurrent reads and has separate budgets for registration and history proof checks. It reserves part of each budget for clients that have already proved a key. On `RATE_LIMITED`, wait for the retry interval before sending a fresh proof. For address limits, the node uses the last hop in `X-Forwarded-For` only when `L2PS_MESSAGING_TRUST_PROXY=true` and the connection comes from a trusted proxy.
+
+A `history_response` fits in 1 MiB, including the frame. The node budgets stored row sizes before loading messages. Follow `hasMore` even when the page is short. For a raw `history` frame, pass the last message's `timestamp` as `before` and its `id` as `beforeId`. This lets you continue within one millisecond. Without `beforeId`, the node returns only earlier timestamps and can extend the first group of messages with the same timestamp beyond the requested count.
+
 ## Signaling (legacy)
 
-Mainnet validators do not run this server. On a node that runs it, each message it relays or queues becomes an `instantMessaging` transaction on the chain that the node signs. The transaction records the sender id, the target id, the encrypted message and the time.
+The mainnet settings turn off this server. On a node that runs it, each message it relays or queues becomes an `instantMessaging` transaction on the chain that the node signs. The transaction records the sender id, the target id, the encrypted message and the time.
 
 Frames have `type` and `payload`. The node echoes a frame's `requestId` on the error it answers that frame with.
 

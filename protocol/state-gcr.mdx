@@ -6,7 +6,7 @@ icon: "diagram-project"
 
 The GCR (Global Change Registry) is the node's current state: accounts, balances, nonces, identities, points, storage programs and more. Each node keeps its own copy in its PostgreSQL database. A node builds its copy by applying the transactions of each block in order, and checks it against the hashes each block carries.
 
-This page describes the GCR in a build after `v1.0.0-rc.22`.
+This page describes the GCR in `v1.0.0-rc.33`.
 
 ## What it holds
 
@@ -89,7 +89,7 @@ Every block carries `content.native_tables_hashes`: hashes of GCR tables, taken 
 | Key | Covers | On mainnet |
 |---|---|---|
 | `native_subnets_txs` | `gcr_subnets_txs` | From block 0 |
-| `native_tlsnotary` | `gcr_tlsnotary` | Compared from block 0 (fork `tlsnVerified`) |
+| `native_tlsnotary` | `gcr_tlsnotary`, using the stored digest of each proof | From block 0 |
 | `native_storage_programs` | A provable root over storage programs (fork `finalityProofs`) | From block 0 |
 | `native_atomic_work` | Work state (fork `atomicWork`) | Not active: `atomicWork` has no activation height |
 
@@ -113,14 +113,14 @@ The `identities` column of `gcr_main` holds an object with these keys:
 | `humanpassport` | Human Passport records. Optional. |
 | `ethos` | Ethos scores, by chain and subchain. Optional. |
 
-Identities change only through `identity` transactions. The node rebuilds the GCR edits of every transaction from its content and refuses a transaction whose edits differ. An identity edit must act on the sender's own account; the one exception is a Telegram link, which the Telegram bot signs on the user's behalf.
+Identities change only through `identity` transactions. The node rebuilds the GCR edits of every transaction from its content and refuses a transaction whose edits differ. An identity edit must act on the sender's own account. For a Telegram link, a bot listed in the genesis signs the transaction and the user signs the challenge.
 
 Other transactions do not record identities. A `crosschainOperation` or `web2Request` transaction produces an `assign` edit, and applying an `assign` edit changes nothing.
 
 Rules active on mainnet from block 0:
 
-- `xmProofBinding`: a cross-chain identity proof must sign the `demos-xm:v1` message. Clients need SDK 4.0.21 or later.
-- `web2ProofBinding`: a web2 proof must sign the bound message built by `createWeb2ProofPayload` with a claim (SDK 4.0.20 or later).
+- `xmProofBinding`: a cross-chain identity proof must sign the `demos-xm:v1` message. In SDK 4.0.34, call `createXmProofMessage` on an `Identities` instance to build it.
+- `web2ProofBinding`: a web2 proof must sign the bound message built by `createWeb2ProofPayload` with a claim.
 - `keylessWeb2Identity`: GitHub, Discord and X (Twitter) accounts link only through TLSNotary (`tlsn_identity_assign`); the `web2_identity_assign` path is refused for them.
 - `tlsnVerified`: the node verifies each TLSNotary presentation itself, against the notary keys in the genesis.
 - `zkEnrollmentBinding`: a ZK identity commitment enrols only from an account that holds a linked identity for the commitment's provider, one per account and provider.

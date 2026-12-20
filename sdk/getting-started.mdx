@@ -8,9 +8,9 @@ This page installs `@kynesyslabs/demosdk`, connects a `Demos` instance to a node
 
 ## Before you start
 
-- **SDK.** These pages describe `@kynesyslabs/demosdk` 4.0.33, used with a Demos node built after `v1.0.0-rc.22`.
+- **SDK.** These pages describe `@kynesyslabs/demosdk` 4.0.34, used with Demos node `v1.0.0-rc.33`.
 - **Runtime.** Node.js 20.19.0 or later, or a browser app built with a bundler such as Vite.
-- **Network.** The samples read the RPC URL from `DEMOS_RPC`. See [Networks and endpoints](/concepts/networks-and-endpoints) for the value to use.
+- **Network.** Set `DEMOS_RPC` to your node’s RPC URL or leave it unset to use `https://omnipoint.demos.network/rpc`. See [Networks and endpoints](/concepts/networks-and-endpoints).
 - **Cost.** Nothing on this page sends a transaction.
 
 ## Steps
@@ -18,16 +18,16 @@ This page installs `@kynesyslabs/demosdk`, connects a `Demos` instance to a node
 <Steps>
   <Step title="Install the package">
     ```bash
-    npm install @kynesyslabs/demosdk@4.0.33
+    npm install @kynesyslabs/demosdk@4.0.34
     ```
 
     With bun:
 
     ```bash
-    bun add @kynesyslabs/demosdk@4.0.33
+    bun add @kynesyslabs/demosdk@4.0.34
     ```
 
-    Keep the range inside 4.x: `^4.0.33` or an exact version. npm also holds a 6.0.1 release, published on 2025-08-11. A range such as `*` or `>=4` installs 6.0.1 instead of the current 4.x release.
+    Keep the range inside 4.x. Use `^4.0.34` or an exact version. npm also holds a 6.0.1 release, published on 2025-08-11. A range such as `*` or `>=4` also allows 6.0.1.
   </Step>
 
   <Step title="Set up your runtime">
@@ -52,7 +52,7 @@ This page installs `@kynesyslabs/demosdk`, connects a `Demos` instance to a node
     console.log("address:", address)
     ```
 
-    Tested with SDK 4.0.33 on Node.js 22.23.3, offline, 2026-12-14.
+    Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19.
 
     ```bash
     node create-wallet.mjs
@@ -77,10 +77,11 @@ This page installs `@kynesyslabs/demosdk`, connects a `Demos` instance to a node
     console.log("address:", address)
 
     const head = await demos.getLastBlockNumber()
+    if (!Number.isSafeInteger(head)) throw new Error("No head height returned")
     console.log("head block:", head)
     ```
 
-    `connect(rpc)` sends one GET request to the URL and throws unless the node answers HTTP 200. `connectWallet(mnemonic)` derives the keys and returns your address.
+    `connect(rpc)` sends an HTTP GET and checks for HTTP 200. `connectWallet(mnemonic)` derives your keys and returns your address. The separate `getLastBlockNumber()` call reads the chain head.
 
     To pin the chain, pass its id: `await demos.connect(rpc, { expectedChainId })`. Signing then refuses, and signs nothing, when the node reports another chain id or reports fork `signatureDomain` as not active. Use the same option when reconnecting.
   </Step>
@@ -96,7 +97,7 @@ The script prints two lines: `address: 0x…` with your address, and `head block
 
 ## Connect before you sign
 
-`sign()` reads three things from the connected node: the chain head, which it signs as `content.reference_block`; the network rules (`getNetworkInfo`); and the fee parameters. Call `connect()` before any signing call:
+To sign a transfer, the SDK needs the chain head for `content.reference_block`, the network rules (`getNetworkInfo`) and the fee parameters (`getNetworkParameters`). Connect before you sign.
 
 1. `new Demos()`
 2. `await demos.connect(rpc)`
@@ -109,7 +110,7 @@ Without `connect()`, `pay()`, `transfer()` and `sign()` throw `NetworkInfoUnavai
 
 | What you see | What to do |
 |---|---|
-| `connect()` throws | The URL did not answer HTTP 200. Check the URL against [Networks and endpoints](/concepts/networks-and-endpoints), and the network state on the [status page](https://omnipoint.demos.network/status). |
+| `connect()` throws | Check the URL and confirm that it answers HTTP 200. For the public URL, check [upstream health](https://omnipoint.demos.network/status). |
 | `Invalid recovery phrase: not a valid English BIP-39 mnemonic. …` | Check the phrase: English words, lower case, single spaces. |
 | `NetworkInfoUnavailableError` | The node did not answer `getNetworkInfo`. Call `connect()` first, or connect to another node. |
 

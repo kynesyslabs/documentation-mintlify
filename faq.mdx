@@ -8,21 +8,21 @@ icon: "circle-question"
 
 #### Which network and versions do these docs describe?
 
-They describe the Demos beta mainnet, a node build after release `v1.0.0-rc.22` and the SDK `@kynesyslabs/demosdk` 4.0.33. See [Overview](/introduction/overview).
+They describe the Demos beta mainnet, node `v1.0.0-rc.33` and the SDK `@kynesyslabs/demosdk` 4.0.34. See [Overview](/introduction/overview).
 
 #### Where do I find the RPC URL, the explorer and the status page?
 
-The RPC URL is `https://omnipoint.demos.network/rpc`. The explorer is at [explorer.demos.network](https://explorer.demos.network) and the status page at [omnipoint.demos.network/status](https://omnipoint.demos.network/status). See [Networks and endpoints](/concepts/networks-and-endpoints).
+The RPC URL is `https://omnipoint.demos.network/rpc`. The explorer is at [explorer.demos.network](https://explorer.demos.network) and OmniPoint lists node health at [omnipoint.demos.network/status](https://omnipoint.demos.network/status). See [Networks and endpoints](/concepts/networks-and-endpoints).
 
 #### Is there a faucet?
 
-Yes: [faucet.demos.network](https://faucet.demos.network). Fees on the beta mainnet are paid in testnet DEM, which has no market value.
+Use [faucet.demos.network](https://faucet.demos.network). Fees on the beta mainnet are paid in testnet DEM, which has no market value.
 
 ## The SDK and wallets
 
 #### How do I install the SDK?
 
-Run `npm install @kynesyslabs/demosdk@4.0.33`. Import `Demos` from `@kynesyslabs/demosdk/websdk`. In a browser, a bundler such as Vite loads the SDK's pre-bundled `browser` build, which needs no polyfills; see [SDK getting started](/sdk/getting-started).
+Run `npm install @kynesyslabs/demosdk@4.0.34`. Import `Demos` from `@kynesyslabs/demosdk/websdk`. In a browser, a bundler such as Vite loads the SDK's pre-bundled `browser` build, which needs no polyfills; see [SDK getting started](/sdk/getting-started).
 
 #### How do I create a wallet?
 
@@ -34,7 +34,7 @@ Use the wallet provider API. See [Wallet provider API](/integrate/wallet-provide
 
 #### How do I send a transaction?
 
-Connect, connect a wallet, sign, have the node check it with `confirm()`, then broadcast it. The [Quickstart](/introduction/quick-start) sends DEM this way. Send transactions to a validator RPC; see [Networks and endpoints](/concepts/networks-and-endpoints).
+Connect, connect a wallet, sign, have the node check it with `confirm()`, then broadcast it. The [Quickstart](/introduction/quick-start) sends DEM this way. Use the same validator for confirmation and broadcast. See [Networks and endpoints](/concepts/networks-and-endpoints).
 
 ## Fees and units
 
@@ -44,7 +44,7 @@ DEM is the unit you read; OS is the unit on the wire. 1 DEM = 1 000 000 000 OS. 
 
 #### What does a DEM transfer cost?
 
-Where the forks `gasFeeSeparation` and `feeBinding` are active, a transfer costs the amount plus a network fee and an RPC fee. With the default parameters each fee is 1 DEM. `confirm()` returns the exact fee before you broadcast; see [Fees and units](/concepts/fees-and-units).
+On the beta mainnet, a transfer costs the amount sent plus a fee in testnet DEM. The default fee is 2 DEM. It includes 1 DEM for the network and 1 DEM for RPC. The additional fee defaults to 0 DEM. Check the fee with `confirm()` before you broadcast. See [Fees and units](/concepts/fees-and-units).
 
 ## Nodes and validators
 
@@ -58,7 +58,7 @@ On mainnet, a validator seat is backed by a Solana node NFT from an allowlist, n
 
 #### What happens when a validator unstakes?
 
-On mainnet, once the unstake is in a block, the validator leaves the committee draw from the block after next and signs no more blocks. Its NFT stays bound to the seat for a 20-block lock. See [Validator seats](/operators/validator-seats).
+On mainnet, if the unstake is in block m, the validator leaves the committee draw at block m + 2. The 20-block lock sets the earliest exit at block m + 20. The NFT stays bound until exit or eviction. A seat can still be challenged while the validator is unstaking. See [Validator seats](/operators/validator-seats).
 
 ## Help and security
 
@@ -68,4 +68,4 @@ For the node, use [Report a vulnerability](https://github.com/kynesyslabs/node/s
 
 #### Where can I ask questions?
 
-Ask in [Discord](https://discord.gg/SdRqbKEcEJ) or email [info@kynesys.xyz](mailto:info@kynesys.xyz).
+Email [info@kynesys.xyz](mailto:info@kynesys.xyz).

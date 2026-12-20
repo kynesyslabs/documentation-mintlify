@@ -1,14 +1,14 @@
 ---
 title: "TLSNotary subpaths"
-description: "Values exported by @kynesyslabs/demosdk/tlsnotary and its /service, /webpack, /auto-init and /wasm/* subpaths in SDK 4.0.33."
+description: "Values exported by @kynesyslabs/demosdk/tlsnotary and its /service, /webpack, /auto-init and /wasm/* subpaths in SDK 4.0.34."
 icon: "shield-check"
 ---
 
-Generated from the `@kynesyslabs/demosdk` 4.0.33 exports map and `src/tlsnotary/` in the SDK source. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+Generated from the `@kynesyslabs/demosdk` 4.0.34 exports map and `src/tlsnotary/` in the SDK source. Node behaviour is that of `v1.0.0-rc.33`.
 
 | Subpath | Values |
 |---|---|
-| `@kynesyslabs/demosdk/tlsnotary` | 38, plus a default export (`TLSNotary`) |
+| `@kynesyslabs/demosdk/tlsnotary` | 41, plus a default export (`TLSNotary`) |
 | `@kynesyslabs/demosdk/tlsnotary/service` | 2: `TLSNotaryService`, `calculateStorageFee` |
 | `@kynesyslabs/demosdk/tlsnotary/webpack` | 7 bundler helpers |
 | `@kynesyslabs/demosdk/tlsnotary/auto-init` | 5: `initTlsn`, `checkWasmAvailability`, `getWasmSourcePath`, `WASM_FILES`, `rawInit` |
@@ -17,7 +17,7 @@ Generated from the `@kynesyslabs/demosdk` 4.0.33 exports map and `src/tlsnotary/
 For the attestation flow step by step, see [TLSNotary](/sdk/web2/tlsnotary/overview).
 
 <Warning>
-SDK 4.0.33 has no mainnet notary pinned. On chain id 8587492, `resolveNotary` and every flow that uses it throw: `This SDK build has no mainnet TLSNotary notary pinned yet (placeholders in tlsnotary/network.ts). Use a release that pins the notary from the key ceremony.`
+SDK 4.0.34 has no mainnet notary pinned. On chain id 8587492, `resolveNotary` and every flow that uses it throw: `This SDK build has no mainnet TLSNotary notary pinned yet (placeholders in tlsnotary/network.ts). Use a release that pins the notary from the key ceremony.`
 </Warning>
 
 ## Runtime
@@ -71,7 +71,11 @@ The notarised request carries a header that names the sender and the `tlsn_reque
 
 ## Reveal policy
 
-A presentation stored on chain is public. These functions decide which transcript bytes a presentation reveals.
+A presentation stored on chain is public. The node includes the stored proof hash in its state hash. These functions decide which transcript bytes a presentation reveals.
+
+Use one HTTP exchange per proof. `attest` sets `Connection: close`. If the reveal ranges could cover two exchanges, `attest` throws before notarization. Start a fresh session. The node also checks that the proof covers a single exchange.
+
+If you hide a request header value, reveal `Connection: close` before the first hidden byte. If the header order prevents this, you can hide response header values only after a fully revealed `Content-Length`. The hidden header bytes must total less than that length. In this case, interim responses, 204 and 304 responses and responses to `HEAD` must have fully revealed headers. Start a new session if revealing those headers would expose a secret.
 
 | Name | Signature | What it does |
 |---|---|---|
@@ -81,6 +85,9 @@ A presentation stored on chain is public. These functions decide which transcrip
 | `mandatorySentRanges` | `(sent) => Range[]` | The request line, `Host` and `X-Demos-Bind` lines. |
 | `parseHttpMessage` | `(bytes) => HttpMessageSpans` | |
 | `parseHttpResponses` | `(bytes) => HttpMessageSpans[]` | |
+| `withConnectionClose` | `(headers: Record<string, string>) => Record<string, string>` | Replaces the caller's `Connection` headers with the SDK's spellings of `Connection: close`. |
+| `CONNECTION_CLOSE_SPELLINGS` | `readonly string[]` | The 64 case variants the SDK uses. |
+| `twoExchangeRefusal` | `(sent, recv, commit) => string \| null` | Returns a refusal reason if the ranges could cover two exchanges, else `null`. |
 | `mergeRanges` | `(ranges) => Range[]` | |
 
 Error texts from `enforceRevealPolicy`:
@@ -93,8 +100,8 @@ Error texts from `enforceRevealPolicy`:
 | Name | Kind | Value or signature |
 |---|---|---|
 | `TLSN_MAINNET_CHAIN_ID` | number | `8587492` |
-| `TLSN_MAINNET_NOTARY_URL` | string | Not set in 4.0.33 (`isTlsnPlaceholder` returns `true`). |
-| `TLSN_MAINNET_NOTARY_KEYS` | array | Two entries, `demos-notary-1` and `demos-notary-standby`, `alg: "k256"`. Not set in 4.0.33. |
+| `TLSN_MAINNET_NOTARY_URL` | string | Not set in 4.0.34 (`isTlsnPlaceholder` returns `true`). |
+| `TLSN_MAINNET_NOTARY_KEYS` | array | Two entries, `demos-notary-1` and `demos-notary-standby`, `alg: "k256"`. Not set in 4.0.34. |
 | `TLSN_PLACEHOLDER_PREFIX` | string | `"FILL:"` |
 | `isTlsnPlaceholder` | function | `(value) => boolean`. True when the trimmed value starts with `TLSN_PLACEHOLDER_PREFIX`. |
 | `resolveNotary` | function | `(host: { getNetworkInfo, nodeCall }) => Promise<ResolvedNotary>`. On chain id 8587492 it uses the pinned URL and keys and throws while they are not set. On other chains it uses the node's `tlsnotary.getInfo` answer and throws `Node does not support TLSNotary or tlsnotary.getInfo failed. Provide explicit config or use a node with TLSNotary enabled.` when that has no `notaryUrl`. |
@@ -142,6 +149,7 @@ import {
     buildBindValue,
     withBindHeader,
     computeRevealRanges,
+    twoExchangeRefusal,
     enforceRevealPolicy,
     bindHeaderFullyRevealed,
     calculateStorageFee,
@@ -161,12 +169,13 @@ console.log(Object.keys(headers)) // [ 'Accept', 'X-Demos-Bind' ]
 // A request and response transcript, as bytes.
 const enc = new TextEncoder()
 const sent = enc.encode(
-    "GET /user HTTP/1.1\r\nHost: api.example.com\r\n" +
+    "GET /user HTTP/1.1\r\nHost: api.example.com\r\nConnection: close\r\n" +
         `X-Demos-Bind: ${bind}\r\nAuthorization: Bearer secret\r\n\r\n`,
 )
 const recv = enc.encode('HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"login":"me"}')
 
 const ranges = computeRevealRanges(sent, recv)
+console.log(twoExchangeRefusal(sent, recv, ranges)) // null
 const revealed = ranges.sent.map(r => new TextDecoder().decode(sent.slice(r.start, r.end))).join("")
 console.log(revealed.includes("secret")) // false: credential values stay hidden
 console.log(bindHeaderFullyRevealed(sent, ranges.sent)) // true
@@ -182,7 +191,7 @@ console.log(calculateStorageFee(Math.ceil(proof.length / 1024))) // 4000000000n 
 console.log(presentationByteLength(proof)) // 2500: the size the network limit applies to
 ```
 
-Tested with SDK 4.0.33 on Node.js 22.23.3, offline, 2026-12-15. Save as an `.mjs` file. The token in the transcript is a dummy string.
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19. Save as an `.mjs` file. The token in the transcript is a dummy string.
 
 ## Related pages
 

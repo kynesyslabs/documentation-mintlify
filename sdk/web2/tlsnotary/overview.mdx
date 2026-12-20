@@ -26,7 +26,7 @@ The SDK flow has three calls:
 On the mainnet genesis, `tlsnVerified` is active from block 0: nodes verify each presentation themselves when it is stored. `keylessWeb2Identity` is active from block 0 too. `tlsnDisabled` has no activation height. See [Network rules](/protocol/network-rules).
 
 <Warning>
-SDK 4.0.33 pins no mainnet notary. On a network with chain id `8587492` (the mainnet genesis), `createTLSNotary` throws before it sends anything: `This SDK build has no mainnet TLSNotary notary pinned yet (placeholders in tlsnotary/network.ts). Use a release that pins the notary from the key ceremony.` On other networks the SDK uses the notary that the node reports.
+SDK 4.0.34 pins no mainnet notary. On a network with chain id `8587492` (the mainnet genesis), `createTLSNotary` throws before it sends anything: `This SDK build has no mainnet TLSNotary notary pinned yet (placeholders in tlsnotary/network.ts). Use a release that pins the notary from the key ceremony.` On other networks the SDK uses the notary that the node reports.
 </Warning>
 
 ## What is public
@@ -40,9 +40,15 @@ By default, `attest` reveals:
 
 To keep the body private, call `attest({ url, revealResponseBody: false })`, or pass your own commit ranges as the second argument. The SDK adds the request line, `Host` and the bind header to your ranges, and throws before notarisation if a range covers a credential value. An identity link needs the JSON body revealed, because the node reads the account from it.
 
+A stored proof or identity link must show one HTTP exchange. The SDK sets `Connection: close` and checks the reveal ranges before notarisation. If they leave room for a second exchange, it stops and asks you to start a new session.
+
+If you hide a response header value on a `HEAD`, interim, 204 or 304 response, reveal all request headers or show the first `Connection` line in full before any hidden request header value. That line must say `Connection: close`. The `Content-Length` exception for responses with a body does not apply here. See [Reveal rules](/sdk/web2/tlsnotary/api-reference#reveal-rules).
+
 ## Costs
 
-Each step is a transaction from your wallet:
+Your wallet pays both charges in testnet DEM.
+
+The request and the store each send a transaction from your wallet.
 
 | Step | Charge | Plus |
 |---|---|---|
@@ -56,7 +62,7 @@ Each step is a transaction from your wallet:
 | Limit | Value |
 |---|---|
 | Token lifetime | 500 blocks after the `tlsn_request` |
-| Time to store | Within 3600 seconds of `attest`, and before the token expires; a later store is refused as `attestation is stale` |
+| Time to store | Within 3600 seconds of the attestation, measured at the store block, and before the token expires |
 | Clock skew | An attestation more than 60 seconds in the future is refused |
 | Presentation size | 65536 bytes |
 | Relay sessions per token | 3, one at a time |
@@ -89,7 +95,7 @@ export async function attestAndStore(demos, url) {
         console.log("Store charge:", chargeOs.toString(), "OS =", osToDem(chargeOs), "DEM, plus the transaction fee")
 
         const { txHash, storageFee } = await service.storeProof(tokenId, proof, { storage: "onchain" })
-        console.log("Stored in", txHash, "for", osToDem(storageFee), "DEM")
+        console.log("Store submitted", txHash, "for", osToDem(storageFee), "DEM")
         return txHash
     } finally {
         tlsn.destroy()
@@ -97,7 +103,7 @@ export async function attestAndStore(demos, url) {
 }
 ```
 
-Written for SDK 4.0.33 and a node build after `v1.0.0-rc.22`.
+Written for SDK 4.0.34 and node `v1.0.0-rc.33`.
 
 In a wallet extension, use `createTLSNotaryWithConfirmation` and `storeProofWithConfirmation`. They sign with the connected wallet and call your `onConfirm(details)` before they broadcast; return `true` to send or `false` to stop. `details.amount` is the charge in OS, as a `bigint`.
 

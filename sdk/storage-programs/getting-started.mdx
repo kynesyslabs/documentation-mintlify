@@ -4,24 +4,25 @@ description: "Create a storage program with the SDK, read it back, and change it
 icon: "rocket"
 ---
 
-At the end of this page you will have a public storage program that you created, read back and changed. Written for SDK 4.0.33 and a node build after `v1.0.0-rc.22`.
+At the end of this page you will have a public storage program that you created, read back and changed. Written for SDK 4.0.34 and node `v1.0.0-rc.33`.
 
 ## What you need
 
-- **The network.** Set `DEMOS_RPC` to the RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints):
+- **Network.** Choose your network in [Networks and endpoints](/concepts/networks-and-endpoints). Ask a validator operator for the RPC URL and paste it at the Bash prompt. Signing needs the current block height, network parameters and fork rules.
 
   ```bash
-  export DEMOS_RPC=https://omnipoint.demos.network/rpc
+  read -r -p "Validator RPC URL: " DEMOS_RPC
+  export DEMOS_RPC
   ```
 
-- **The SDK.** `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.19.0 or later. The samples are ES modules with top-level `await`: save the file as `storage-start.mjs`.
+- **The SDK.** `@kynesyslabs/demosdk` 4.0.34 on Node.js 20.19.0 or later. The samples are ES modules with top-level `await`: save the file as `storage-start.mjs`.
 
   ```bash
-  npm install @kynesyslabs/demosdk@4.0.33
+  npm install @kynesyslabs/demosdk@4.0.34
   ```
 
 - **A throwaway wallet with testnet DEM.** Create a new recovery phrase as shown in [Wallets and keys](/sdk/wallets-and-keys), fund its address, and put the phrase in `DEMOS_MNEMONIC`. Never use a wallet that holds anything you want to keep.
-- **The cost.** This page sends four transactions and pays 11 DEM in testnet DEM:
+- **The cost.** The four transactions cost a total of 11 testnet DEM at launch.
 
   | Step | Operation | Cost |
   | --- | --- | --- |
@@ -112,7 +113,7 @@ Every operation that changes a program has four steps: build a payload with a `S
 
     The output shows the fee quote from `confirm`, then `CREATE_STORAGE_PROGRAM included:` and the transaction hash. You are now the owner of the program: the owner is the account that signs the create transaction.
 
-    If the node refuses the operation, `broadcastAndWait` throws an error that starts with `[Broadcast] node refused the transaction` and ends with the node's reason. The reasons are listed in [Write, update and delete](/sdk/storage-programs/operations#if-it-fails).
+    If the node refuses the operation at broadcast, `broadcastAndWait` throws an error that starts with `[Broadcast] node refused the transaction` and ends with the node's reason. The reasons are listed in [Write, update and delete](/sdk/storage-programs/operations#if-it-fails).
   </Step>
 
   <Step title="Read it back">
@@ -144,6 +145,8 @@ Every operation that changes a program has four steps: build a payload with a `S
     | 400 | The address does not start with `stor-`. |
 
     The answer includes `owner`, `programName`, `encoding`, `data`, `metadata`, `acl`, `sizeBytes`, `createdAt` and `updatedAt`. In TypeScript its type is `StorageProgramResponse`: `import type { StorageProgramResponse } from "@kynesyslabs/demosdk/storage"`.
+
+    If a read fails with `storage program read failed (HTTP 503)`, wait 2 seconds and retry the read. Do not repeat the transaction.
 
     Check `owner` on every program your app reads. Any account can create a program, so the owner is what tells you who controls it.
   </Step>

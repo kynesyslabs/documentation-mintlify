@@ -10,12 +10,12 @@ All three follow the same rule. The node does not trust the score you send. When
 
 ## Before you start
 
-- SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 20.19.0 or later, ES modules (the samples use top-level `await`).
-- The network's RPC URL in `DEMOS_RPC`. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 20.19.0 or later, ES modules (the samples use top-level `await`).
+- Set `DEMOS_RPC` to a validator RPC URL for your network. See [Networks and endpoints](/concepts/networks-and-endpoints).
 - A throwaway wallet: its recovery phrase in `DEMOS_MNEMONIC`, funded with testnet DEM. See [Wallets and keys](/sdk/wallets-and-keys).
 - The scored wallet linked to this Demos account as a cross-chain identity. See [Link a cross-chain address](/sdk/identities/cross-chain). For an Ethereum wallet, link it with chain `evm` and subchain `mainnet`: the Nomis and Ethos score reads look for the link there.
 
-Every link and every unlink is an `identity` transaction. At this build, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. See [Fees and units](/concepts/fees-and-units). See [Identities](/sdk/identities/overview) for the transaction steps and the reply fields.
+Every link and every unlink is an `identity` transaction. On node `v1.0.0-rc.33`, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. See [Fees and units](/concepts/fees-and-units). See [Identities](/sdk/identities/overview) for the transaction steps and the reply fields.
 
 The samples on this page print the `transaction_fee` field the SDK puts on every transaction it signs. They say nothing about the amount the node charges.
 
@@ -126,7 +126,7 @@ const reply = await demos.broadcast(validity)
 console.log(reply.result, reply.extra?.message)
 ```
 
-The node checks `score`, `threshold`, `stamps`, `lastScoreTimestamp` and `expirationTimestamp` against Human Passport, and requires a passing score. The threshold is the one Human Passport reports; the node uses 20 only when the provider's threshold cannot be read. The node does not read the payload's `signature`.
+The node checks `score`, `threshold`, `stamps`, `lastScoreTimestamp` and `expirationTimestamp` against Human Passport, and requires a passing score. The node uses the threshold from Human Passport. If it parses as zero or fails to parse, the default is 20.
 </Tab>
 </Tabs>
 
@@ -140,7 +140,7 @@ An accepted link prints `200` and one of these messages:
 | Ethos | `Ethos identity payload verified. Transaction applied.` |
 | Human Passport | `Human Passport identity verified with score <score>. Transaction applied.` |
 
-After the block in `extra.confirmationBlock`, list the links. Each call reads the account you name, or the connected account when you name none.
+List the links after the transaction is included. The block number in `extra.confirmationBlock` is an estimate. Each call reads the account you name, or the connected account when you name none.
 
 | Provider | Call |
 |---|---|
@@ -176,7 +176,7 @@ Use the `chain`, `subchain` and `address` of the stored link. Broadcast the resu
 
 ## If it fails
 
-At broadcast, the node's reason is in `extra.message`, followed by `Transaction not applied.`
+At broadcast, a failed proof check gives the reason in `extra.message`, followed by `Transaction not applied.` For an admission error, check `extra.error` too.
 
 | Message | Cause and fix |
 |---|---|
@@ -188,7 +188,7 @@ At broadcast, the node's reason is in `extra.message`, followed by `Transaction 
 | `Invalid Nomis identity payload: score, scoreType and lastSyncedAt are required` | The payload lacks a field, or the score is 0. |
 | `Invalid Human Passport payload: stamps, lastScoreTimestamp and expirationTimestamp are required: send the claim getHumanPassportClaim returns` | Build the payload with `createHumanPassportPayload`. |
 
-A score read that fails has `result` 400 and the reason in `extra.error`, for example `Wallet is not linked to this account` or `This wallet does not have an Ethos profile`. A read refused for rate has `result` 429, `extra.error` `Rate limit exceeded` and `extra.retryAfter` in seconds.
+A score read that fails has `result` 400 and the reason in `extra.error`, for example `Wallet <address> is not linked to <account> on <chain>` or `This wallet does not have an Ethos profile`. A read refused for rate has `result` 429, `extra.error` `Rate limit exceeded` and `extra.retryAfter` in seconds.
 
 The SDK throws before it sends anything when a Human Passport payload has no score or threshold (`Human Passport payload needs score and threshold: build it from getHumanPassportClaim`), when the score is below the threshold, and when an Ethos payload fails its checks. See [SDK errors](/sdk/errors).
 

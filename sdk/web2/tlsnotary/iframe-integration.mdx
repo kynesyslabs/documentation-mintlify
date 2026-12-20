@@ -10,14 +10,14 @@ This page lists what your app must do around the embed.
 
 ## Before you start
 
-- **Network.** On mainnet (chain id `8587492`) `@kynesyslabs/demosdk` 4.0.33 cannot attest: it has no mainnet notary pinned and throws `This SDK build has no mainnet TLSNotary notary pinned yet ...` before it sends anything.
+- **Network.** This guide covers node `v1.0.0-rc.33`. On mainnet (chain id `8587492`) `@kynesyslabs/demosdk` 4.0.34 cannot attest: it has no mainnet notary pinned and throws `This SDK build has no mainnet TLSNotary notary pinned yet ...` before it sends anything.
 - **A funded wallet.** Every attestation is paid from a Demos wallet. See [Wallets and keys](/sdk/wallets-and-keys).
-- **Cost** of one attestation stored on chain:
+- **Cost.** Storing one attestation on chain incurs two charges in testnet DEM.
   - the request: 1 DEM, plus the transaction fee;
   - the store: 1 DEM plus 1 DEM per started 1024 characters of the proof's JSON string (`1 + ceil(length / 1024)`), plus the transaction fee.
 
   See [Fees and units](/concepts/fees-and-units).
-- **Time.** The request waits for its transaction to be in a block (the SDK waits up to 60 s by default). The notary setup then takes tens of seconds in a browser, and longer on a phone. Show progress to the user.
+- **Time.** The request waits for its transaction to be in a block (the SDK waits up to 60 s by default). Show progress to the user.
 
 ## Rules for your app
 
@@ -42,7 +42,7 @@ This page lists what your app must do around the embed.
     - The SDK signs the transaction with the connected Demos wallet before it calls the handler. The handler only approves or rejects.
     - When the handler returns `false`, the call throws `Transaction rejected by user` and nothing is sent.
 
-    Tested with SDK 4.0.33 on Node.js 22.23.3 with a stub `window.confirm`, 2026-12-14.
+    Tested with SDK 4.0.34 on Node.js 22.23.3 with a stub `window.confirm`, 2026-12-19.
   </Step>
 
   <Step title="Store within one hour">

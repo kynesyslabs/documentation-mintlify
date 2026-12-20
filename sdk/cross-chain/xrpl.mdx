@@ -8,11 +8,12 @@ You sign an XRP payment with the SDK's `XRPL` class and put it in an XM script. 
 
 ## Before you start
 
-- **SDK:** `@kynesyslabs/demosdk@4.0.33`, used as an ES module on Node.js. The samples on this page ran on Node.js 22 and 20.
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`, used as an ES module on Node.js. Use Node.js 22.
 - **An XRP Ledger account** on `mainnet` or `testnet`, and its family seed (the secret that starts with `s`).
 - **XRP on the account** for the amount and the XRP Ledger fee.
 - **A WebSocket URL** (`wss://` or `ws://`) of an XRP Ledger server on the same network. The `xrpl` client the SDK uses accepts no `https://` URL.
-- **A Demos wallet with testnet DEM** to pay the Demos fee. For the RPC URL see [Networks and endpoints](/concepts/networks-and-endpoints); for fees see [Fees and units](/concepts/fees-and-units).
+- **A Demos wallet with testnet DEM** to pay the Demos fee. See [Fees and units](/concepts/fees-and-units).
+- Set `DEMOS_RPC` to a [Demos validator RPC URL](/concepts/networks-and-endpoints) for broadcast.
 
 Keep seeds in environment variables. Use a throwaway account while you test.
 
@@ -21,7 +22,7 @@ Keep seeds in environment variables. Use a throwaway account while you test.
 <Steps>
 <Step title="Install the SDK">
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 </Step>
 
@@ -65,11 +66,11 @@ public key: <66 hex characters>
 verified: true
 ```
 
-Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 22.23.3 and 20.20.0, offline, 2026-12-14.
+SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 22, 2026-12-19. This example was not run.
 </Step>
 
 <Step title="Read the balance">
-`getBalance(address, false)` returns the XRP balance as a number of XRP. Without the second argument (it defaults to `true`), `getBalance(address)` returns every balance of the account as a list of `{ value, currency, issuer }` objects, not an XRP amount.
+`getBalance(address, false)` returns the XRP balance as a number of XRP. Without the second argument (it defaults to `true`), `getBalance(address)` returns a list of balances. Trust line entries have `value`, `currency` and `issuer`. The XRP entry has no `issuer` and is omitted when the balance is zero.
 </Step>
 
 <Step title="Sign the payment">
@@ -88,7 +89,7 @@ Put the signed transaction in an XM script with `prepareXMScript`:
 - `type`: `"pay"`;
 - `signedPayloads`: exactly one signed transaction per operation. Pass the `tx_blob` string, or the `{ tx_blob, hash }` object that `preparePay` returned.
 
-Then sign the Demos transaction with `prepareXMPayload`, check it with `confirm`, and send it with `broadcast`. `prepareXMPayload` reads the nonce of your Demos account and signs with the next one. `confirm` returns the fee quote and sends nothing. It is not a balance check.
+Then sign the Demos transaction with `prepareXMPayload`, check it with `confirm`, and send it with `broadcast`. `prepareXMPayload` reads the nonce of your Demos account and signs with the next one. `confirm` checks that the Demos account can pay the Demos fee. It returns the fee quote without broadcasting.
 
 The node submits the payment through its own XRP Ledger server for that `subchain`. It ignores the `rpc` field of an operation unless the node operator lists that host in `XM_RPC_ALLOWLIST`.
 </Step>
@@ -102,7 +103,8 @@ import { XRPL } from "@kynesyslabs/demosdk/xmcore/xrpl"
 import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
 import { formatDem } from "@kynesyslabs/demosdk/utils"
 
-const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const DEMOS_RPC = process.env.DEMOS_RPC
+if (!DEMOS_RPC) throw new Error("Set DEMOS_RPC to a Demos validator RPC URL")
 const XRPL_NETWORK = process.env.XRPL_NETWORK ?? "testnet" // "mainnet" or "testnet"
 
 // 1. Sign the XRP payment
@@ -168,7 +170,7 @@ For a script with one operation, `res.result` is still `200` and `res.response.m
 | `connect()` returns `false` | The server did not accept the socket after three tries. Check the URL and the network. |
 | `[REQUIRED] Wallet not connected` | Call `connectWallet(seed)` before `preparePay`. |
 | `[Confirm] Transaction is not valid: <message>` | The node refused the Demos transaction. See [SDK errors](/sdk/errors). |
-| `res.result` is `400` and `message` is `all_ops_failed` | The ledger refused the payment. `res.response.results[<operation id>]` has the `error` text and, in `extra.code`, the result code (`tec…`, `tem…`, `tef…`). |
+| `res.result` is `400` and `message` is `all_ops_failed` | Check `res.response.results[<operation id>].error`. If the ledger refused the payment, `extra.code` holds the result code (`tec…`, `tem…`, `tef…`). |
 | `RPC URL not found for xrpl.<subchain>` | `subchain` must be `"mainnet"` or `"testnet"`. |
 | `Invalid signed payload format for XRPL operation …` | Pass the `tx_blob` string or an object with a `tx_blob` property. |
 

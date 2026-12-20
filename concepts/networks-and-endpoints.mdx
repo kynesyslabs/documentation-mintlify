@@ -4,7 +4,7 @@ description: "The public RPC URL, explorer, faucet and status page, the chain id
 icon: "globe"
 ---
 
-This page lists the public endpoints that the samples on this site use. Other pages link here instead of repeating a URL.
+This page lists the public endpoints that the samples on this site use.
 
 ## Public endpoints
 
@@ -13,13 +13,13 @@ This page lists the public endpoints that the samples on this site use. Other pa
 | RPC | `https://omnipoint.demos.network/rpc` |
 | Explorer | [https://explorer.demos.network](https://explorer.demos.network) |
 | Faucet | [https://faucet.demos.network](https://faucet.demos.network) |
-| Status page | [https://omnipoint.demos.network/status](https://omnipoint.demos.network/status) |
+| Upstream status (JSON) | [https://omnipoint.demos.network/status](https://omnipoint.demos.network/status) |
 
-The network is the Demos beta mainnet. Every node behind the RPC URL runs the current beta node release. Fees are charged as the node code defines them and are paid in testnet DEM. Testnet DEM has no market value.
+The network is the Demos beta mainnet. These examples target node `v1.0.0-rc.33` and SDK `4.0.34`. The network charges fees in testnet DEM. Testnet DEM has no market value.
 
 ## The RPC URL
 
-The RPC URL is served by OmniPoint, a load balancer. It sends each request to the healthiest node in its list. You do not choose the node.
+OmniPoint balances requests across nodes. By default, it picks the highest-scoring healthy node with fresh status for each request. Two requests can reach different nodes. The [status page](https://omnipoint.demos.network/status) lists the nodes and their health.
 
 In the SDK, pass the URL to `connect()`:
 
@@ -30,7 +30,7 @@ const demos = new Demos()
 await demos.connect(process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc")
 ```
 
-Samples on this site read the URL from the `DEMOS_RPC` environment variable and use the URL above when it is not set. To use another node, set `DEMOS_RPC` to its URL.
+This example reads the RPC URL from `DEMOS_RPC` and uses the public URL if you leave it unset. OmniPoint forwards `/rpc` to the node’s `/` and strips the `/rpc` prefix from paths such as `/rpc/version`. A successful `connect()` checks HTTP access. It does not check the chain id.
 
 ## Chain ids
 
@@ -48,7 +48,7 @@ To see the chain id of a node you run, read `properties.id` from its `GET /genes
 
 ### Pin the chain id in the SDK
 
-Set `expectedChainId` to the network you intend to use when connecting the SDK.
+Set `expectedChainId` to the network you intend to use. The SDK checks it when you sign.
 
 ```javascript
 await demos.connect(rpc, { expectedChainId })
@@ -56,11 +56,15 @@ await demos.connect(rpc, { expectedChainId })
 
 ## Where to send transactions
 
-Only staked validators change network state. A production node that is not a staked validator refuses client transactions: its answer carries the error `NOT_A_VALIDATOR` and the message ends with "submit to a validator RPC". Send transactions to an RPC URL that a validator serves.
+Only staked validators change network state. A production node without a validator seat refuses a client transaction with `NOT_A_VALIDATOR`. Its message ends with “submit to a validator RPC”.
+
+Use the same validator RPC for `confirmTx` and `broadcastTx`. To select one, set `DEMOS_RPC` to the validator’s URL. The validator checks that it signed the confirmation and verifies the signature before it processes the broadcast.
+
+The node counts public broadcasts separately from confirmations. The default limit is 200 broadcast requests per client address per block. An IPv6 /64 counts as one address. On HTTP 429, wait for the next block before retrying.
 
 ## Check a node
 
-A node answers these HTTP GET routes. Use them for node monitoring and health checks.
+Use these HTTP GET routes on a node. Unsigned checks of `/version` and the three health routes are exempt from the node’s rate limiter.
 
 | Route | Answer |
 |---|---|

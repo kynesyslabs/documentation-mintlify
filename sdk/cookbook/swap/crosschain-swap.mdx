@@ -8,9 +8,9 @@ icon: "arrows-turn-to-dots"
 
 ## Before you start
 
-- SDK: `@kynesyslabs/demosdk@4.0.33`. Install it with `npm install @kynesyslabs/demosdk@4.0.33`.
+- SDK: `@kynesyslabs/demosdk@4.0.34`. Install it with `npm install @kynesyslabs/demosdk@4.0.34`.
 - Runtime: Node.js 22, as an ES module (`"type": "module"` in `package.json`) because the samples use top-level `await`.
-- Network: the RPC URL comes from `DEMOS_RPC`. The samples fall back to `https://omnipoint.demos.network/rpc`. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- The samples use `bridge` on a Demos node. The samples read `DEMOS_RPC` and default to `https://omnipoint.demos.network/rpc`. See [Networks and endpoints](/concepts/networks-and-endpoints).
 - Wallet: the samples create a new wallet with `demos.newMnemonic()` and never print it. The node's bridge handler does not read the sender identity.
 - A source-chain wallet that holds the token you swap, and a library for that chain to sign and send the transaction.
 
@@ -128,7 +128,7 @@ The node adds the referrer and integrator addresses set by its operator to each 
   </Step>
 </Steps>
 
-Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 22.23.3, TypeScript 5 (type-check passes), 2026-12-15. Run against a local stand-in for the RPC server that echoes each request. Calls to a live node and to Rubic were not run. The node code was read at a build after `v1.0.0-rc.22`.
+Written for `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33` on the beta mainnet. Type-checked with TypeScript 5.9.3 on Node.js 22.23.3, 2026-12-19. Only the request builders ran, with a local stand-in for `rpcCall`. No calls went to a node or to Rubic.
 
 Run a sample with `node --experimental-strip-types quote.ts`.
 
@@ -150,7 +150,7 @@ The SDK sends each call as `bridge` with the inner method `get_trade` or `execut
 
 ## What this page does not cover
 
-- `RubicBridge.executeMockTrade` is deprecated. No node implements `execute_mock_trade`, so every call gets the `400` reply above.
+- `RubicBridge.executeMockTrade` is deprecated. This node does not implement `execute_mock_trade` and returns the `400` reply above.
 - `@kynesyslabs/demosdk/bridge` also exports `NativeBridgeMethods`. The node's `nativeBridge` RPC call answers `501` with `Native bridge operations are not implemented on this node`. There is no recipe for it.
 - `rubic-sdk` is an optional dependency of the SDK. The `/bridge` subpath loads without it; it supplies only the `CrossChainTrade` and `WrappedCrossChainTrade` types.
 

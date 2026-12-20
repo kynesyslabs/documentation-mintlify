@@ -8,12 +8,12 @@ This recipe calls `transfer` on an ERC-20 token on Sepolia. You sign the EVM tra
 
 ## Before you start
 
-- SDK: `npm install @kynesyslabs/demosdk@4.0.33 ethers@6`. The file is an ES module for Node.js 22.
+- SDK: `npm install @kynesyslabs/demosdk@4.0.34 ethers@6`. The file is an ES module for Node.js 22.
 - Environment variables:
 
   | Variable | Value |
   |---|---|
-  | `DEMOS_RPC` | Demos RPC URL. Defaults to `https://omnipoint.demos.network/rpc`; see [Networks and endpoints](/concepts/networks-and-endpoints). |
+  | `DEMOS_RPC` | Demos RPC URL. Defaults to `https://omnipoint.demos.network/rpc`; see [Networks and endpoints](/concepts/networks-and-endpoints). Use the same staked validator for confirmation and broadcast. |
   | `DEMOS_MNEMONIC` | Recovery phrase of a throwaway Demos wallet with testnet DEM for the fee. See [Fees and units](/concepts/fees-and-units). |
   | `EVM_RPC` | A Sepolia JSON-RPC URL. |
   | `EVM_PRIVATE_KEY` | A throwaway Sepolia key that holds the tokens and some Sepolia ETH for gas. |
@@ -86,6 +86,7 @@ if (!evm.isAddress(RECIPIENT)) throw new Error("RECIPIENT is not an EVM address"
 // 2. Amount in the token's smallest unit
 const token = await evm.getContractInstance(TOKEN, JSON.stringify(abi))
 const decimals = await evm.readFromContract(token, "decimals", [])
+if (typeof decimals !== "bigint") throw new Error("Expected token decimals")
 const amount = parseUnits(AMOUNT, decimals)
 
 // 3. Sign the call; nothing is sent yet
@@ -115,15 +116,20 @@ await demos.connect(DEMOS_RPC)
 await demos.connectWallet(DEMOS_MNEMONIC)
 const tx = await prepareXMPayload(xmscript, demos)
 const validity = await demos.confirm(tx)
+console.log("Signed fee fields (OS):", validity.response.data.transaction.content.transaction_fee)
 const res = await demos.broadcast(validity)
 if (res.result !== 200) {
-    throw new Error(`Broadcast refused: ${JSON.stringify(res.response)}`)
+    throw new Error(`Check the Sepolia hash. Broadcast result ${res.result}: ${JSON.stringify(res.response)}`)
 }
-console.log("XM verdict:", res.response.message)
-console.log("Outcomes:", res.response.outcomes)
+const answer = res.response
+if (!answer || typeof answer !== "object" || !("message" in answer) || !("outcomes" in answer)) {
+    throw new Error("Missing XM outcome. Check the Sepolia transaction hash.")
+}
+console.log("XM verdict:", answer.message)
+console.log("Outcomes:", answer.outcomes)
 ```
 
-EVM signing steps tested offline with `@kynesyslabs/demosdk` 4.0.33, ethers 6.17.0 and Node.js 22 on 2026-12-14.
+Written for `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33` on the beta mainnet. Type-checked with ethers 6.18.0 on Node.js 22.23.3, 2026-12-19. Only the XM script builder ran, offline with a stand-in payload.
 
 Run it with `node erc20-transfer.mjs`.
 
@@ -137,13 +143,13 @@ Run it with `node erc20-transfer.mjs`.
 | Error or reply | Cause and fix |
 |---|---|
 | `FeeCapError` | The Sepolia fee is over the SDK's limit. Wait, or change the limit with `evm.setFeeCaps()`. See [EVM chains](/sdk/cross-chain/evm). |
-| `ChainIdMismatchError` | `EVM_RPC` does not serve Sepolia. |
+| `The EVM RPC is unreachable or is not Sepolia` | Check `EVM_RPC`. The client sets `connected` to `false` if the chain ID differs. |
 | `NetworkInfoUnavailableError` | `demos.connect()` was not called, or the Demos node did not answer. |
 | `[Confirm] Transaction is not valid: ...` | The Demos node refused the transaction; the message says why. |
 | `result` 400 with `message` `all_ops_failed` | The operation failed. `res.response.results` holds the node's reason. |
 | Outcome `unknown` | The send may have reached Sepolia. Look up the hash before you sign again. |
 
-`writeToContract` reads the EVM nonce and fees when it signs. If the same EVM account sends another transaction before the Demos node sends this one, sign again.
+`writeToContract` reads the EVM nonce and fees when it signs. If the same EVM account sends another transaction, check the Sepolia hash and nonce before you sign again.
 
 If you send several Demos transactions before the first is in a block, pass a distinct nonce to each: `prepareXMPayload(xmscript, demos, { nonce })`.
 

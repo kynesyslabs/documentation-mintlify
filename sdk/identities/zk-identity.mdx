@@ -4,7 +4,7 @@ description: "Prove that you hold an enrolled identity commitment without saying
 icon: "fingerprint"
 ---
 
-A ZK identity lets you prove that you hold one of the identity commitments enrolled on the network, without saying which one. Today the proof has one use: an accepted attestation credits 10 points (`ZK_ATTESTATION_POINTS`) once per commitment.
+A ZK identity lets you prove that you hold one of the identity commitments enrolled on the network, without saying which one. Today the proof has one use: an accepted attestation credits 10 points by default (`ZK_ATTESTATION_POINTS`) once per commitment.
 
 The flow has two transactions:
 
@@ -17,7 +17,7 @@ From block 0 on mainnet: forks `zkEnrollmentBinding`, `zkProofBudget` and `zkCan
 
 ## How enrolment works
 
-You create a secret on your own device. The SDK hashes your provider id and the secret into a commitment. Only the commitment goes on chain.
+You create a secret on your own device. The SDK hashes your provider id and the secret into a commitment. The transaction carries the commitment, provider and timestamp. Keep the secret on your device.
 
 The node accepts a commitment only under these rules:
 
@@ -35,9 +35,9 @@ The node checks each attestation in full when its block is applied:
 - The context public signal is `demos-identity-attestation-v1`. No other context is accepted.
 - The Merkle root in the proof is the current root of the commitment tree. Each new commitment changes the root. If the root changes before your attestation is included, the attestation fails; build it again.
 - The nullifier has not been used. Your nullifier depends on your provider id, your secret and the fixed context, so each commitment can attest once.
-- A block checks at most 8 attestation proofs (`zkProofBudget`). An attestation past that limit fails without a proof check; send it again.
+- A block checks at most 8 attestation proofs (`zkProofBudget`). When the block has 8 attestations, further attestations wait in the mempool. Check the transaction status before sending another proof.
 
-An accepted attestation credits 10 points to the account that **submitted** the transaction. See [Points](/protocol/incentives/points).
+By default an accepted attestation credits 10 points to the account that **submitted** the transaction. See [Points](/protocol/incentives/points).
 
 Enrolment and attestation are `identity` transactions. At this build, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. See [Fees and units](/concepts/fees-and-units).
 
@@ -70,7 +70,7 @@ Node operators: the node side is covered in [Set up an L2PS subnet and the ZK ke
 Both methods are `identity` transactions. `content.data` is `["identity", payload]`, where `payload` has `context: "zk"`, a `method`, and an array of entries:
 
 ```typescript
-// @kynesyslabs/demosdk 4.0.33, src/types/abstraction/index.ts
+// @kynesyslabs/demosdk 4.0.34, src/types/abstraction/index.ts
 interface ZkCommitmentAddPayload {
     context: "zk"
     method: "zk_commitmentadd"
@@ -118,7 +118,7 @@ The circuit is `IdentityProofWithMerkle(20)`.
 
 ## Node endpoints
 
-Three HTTP `GET` routes on a node's RPC port serve the data a prover needs. Each answers JSON. The accepted formats of `:commitment` and `:hash` are on [HTTP endpoints](/reference/http-endpoints).
+Three HTTP `GET` routes on a node's RPC port serve the data a prover needs. Each answers JSON. On HTTP 503 with `error: "busy"`, wait the number of seconds in `retryAfterSeconds` before retrying. The accepted formats of `:commitment` and `:hash` are on [HTTP endpoints](/reference/http-endpoints).
 
 ### `GET /zk/merkle-root`
 
@@ -166,6 +166,8 @@ Use `verifyProof` to check a proof. Send it as an RPC call with `method: "verify
 | `200` | `{ valid: false, reason: "Nullifier already used", nullifier, merkleRoot }` |
 | `400` | `{ valid: false, reason: "Invalid cryptographic proof", nullifier, merkleRoot }` |
 
+A result of `429` means the caller has reached the proof check limit. A result of `503` means the node is busy. Wait before retrying. Use `extra.retryAfterMs` when present.
+
 An attestation transaction is checked again in full when its block is applied.
 
 ## SDK entry points
@@ -183,7 +185,7 @@ The ZK identity API is `zK.identity` in `@kynesyslabs/demosdk/encryption`:
 | `CommitmentService.generateAttestationNullifier(providerId, secret, context)` | The nullifier your attestation will carry. |
 | `ZK_ATTESTATION_CONTEXT` | `"demos-identity-attestation-v1"` |
 
-The SDK has no helper that sends these two methods. Put the entry in an `identity` transaction as shown in [Transaction form](#transaction-form), then sign, confirm and broadcast it.
+The SDK has no helper that sends these two methods. Put the entry in an `identity` transaction as shown in [Transaction form](#transaction-form), then sign, confirm and broadcast it through a validator RPC. See [Networks and endpoints](/concepts/networks-and-endpoints).
 
 `ZKIdentity.generate()` works in Node.js ESM and in browsers: it uses Web Crypto from `globalThis.crypto`.
 
@@ -215,7 +217,7 @@ demos-identity-attestation-v1
 {"providerId":"github:12345"}
 ```
 
-Tested with `@kynesyslabs/demosdk@4.0.33`, Node.js 20 and 22, offline, 2026-12-14. Node reference: a build after `v1.0.0-rc.22`.
+Tested the commitment example offline with `@kynesyslabs/demosdk@4.0.34` on Node.js 22.23.3, 2026-12-19. Node reference: `v1.0.0-rc.33`.
 
 ## Related pages
 

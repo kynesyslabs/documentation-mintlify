@@ -83,7 +83,7 @@ A node reads its settings from environment variables. Under Docker Compose they 
   </Step>
 
   <Step title="Fill in the peer list">
-    The peer list, `demos_peerlist.json`, is kept in the `demos_node_state` volume. It maps the public key of each known peer to that peer's full `EXPOSED_URL`, port included:
+    The peer list, `demos_peerlist.json`, is kept in the `demos_node_state` volume. It maps each known peer’s public key to its `EXPOSED_URL`. Use an HTTP or HTTPS origin with the peer’s RPC port. Leave out paths, credentials, queries and fragments.
 
     ```json
     {
@@ -135,7 +135,7 @@ A node reads its settings from environment variables. Under Docker Compose they 
     | 53551 | OmniProtocol |
     | 9095 | Gossip |
 
-    Port 7047 is the TLSNotary notary. Compose publishes it on `TLSNOTARY_BIND`, every interface by default, whenever the `tlsnotary` profile is on. Open it only on a host that serves a notary to clients directly. On a mainnet validator, `./scripts/node-doctor --production` fails when a notary container is published on an address other than loopback. To run no notary, remove `tlsnotary` from `COMPOSE_PROFILES` and set `TLSNOTARY_ENABLED=false`. To keep it on loopback only, set `TLSNOTARY_BIND=127.0.0.1`.
+    Port 7047 is the TLSNotary notary. With the `tlsnotary` profile, Compose publishes it on `TLSNOTARY_BIND`, every interface by default. The proxy override removes that host port. Open it only on a host that serves a notary to clients directly. On a mainnet validator, `./scripts/node-doctor --production` fails when a notary container is published on an address other than loopback. To run no notary, remove `tlsnotary` from `COMPOSE_PROFILES` and set `TLSNOTARY_ENABLED=false`. To keep it on loopback only, set `TLSNOTARY_BIND=127.0.0.1`.
 
     Do not open these to the internet: 9090 (node metrics), 9091 (Prometheus), 3000 (Grafana). Compose does not publish Postgres on the host. The full list is on [Ports and exposure](/reference/ports-and-exposure).
   </Step>

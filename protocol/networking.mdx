@@ -4,7 +4,7 @@ description: "The three channels Demos nodes use to talk to each other, the one 
 icon: "satellite-dish"
 ---
 
-A Demos node talks to other nodes over three channels: HTTP JSON-RPC, OmniProtocol and a gossip layer. Clients such as the SDK, wallets and explorers use only HTTP JSON-RPC. This page describes each channel and the settings that control it in a build after `v1.0.0-rc.22`.
+A Demos node talks to other nodes over three channels: HTTP JSON-RPC, OmniProtocol and a gossip layer. Clients such as the SDK, wallets and explorers use only HTTP JSON-RPC. This page describes each channel and the settings that control it in `v1.0.0-rc.33`.
 
 ## Clients
 
@@ -18,7 +18,7 @@ Messaging clients also open WebSocket connections to the messaging servers. See 
 |---|---|---|---|
 | HTTP JSON-RPC | HTTP | Peer handshake (`hello_peer`), mempool exchange (`mempool`), consensus messages (`consensus_routine`) | `RPC_PORT`, 53550 |
 | OmniProtocol | TCP, binary, length-framed | The same peer requests in a binary form | `OMNI_PORT`, 53551 |
-| Gossip | libp2p gossipsub over TCP | Blocks, transactions and chain heights | `GOSSIP_PORT`, 9095 |
+| Gossip | libp2p gossipsub over TCP | Blocks, transactions, chain heights and committee precommits | `GOSSIP_PORT`, 9095 |
 
 ### HTTP JSON-RPC between peers
 
@@ -43,7 +43,7 @@ OmniProtocol is a binary protocol over TCP. Each message is a frame with a heade
 `OMNI_MODE` takes three values:
 
 - `HTTP_ONLY`: reach every peer over HTTP JSON-RPC.
-- `OMNI_PREFERRED`: use OmniProtocol with peers that advertised an OmniProtocol port in their `hello_peer` reply, HTTP with the others.
+- `OMNI_PREFERRED`: use OmniProtocol with peers that advertised an OmniProtocol port for their current address in their `hello_peer` reply, HTTP with the others.
 - `OMNI_ONLY`: use OmniProtocol with every peer.
 
 In both OmniProtocol modes, a peer whose OmniProtocol call failed is reached over HTTP for a cooldown period.
@@ -52,13 +52,14 @@ OmniProtocol runs without TLS by default. The node setting `OMNI_TLS_ENABLED` de
 
 ### Gossip
 
-The gossip layer is a separate process, the gossip sidecar, that runs next to the node. It uses libp2p gossipsub over TCP, with Noise encryption and yamux multiplexing. Peers dial the host in the node's `EXPOSED_URL` on `GOSSIP_PORT`.
+The gossip layer is a separate process, the gossip sidecar, that runs next to the node. It uses libp2p gossipsub over TCP, with Noise encryption and yamux multiplexing. The node advertises the host in `EXPOSED_URL` on `GOSSIP_PORT`. It dials seeds and peers eligible for the consensus mempool merge. A staked node subscribes to the transaction topic.
 
 | Topic | Carries | Largest message |
 |---|---|---|
 | `demos/heights/1` | Chain heights | 1 KiB |
 | `demos/blocks/1` | Blocks | 1 MiB + 4 KiB |
 | `demos/txs/1` | Transactions | 256 KiB |
+| `demos/precommits/1` | Committee precommits for blocks | 16 KiB |
 
 `GOSSIP_ENABLED` (default `true`) and `GOSSIP_PORT` (default `9095`) control it.
 

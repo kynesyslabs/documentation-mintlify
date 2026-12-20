@@ -1,10 +1,10 @@
 ---
 title: "Recipes"
-description: "Complete SDK recipes for Demos: what each one does, what it needs, and its status with SDK 4.0.33."
+description: "Complete SDK recipes for Demos: what each one does, what it needs, and its status with SDK 4.0.34."
 icon: "book-open"
 ---
 
-Each recipe is a complete file that you can run with your own throwaway wallet. The recipes target `@kynesyslabs/demosdk` 4.0.33 and a Demos node built after `v1.0.0-rc.22`.
+Each recipe is a complete file that you can run with your own throwaway wallet. The recipes target `@kynesyslabs/demosdk` 4.0.34 and Demos node `v1.0.0-rc.33`.
 
 ## Recipes
 
@@ -12,19 +12,19 @@ Each recipe is a complete file that you can run with your own throwaway wallet. 
 |---|---|---|---|
 | [Transactions](/sdk/cookbook/transactions/overview) | Index of the transaction recipes | — | — |
 | [Send DEM](/sdk/cookbook/transactions/native-transactions) | Sends DEM to another address | Demos wallet with testnet DEM | The amount conversion ran. The sends were checked against the SDK types and not run against a network. |
-| [Cross-chain transaction](/sdk/cookbook/transactions/crosschain-transaction) | Sends a signed transfer on another chain through a Demos node | Demos wallet with testnet DEM; a funded key on the other chain | `prepareXMScript` ran. The full sample was checked against the SDK types and not run against a network. |
-| [Write to an EVM contract](/sdk/cookbook/evm-contract-write-transactions) | Calls an ERC-20 `transfer` through a Demos node | Demos wallet with testnet DEM; a Sepolia key with tokens and Sepolia ETH | The EVM signing steps ran offline. The broadcast was not run against a network. |
-| [Storage program recipes](/sdk/cookbook/storage-programs/examples) | Creates, reads, changes access to and deletes storage programs | Demos wallet with testnet DEM | The recipe files ran offline. They were not run against a network. |
+| [Cross-chain transaction](/sdk/cookbook/transactions/crosschain-transaction) | Sends a signed transfer on another chain through a Demos node | Demos wallet with testnet DEM; a funded key on the other chain | `prepareXMScript` ran offline with a stand-in payload. The full sample was checked against the SDK types and not run against a network. |
+| [Write to an EVM contract](/sdk/cookbook/evm-contract-write-transactions) | Calls an ERC-20 `transfer` through a Demos node | Demos wallet with testnet DEM; a Sepolia key with tokens and Sepolia ETH | The XM script builder ran offline with a stand-in payload. The full file was type-checked. |
+| [Storage program recipes](/sdk/cookbook/storage-programs/examples) | Creates, reads, changes access to and deletes storage programs | Demos wallet with testnet DEM | See the test notes on the recipe page. |
 
 ## What every recipe needs
 
-- **The SDK.** `npm install @kynesyslabs/demosdk@4.0.33`. The files are ES modules for Node.js 22.
-- **An RPC URL.** The recipes read `DEMOS_RPC` and default to `https://omnipoint.demos.network/rpc`. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- **The SDK.** `npm install @kynesyslabs/demosdk@4.0.34`. The files are ES modules for Node.js 22.
+- **An RPC URL.** The transaction recipes read `DEMOS_RPC` and default to `https://omnipoint.demos.network/rpc`. See [Networks and endpoints](/concepts/networks-and-endpoints). Use the same staked validator for confirmation and broadcast.
 - **A throwaway wallet.** The recipes read its recovery phrase from `DEMOS_MNEMONIC`. Create one with `new Demos().newMnemonic()` and never reuse a wallet that holds anything of value.
 - **Testnet DEM for fees.** Fees are charged in testnet DEM. See [Fees and units](/concepts/fees-and-units) for the amounts.
 - **`connect` before signing.** Call `await demos.connect(rpc)` before you sign anything. Signing reads the network rules from the node; without a connection it throws `NetworkInfoUnavailableError` and signs nothing.
 - **Broadcast soon after signing.** A signed transaction names the block height it was signed at. A block can include it only while that height is at most 10 blocks behind the head (fork `referenceBlockRoom10`, from block 0 on mainnet). Past that, sign again.
-- **One nonce per pending transaction.** The SDK signs with your confirmed nonce plus 1 when you pass no nonce. If you send several transactions before the first is in a block, pass a distinct `nonce` to each.
+- **One nonce per pending transaction.** By default the SDK signs with your confirmed nonce plus 1 when you pass no nonce. If you send several transactions before the first is in a block, pass a distinct `nonce` to each.
 
 Everything in a transaction is public: amounts, scripts and storage program data. Do not put secrets in a transaction.
 

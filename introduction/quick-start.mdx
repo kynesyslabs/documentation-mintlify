@@ -9,8 +9,8 @@ By the end of this page you have a funded throwaway wallet, a signed and checked
 ## What you need
 
 - **Node.js 20.19.0 or later, and npm.** The samples are ES modules (`.mjs` files) that use top-level `await`.
-- **The network.** The samples read the RPC URL from the `DEMOS_RPC` environment variable. If it is not set, they use `https://omnipoint.demos.network/rpc`. See [Networks and endpoints](/concepts/networks-and-endpoints).
-- **The SDK.** `@kynesyslabs/demosdk` 4.0.33 from npm.
+- **The network.** The connection and transfer scripts read the RPC URL from the `DEMOS_RPC` environment variable. If it is not set, they use `https://omnipoint.demos.network/rpc`. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- **The SDK.** `@kynesyslabs/demosdk` 4.0.34 from npm.
 - **A throwaway wallet.** Step 2 creates one. You fund it from the [faucet](https://faucet.demos.network) with testnet DEM.
 - **Cost.** Steps 1 to 4 send no transaction and pay no fee. Step 5 sends 1 DEM and pays the transaction fee that the node quotes before you broadcast. Fees are paid in testnet DEM. See [Fees and units](/concepts/fees-and-units).
 
@@ -26,7 +26,7 @@ In a browser, a bundler such as Vite loads the SDK's pre-bundled `browser` build
     mkdir demos-quickstart
     cd demos-quickstart
     npm init -y
-    npm install @kynesyslabs/demosdk@4.0.33
+    npm install @kynesyslabs/demosdk@4.0.34
     ```
   </Step>
 
@@ -54,6 +54,8 @@ In a browser, a bundler such as Vite loads the SDK's pre-bundled `browser` build
     ```
 
     It prints one line: `Address: ` followed by `0x` and 64 hex characters.
+
+    Wallet creation tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19.
 
     `newMnemonic()` returns a new 12-word recovery phrase. `connectWallet()` derives the wallet from it and returns its ed25519 public key with a `0x` prefix. That key is the account address.
 
@@ -88,7 +90,7 @@ In a browser, a bundler such as Vite loads the SDK's pre-bundled `browser` build
     console.log("Address:", address)
     ```
 
-    `connect()` sends one HTTP GET to the URL. When the node answers, it sets `demos.connected` to `true` and keeps the URL for later calls. If the request fails, `connect()` throws.
+    `connect()` sends an HTTP GET to the URL. On HTTP 200 it sets `demos.connected` to `true` and keeps the URL for later calls. If the request fails, `connect()` throws.
 
     Call `connect()` before you sign a transaction. Signing reads the network rules from the node first. Without a connection it throws `NetworkInfoUnavailableError`.
   </Step>
@@ -117,11 +119,11 @@ In a browser, a bundler such as Vite loads the SDK's pre-bundled `browser` build
 
     With `personal: true`, the SDK signs the message with a Demos message prefix, so the signature counts only as a message signature. Use it for any message that someone else asks you to sign. The verifier must pass `personal: true` as well: a prefixed signature does not verify without it.
 
-    Tested on 2026-12-14 (steps 1 to 4) with `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.20 and 22.23.
+    These examples target `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33` on the beta mainnet.
   </Step>
 
   <Step title="Send DEM">
-    Set `DEMOS_TO` to the address that receives the DEM, for example the address of a second throwaway wallet:
+    Set `DEMOS_TO` to the recipient’s address, for example the address of a second throwaway wallet. For this step, use one validator for confirmation and broadcast. Set `DEMOS_RPC` to its URL to select it directly. See [Networks and endpoints](/concepts/networks-and-endpoints).
 
     ```bash
     export DEMOS_TO="<recipient address>"
@@ -139,7 +141,7 @@ In a browser, a bundler such as Vite loads the SDK's pre-bundled `browser` build
     if (!mnemonic || !to) throw new Error("Set DEMOS_MNEMONIC and DEMOS_TO")
 
     const demos = new Demos()
-    await demos.connect(rpc)
+    await demos.connect(rpc, { expectedChainId: 8587492 })
     await demos.connectWallet(mnemonic)
 
     const amount = denomination.demToOs(1) // 1 DEM, as OS
@@ -166,12 +168,12 @@ In a browser, a bundler such as Vite loads the SDK's pre-bundled `browser` build
     What each call does:
 
     - `pay()` builds and signs the transfer. It sends nothing.
-    - `confirm()` asks the node to check the signed transfer and returns the fee in `content.transaction_fee`. Nothing is sent to the network yet.
-    - `broadcastAndWait()` submits the transfer and waits until the node reports it `included` or `failed`. It waits up to 60 seconds by default.
+    - `confirm()` sends the signed transfer to the node for a check and returns the fee in `content.transaction_fee`. It does not broadcast the transfer.
+    - `broadcastAndWait()` submits the transfer and polls for `included` or `failed`. The default polling timeout is 60 seconds.
 
     Amounts on the wire are in OS: 1 DEM = 1 000 000 000 OS. The script prints `Amount: 1000000000 OS (1.0 DEM)`, then the fee from the node's answer, then the hash and the final state. Where the forks `gasFeeSeparation` and `feeBinding` are active (the mainnet genesis turns both on at block 0), a transfer costs the amount plus that fee.
 
-    Set `expectedChainId` when connecting; see [Networks and endpoints](/concepts/networks-and-endpoints).
+    The script pins the beta mainnet chain id. For another network, replace `8587492` with its chain id. See [Networks and endpoints](/concepts/networks-and-endpoints).
 
     Importing `denomination` from the package root can print `bigint: Failed to load bindings, pure JS will be used (try npm run rebuild?)` to stderr. The dependency that prints it falls back to plain JavaScript, and the conversions give the values shown here.
 
@@ -183,10 +185,10 @@ In a browser, a bundler such as Vite loads the SDK's pre-bundled `browser` build
 
 - **`NetworkInfoUnavailableError`**: the SDK could not read the network rules from the node. Check that `connect()` ran and that the RPC URL answers.
 - **`NetworkFeeUnavailableError`**: the SDK could not read the network fee from the node. Where `gasFeeSeparation` is active, the node accepts only its own fee, so the SDK signs nothing. Try again, or connect to another node.
-- **`confirm()` throws**: the node found the transfer not valid. The error carries the node's message.
+- **`[Confirm] Transaction is not valid:`** The node refused the transfer. The message ends with the reason.
 - **`broadcastAndWait()` throws `[Broadcast] node refused the transaction`**: the node refused the transfer, so it will not be included. The message ends with the node's reason.
 - **`BroadcastTimeoutError`**: the node did not report the transfer as included or failed within the wait. The error carries the transaction hash. Look the hash up in the [explorer](https://explorer.demos.network) before you send again.
-- **The reason is `NOT_A_VALIDATOR`**: the node that took the transfer is not a staked validator. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- **`NOT_A_VALIDATOR`** The node is not a staked validator. Confirm and broadcast through the same validator RPC. See [Networks and endpoints](/concepts/networks-and-endpoints).
 
 ## What you did
 

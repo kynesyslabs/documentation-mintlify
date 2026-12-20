@@ -8,13 +8,13 @@ The `APTOS` class signs Aptos transactions on your machine and builds XM scripts
 
 ## Before you start
 
-- SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 22, ES modules (`"type": "module"` or `.mjs` files).
+- SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 22, ES modules (`"type": "module"` or `.mjs` files).
 - A throwaway Demos wallet, funded with testnet DEM. See [Networks and endpoints](/concepts/networks-and-endpoints) and [Fees and units](/concepts/fees-and-units).
 - A throwaway Aptos devnet account with APT on it, and its Ed25519 private key as hex.
 - An Aptos devnet fullnode URL.
 
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
 Use these values in the XM script:
@@ -31,13 +31,13 @@ The node sends Aptos operations through its own fullnode for the subchain. An `r
 
 `connect()` returns `true` or `false`. It does not throw, so check the value.
 
-Before it signs, the class checks the transaction's chain id. Mainnet and testnet have fixed ids. On devnet the id comes from the fullnode, unless you pass `expectedChainId`. A mismatch throws `ChainIdMismatchError` and nothing is signed.
+Before it signs, the class checks the transaction's chain id. If you pass `expectedChainId`, it takes precedence. Otherwise the SDK checks the fixed id for mainnet or testnet. On devnet it accepts the fullnode’s id unless it is the mainnet or testnet id. A mismatch throws `ChainIdMismatchError` and nothing is signed.
 
 ## Send APT
 
 Set these environment variables first:
 
-- `DEMOS_RPC`: the Demos RPC URL. The script falls back to `https://omnipoint.demos.network/rpc`.
+- Set `DEMOS_RPC` to a Demos validator RPC URL for broadcast.
 - `DEMOS_MNEMONIC`: the throwaway Demos wallet.
 - `APTOS_RPC`: an Aptos devnet fullnode URL.
 - `APTOS_KEY`: the throwaway Aptos private key, as hex.
@@ -57,7 +57,7 @@ Set these environment variables first:
     Use `chain: "aptos"` and the subchain of your network. Each `pay` operation carries exactly one signed transaction.
   </Step>
   <Step title="Build, confirm and broadcast the Demos transaction">
-    `prepareXMPayload(script, demos)` signs the Demos transaction with your confirmed nonce plus one. Pass `{ nonce }` as a third argument to choose it yourself. `confirm` returns the fee quote and sends nothing. `broadcast` runs the operation.
+    `prepareXMPayload(script, demos)` signs the Demos transaction with your confirmed nonce plus one. Pass `{ nonce }` as a third argument to choose it yourself. `confirm` asks the node to check the transaction and quote the fee without broadcasting it. `broadcast` runs the operation.
   </Step>
 </Steps>
 
@@ -66,7 +66,8 @@ import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/w
 import { APTOS } from "@kynesyslabs/demosdk/xmcore"
 import { formatDem } from "@kynesyslabs/demosdk/utils"
 
-const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const DEMOS_RPC = process.env.DEMOS_RPC
+if (!DEMOS_RPC) throw new Error("Set DEMOS_RPC to a Demos validator RPC URL")
 const { DEMOS_MNEMONIC, APTOS_RPC, APTOS_KEY, APTOS_TO } = process.env
 
 const demos = new Demos()
@@ -101,7 +102,7 @@ console.log("results:", JSON.stringify(res.response?.results, null, 2))
 console.log("outcomes:", JSON.stringify(res.response?.outcomes))
 ```
 
-Versions: `@kynesyslabs/demosdk` 4.0.33, a node build after `v1.0.0-rc.22`, Node.js 22, 2026-12-14.
+Versions: `@kynesyslabs/demosdk` 4.0.34, node `v1.0.0-rc.33`, Node.js 22, 2026-12-19.
 
 ## Check it worked
 
@@ -115,6 +116,8 @@ Versions: `@kynesyslabs/demosdk` 4.0.33, a node build after `v1.0.0-rc.22`, Node
 
 `await aptos.readFromContract(moduleAddress, moduleName, functionName, args, typeArguments?)` returns a full XM script with one `contract_read` operation named `aptos_contract_read`. It signs nothing and does not need a connected wallet. The subchain comes from the client's network: `mainnet`, `testnet`, and `devnet` for any other network.
 
+Keep the arguments and replies small. Aptos views and balance queries share the script’s [read limits](/sdk/cross-chain/the-xmscript#contract_read) with EVM reads.
+
 Pass the script to `prepareXMPayload`, then `confirm` and `broadcast` as above. The value arrives in the broadcast reply, in `res.response.results.aptos_contract_read.result`: the list of values the view function returned. This example reads the APT balance of the connected account through `0x1::coin::balance`:
 
 ```js aptos-read.mjs
@@ -122,7 +125,8 @@ import { Demos, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
 import { APTOS } from "@kynesyslabs/demosdk/xmcore"
 import { formatDem } from "@kynesyslabs/demosdk/utils"
 
-const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const DEMOS_RPC = process.env.DEMOS_RPC
+if (!DEMOS_RPC) throw new Error("Set DEMOS_RPC to a Demos validator RPC URL")
 const { DEMOS_MNEMONIC, APTOS_KEY } = process.env
 
 const demos = new Demos()

@@ -8,7 +8,7 @@ You sign a NEAR transfer with the SDK's `NEAR` class and put it in an XM script.
 
 ## Before you start
 
-- **SDK:** `@kynesyslabs/demosdk@4.0.33`, used as an ES module on Node.js. The samples on this page ran on Node.js 22 and 20.
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`, used as an ES module on Node.js. Use Node.js 22.
 - **A NEAR account** on `mainnet` or `testnet`, named (`alice.testnet`) or implicit (64 lower-case hex characters).
 - **A key for that account**, as one of:
   - a BIP39 mnemonic (English word list). The SDK derives an ed25519 key from it at path `m/44'/397'/0'`;
@@ -17,7 +17,8 @@ You sign a NEAR transfer with the SDK's `NEAR` class and put it in an XM script.
   The public key must be an access key of the account. If it is not, signing fails.
 - **NEAR on the account** for the amount and the NEAR gas.
 - **A NEAR JSON-RPC URL** for the same network.
-- **A Demos wallet with testnet DEM** to pay the Demos fee. For the RPC URL see [Networks and endpoints](/concepts/networks-and-endpoints); for fees see [Fees and units](/concepts/fees-and-units).
+- **A Demos wallet with testnet DEM** to pay the Demos fee. See [Fees and units](/concepts/fees-and-units).
+- Set `DEMOS_RPC` to a [Demos validator RPC URL](/concepts/networks-and-endpoints) for broadcast.
 
 Keep keys and mnemonics in environment variables. Use a throwaway account while you test.
 
@@ -26,7 +27,7 @@ Keep keys and mnemonics in environment variables. Use a throwaway account while 
 <Steps>
 <Step title="Install the SDK">
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 </Step>
 
@@ -77,7 +78,7 @@ public key: ed25519:<your public key>
 verified: true
 ```
 
-Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 22.23.3 and 20.20.0, offline, 2026-12-14.
+SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 22, 2026-12-19. This example was not run.
 </Step>
 
 <Step title="Sign the transfer">
@@ -94,7 +95,7 @@ Put the signed bytes in an XM script with `prepareXMScript`:
 - `type`: `"pay"`. The node runs only `pay` for NEAR;
 - `signedPayloads`: exactly one signed transaction per operation. Pass the bytes as a `0x`-prefixed hex string; the node turns it back into bytes.
 
-Then sign the Demos transaction with `prepareXMPayload`, check it with `confirm`, and send it with `broadcast`. `prepareXMPayload` reads the nonce of your Demos account and signs with the next one. `confirm` returns the fee quote and sends nothing. It is not a balance check.
+Then sign the Demos transaction with `prepareXMPayload`, check it with `confirm`, and send it with `broadcast`. `prepareXMPayload` reads the nonce of your Demos account and signs with the next one. `confirm` checks that the Demos account can pay the Demos fee. It returns the fee quote without broadcasting.
 
 The node sends the transfer through its own NEAR RPC for that `subchain`. It ignores the `rpc` field of an operation unless the node operator lists that host in `XM_RPC_ALLOWLIST`.
 </Step>
@@ -108,7 +109,8 @@ import { NEAR } from "@kynesyslabs/demosdk/xmcore/near"
 import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
 import { formatDem } from "@kynesyslabs/demosdk/utils"
 
-const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const DEMOS_RPC = process.env.DEMOS_RPC
+if (!DEMOS_RPC) throw new Error("Set DEMOS_RPC to a Demos validator RPC URL")
 const NEAR_NETWORK = process.env.NEAR_NETWORK ?? "testnet" // "mainnet" or "testnet"
 
 // 1. Sign the NEAR transfer
@@ -166,7 +168,7 @@ The node runs the script when it receives the broadcast. For NEAR it waits until
 | `[Confirm] Transaction is not valid: <message>` | The node refused the Demos transaction. See [SDK errors](/sdk/errors). |
 | `res.result` is `400` and `message` is `all_ops_failed` | NEAR or the node refused the transfer. Read `res.response.results[<operation id>].error`. |
 | `RPC URL not found for near.<subchain>` | `subchain` must be `"mainnet"` or `"testnet"`. |
-| `Chain: near not supported` | The operation `type` is not `"pay"`. |
+| `Chain: near not supported` | Use `"pay"` for a NEAR transfer. The node does not run `contract_write` on NEAR. |
 
 ## Sign and verify a message
 

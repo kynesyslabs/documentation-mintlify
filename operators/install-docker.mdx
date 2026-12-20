@@ -4,7 +4,7 @@ description: "Run a Demos validator node from the signed release image with Dock
 icon: "server"
 ---
 
-When you finish this page, you have a validator node running the signed release image under Docker Compose. It is pinned to the network's genesis and ready to sign blocks once enough validators are online.
+These steps start a node from the signed release image under Docker Compose and pin it to the network's genesis. To sign blocks, you also need a validator seat.
 
 The signed release image with Docker Compose is the only supported way to run a beta mainnet node. You do not build the image. You check out the signed release tag so that the compose file and scripts match the image.
 
@@ -13,12 +13,12 @@ To test SDK code against a chain that makes blocks on your own machine, use a [l
 ## Before you start
 
 - **Release values.** The release announcement gives you the tag and its `checksums.txt`. The network gives you `genesis.json`, `snapshot.tar`, `SHA256SUMS`, the published genesis record and the peer list. The genesis record has five values: the genesis hash, the genesis block hash, the fork schedule digest with the chain id, the snapshot manifest sha256 and the genesis file sha256. Take every value from these sources. Never copy a value from an older release or another install.
-- **A validator seat.** Your public key and your public URL must be in the network's genesis. You also need the key itself, a mnemonic file. See [Validator seats](/operators/validator-seats).
+- **A validator key.** Have your mnemonic file ready. For a genesis seat, the network's genesis must list your public key and public URL. To take a seat after launch, use an allowlisted Demos Node NFT. See [Validator seats](/operators/validator-seats).
 - **Host.** An x86-64 (amd64) machine: the image is built for amd64 only. One install per host; this page uses the default container and volume names.
 - **Software.** Docker Engine with the Compose v2 plugin (the `docker compose` command). You also need git 2.34 or newer with `ssh-keygen` to verify the signed tag, and `python3`, which the commands below use to read `docker compose config`.
 - **Clock.** Keep the host clock synced with NTP (chrony or `systemd-timesyncd`). The node uses the host clock as it is and never corrects it. At start it asks four public time servers. If two or more agree that the host clock is more than 5 seconds off, a node with `PROD=true` refuses to start. Check the sync with `timedatectl`: it must print `System clock synchronized: yes`. If it does not, run `sudo timedatectl set-ntp true`.
 - **Disk.** The node refuses to start when its data volume has less than 5 GiB free (`MIN_DISK_SPACE`).
-- **Cost.** Installing sends no transaction and costs nothing.
+- **Cost.** The install itself sends no transaction.
 
 ## Steps
 
@@ -104,8 +104,8 @@ To test SDK code against a chain that makes blocks on your own machine, use a [l
     |---|---|---|
     | `IMAGE_NAME`, `IMAGE_TAG` | The released image, as `tag@sha256:digest` | The defaults (`demos-node`, `local`) name a local build. |
     | `RPC_PORT` | `53550`, or another free port | The host and container both use this port. |
-    | `EXPOSED_URL` | The URL peers and clients reach your RPC at | It must equal the `connection_url` that the genesis lists for your key. Its port is your `RPC_PORT`. With `PROD=true` the node refuses an empty or loopback URL. |
-    | `COMPOSE_PROFILES` | Empty | A validator makes blocks without optional services. See [Optional services](#optional-services). |
+    | `EXPOSED_URL` | The public HTTP or HTTPS origin of your RPC, without a path, credentials, query or fragment | For a genesis seat, use the `connection_url` listed for your key. For a later seat, supply this origin as `connectionUrl` when you stake. In direct mode the port is `RPC_PORT`. With `PROD=true` the node refuses an empty or loopback URL. |
+    | `COMPOSE_PROFILES` | Empty | A validator makes blocks without optional profiles. See [Optional services](#optional-services). |
     | `TLSNOTARY_ENABLED` | `false` | Pairs with leaving the `tlsnotary` profile off. |
 
     Then add the mainnet parameter sheet. It holds the block timing, fees, stake floor and validator mode, and every validator runs the same values:
@@ -274,7 +274,7 @@ The node makes blocks only while at least a quorum of the genesis committee is o
 
 ## Optional services
 
-`COMPOSE_PROFILES` in `.env` turns on optional services. A validator runs with none of them.
+`COMPOSE_PROFILES` in `.env` turns on optional services. A validator needs none of these profiles to make blocks. Launch validators also run [L2PS messaging](/operators/services/messaging-server). It runs inside the node and needs no profile. Once you have joined a subnet, set `L2PS_MESSAGING_ENABLED=true` as described there.
 
 | Profile | Adds | Note |
 |---|---|---|
@@ -330,4 +330,4 @@ All boot refusals are on [Boot refusals](/reference/boot-refusals).
 - [Boot refusals](/reference/boot-refusals)
 - [Local devnet](/operators/local-devnet)
 
-Written for a node build after `v1.0.0-rc.22` (2026-12-14).
+Written for node `v1.0.0-rc.33` (2026-12-19).

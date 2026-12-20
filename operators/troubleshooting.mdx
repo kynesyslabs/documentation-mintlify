@@ -8,7 +8,7 @@ This page helps you find why a node stopped at boot or does not answer, and fix 
 
 ## Before you start
 
-- **Release.** The commands and log lines on this page are those of a node build after `v1.0.0-rc.22`.
+- **Release.** The commands and log lines on this page are those of node `v1.0.0-rc.33`.
 - **Install.** This page is for a node that runs the signed release image with Docker Compose.
 - **Where to run the commands.** Run them from the install's checkout, the directory that holds its `docker-compose.yml` and `.env`. Compose acts only on the project of the directory it runs in.
 - **Where the values come from.**
@@ -37,7 +37,7 @@ This page helps you find why a node stopped at boot or does not answer, and fix 
     - No answer at all means the process is not running or the port is wrong.
   </Step>
   <Step title="Match the log line">
-    Boot refusals begin with `[GENESIS] Refusing to boot`, `[FORKS] Refusing to boot`, `[BOOT]`, `[config]`, `[IDENTITY]`, `[SIGNING]`, `[CLOCK]`, `[DB]`, `[CORE]`, `[PROXY]` or `[TLSNotary] FATAL`. Find the line in [Boot refusals](/reference/boot-refusals). The sections below cover the ones you are most likely to meet first.
+    Boot refusals begin with `[GENESIS] Refusing to boot`, `[FORKS] Refusing to boot`, `[BOOT]`, `[config]`, `[IDENTITY]`, `[SIGNING]`, `[CLOCK]`, `[DB]`, `[CORE]`, `[PROXY]` or `[TLSN] FATAL`. Find the line in [Boot refusals](/reference/boot-refusals). The sections below cover the ones you are most likely to meet first.
   </Step>
 </Steps>
 
@@ -108,7 +108,9 @@ The log shows one of these lines:
 EXPOSED_URL=http://203.0.113.10:53550
 ```
 
-Without `PROD=true` the node starts and only warns. With `PROD=true` an empty or loopback `EXPOSED_URL` stops the node at boot.
+Use an HTTP or HTTPS origin without credentials, a path, a query or a fragment. Keep the URL within 2048 UTF-8 bytes. The parsed host name can have up to 253 characters, plus an optional final dot. An invalid URL stops boot with `[config] EXPOSED_URL is not a valid node URL`. The node drops the trailing slash and the default port for the scheme.
+
+For an empty or loopback address, the node starts and only warns without `PROD=true`. With `PROD=true` an empty or loopback `EXPOSED_URL` stops the node at boot.
 
 ## The node logs that signaling did not start
 
@@ -163,9 +165,11 @@ A validator forges only while a quorum of the committee is online. Until then, a
 - `[manageProposeBlockHash] Candidate block not formed: refusing the block hash`
 - `Max retries reached for method: hello_peer` (a peer in the list is not up yet)
 
-They stop once enough validators are online and the height grows. Lines that go on after every validator is up and reachable at its `EXPOSED_URL` are not expected: check the peer list and the firewall ([Ports and exposure](/reference/ports-and-exposure)).
+Each retry at the same height uses the same committee. Bring the offline members of that committee back online. Validators outside it cannot fill their places. If a validator you just restarted logs `[SEND OUR VALIDATOR PHASE] Timeout waiting for green light` twice for the same block, restart that validator once more with `docker compose restart node`.
 
-Lines that contain this text appear at every start and are harmless:
+The quorum warnings stop once enough committee members are online and the height grows. Lines that go on after every validator is up and reachable at its `EXPOSED_URL` are not expected: check the peer list and the firewall ([Ports and exposure](/reference/ports-and-exposure)).
+
+You may also see these lines at startup:
 
 - `[Rate Limiter] Failed to load blocked IPs from <file>: ...` (no block list saved yet)
 - `[MAIN] No wild peers found, starting sync loop`

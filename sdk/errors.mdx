@@ -4,7 +4,7 @@ description: "What each SDK call returns or throws when the node is unreachable,
 icon: "wrench"
 ---
 
-Written for `@kynesyslabs/demosdk` 4.0.33 and a node build after `v1.0.0-rc.22`. Import names from `@kynesyslabs/demosdk/websdk` unless an entry says otherwise.
+Written for `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33`. Import names from `@kynesyslabs/demosdk/websdk` unless an entry says otherwise.
 
 Some SDK calls do not throw when the node cannot be reached. They return an object with `result: 500`. Always check the result before you use a value.
 
@@ -24,7 +24,7 @@ Some SDK calls do not throw when the node cannot be reached. They return an obje
 
 ## Retries
 
-These rules apply to every POST the SDK sends to the node.
+These are the defaults for RPC POST requests from `Demos`.
 
 - **Retried:** connection errors `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND`, and HTTP 502, 503 and 504. The SDK makes up to 5 attempts in all. It waits 250 ms before the first retry and doubles the wait each time, up to 8 s. A `Retry-After` header from the node sets the wait instead.
 - **Not retried:** HTTP 500 and every other HTTP error status.
@@ -33,7 +33,7 @@ These rules apply to every POST the SDK sends to the node.
 - **Transaction broadcasts are sent once and never retried.**
 - `rpcCall` has its own `retries` argument, 0 by default. When it is above 0, `rpcCall` sends the request again after a non-200 result. It never does this for a broadcast.
 
-Against a node that refuses connections, a call takes about 4 seconds to give up after 5 attempts.
+On HTTP 429, wait for `Retry-After` when present. For the per-block limits on confirmations and broadcasts, wait for the next block. See [RPC limits](/reference/rpc-methods#limits).
 
 ## Calls that return the failure
 
@@ -73,7 +73,7 @@ if (reply.result !== 200) {
 console.log("balance, OS:", BigInt(reply.response?.balance ?? 0))
 ```
 
-*Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.20.0 and 22.23.3 against a local mock RPC (no public network), 2026-12-14: a 200 reply, a 400 reply, and HTTP 503 on every attempt.*
+*This example was not run with SDK 4.0.34.*
 
 Balances are in OS; see [Fees and units](/concepts/fees-and-units).
 
@@ -112,7 +112,9 @@ try {
 }
 ```
 
-*Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.20.0 and 22.23.3 against a local mock RPC (no public network), 2026-12-14: an included transaction, a 404 `not_found` reply, and HTTP 503 on every attempt.*
+*This example was not run with SDK 4.0.34.*
+
+On `NodeCallError` with result 503 and reason `busy`, wait `error.response.retryAfterSeconds` seconds before retrying. If a storage proof request returns 503 with `error.extra.retryAfterMs`, wait that many milliseconds. A single block lookup through `rpcCall` can return result 413 with reason `reply too large`. Fetch the transactions by hash.
 
 ## Signing
 
@@ -142,6 +144,8 @@ Signing calls (`sign`, `pay`, `transfer`, `payAndWait`, `transferAndWait`, `stor
 - The node refuses: `confirm` throws `[Confirm] Transaction is not valid: <node message>`.
 - The node cannot be reached: `confirm` throws `Cannot read properties of undefined (reading 'valid')`.
 
+If the node answers `This node is busy validating transactions; retry shortly`, wait before confirming again.
+
 Node messages you can see after `[Confirm] Transaction is not valid:`:
 
 | Node message | Meaning | Fix |
@@ -150,6 +154,7 @@ Node messages you can see after `[Confirm] Transaction is not valid:`:
 | `[Tx Validation] [NONCE ERROR] Transaction nonce too far ahead. Expected <=<n>, got: <m>` | The nonce is more than 16 above the account's confirmed nonce. The node checks this once the `nonceIntegrity` fork is active. | Sign again without the `nonce` option. |
 | `[Tx Validation] [REFERENCE BLOCK ERROR] content.reference_block <r> is outside the allowed window at block <h>; sign the transaction again` | Too many blocks passed between signing and confirm. | Sign again, then confirm at once. |
 | `[Tx Validation] [TYPE ERROR] transaction type "<type>" is not accepted` | The node does not accept this transaction type, for example `escrow`, `ipfs`, `contractCall` or `tokenCreation`. See [Transaction types](/reference/transaction-types). | None: the network does not accept this transaction type. |
+| `[Tx Validation] [FEE ERROR] sender balance X < amount Y + fee Z` | The balance is lower than the amount plus the fee. | Fund the account or send less. |
 | `[Tx Validation] [BALANCE ERROR] Insufficient balance …` | The account cannot pay the amount and the fee. | Fund the account. |
 | `[Tx Validation] [FEE ERROR] the chain advanced while the fee was being quoted; confirm again` | A new block arrived during the check. | Confirm again. |
 
@@ -165,8 +170,10 @@ The reference block is the head height the SDK reads when it signs. A node accep
 | 400 | `extra`: `"Invalid block reference"` | The reference block is outside the window at the node's head. | Sign, confirm and broadcast again. |
 | 400 | `extra.error`: `TX_REFERENCE_BLOCK_OUT_OF_RANGE_AT_INCLUSION`, `extra.message`: `Reference block <r> is outside the window of block <b>, the block this transaction would be included in. …` | The reference block will be outside the window of the next block. | Sign, confirm and broadcast again. |
 | 400 | `extra.error`: `NOT_A_VALIDATOR`, `response.message`: `This node is not a staked validator and does not accept transactions; submit to a validator RPC` | The node does not take transactions. | Send transactions to a validator RPC; see [Networks and endpoints](/concepts/networks-and-endpoints). |
+| 400 | `extra`: `"Invalid signature"` | The confirmation signature did not verify. | Pass the confirmation back unchanged. |
+| 400 | `extra`: `"This node is busy verifying signatures; send the transaction again shortly"` | The validator is busy. | Wait before retrying. |
 | 400 | `extra`: `"Invalid signature key"` | The transaction was confirmed by a different node. | Confirm and broadcast through the same node. |
-| 500 | `response`: `TransportError`, `attempts` 1 | The connection was refused or the host was not found. The node did not get the transaction. | Fix the connection, then broadcast again. |
+| 500 | `response`: `TransportError`, `attempts` 1 | The connection failed before sending, or the node refused the HTTP request. | Check the cause and the [RPC limits](/reference/rpc-methods#limits) before trying again. |
 | 500 | `response`: `BroadcastOutcomeUnknownError`, message `The node may have accepted the transaction <hash>. Check its status before submitting another transaction.` | The node may have the transaction, but its answer was lost. | Read `getTransactionStatus(error.txHash)` before you send anything again. |
 
 `broadcast` throws `[Broadcast] Transaction is not valid: <message>` if you pass validity data whose `valid` is `false`.
@@ -177,7 +184,9 @@ This sample signs, confirms and broadcasts 1 DEM to your own address, and checks
 import { Demos, BroadcastOutcomeUnknownError, NodeCallError } from "@kynesyslabs/demosdk/websdk"
 import { denomination } from "@kynesyslabs/demosdk"
 
-const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+// Use the same validator for confirmation and broadcast.
+const rpc = process.env.DEMOS_RPC
+if (!rpc) throw new Error("Set DEMOS_RPC to a validator RPC URL")
 
 const demos = new Demos()
 await demos.connect(rpc)
@@ -218,9 +227,9 @@ console.error("no final state within 60 s for", tx.hash)
 process.exit(1)
 ```
 
-*Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.20.0 and 22.23.3 against a local mock RPC (no public network, no transaction sent), 2026-12-14: an included transaction, a confirm refusal, a broadcast refusal, and HTTP 503 on the broadcast.*
+*This example was not run with SDK 4.0.34.*
 
-Use a throwaway wallet. Fees are explained on [Fees and units](/concepts/fees-and-units).
+Use a throwaway wallet. You pay the transaction fee in testnet DEM even when you send to yourself. See [Fees and units](/concepts/fees-and-units).
 
 ## Broadcast and wait
 

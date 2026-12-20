@@ -8,7 +8,7 @@ By the end you have a script that registers a key with an L2PS messaging server,
 
 This page uses `L2PSMessagingPeer`. The last section covers the legacy `MessagingPeer`. To choose between them, read the [messaging overview](/sdk/messaging/overview).
 
-Tested with `@kynesyslabs/demosdk` 4.0.33 and Node.js 22.23.3 on 2026-12-15. The SDK side of these samples has not been run against a node.
+Written for `@kynesyslabs/demosdk` 4.0.34 on Node.js 22.23.3 and node `v1.0.0-rc.33`.
 
 ## What you need
 
@@ -22,7 +22,7 @@ Tested with `@kynesyslabs/demosdk` 4.0.33 and Node.js 22.23.3 on 2026-12-15. The
 <Steps>
   <Step title="Install the SDK">
     ```bash
-    npm install @kynesyslabs/demosdk@4.0.33
+    npm install @kynesyslabs/demosdk@4.0.34
     ```
 
     Save the samples below as ES modules: use `.mjs` or `.ts` files in a project with `"type": "module"`. They use top-level `await`. Run `.ts` files with a TypeScript runner. Node.js 22.23.3 also runs them directly, by stripping the types.
@@ -186,7 +186,7 @@ You registered a key with a subnet on a node by signing a proof string, encrypte
 
 ## Choose a `messageHash`
 
-`messageHash` is any string of up to 2048 bytes. The node uses it, with the subnet and both keys, to spot a resend. The node stores it as plain text. Use a random value such as `crypto.randomUUID()`, or another value that reveals nothing about the message. Reuse a value only to resend the same message.
+`messageHash` is a nonempty string of up to 2048 bytes. The node uses it, with the subnet and both keys, to spot a resend. The node stores it as plain text. Use a random value such as `crypto.randomUUID()`, or another value that reveals nothing about the message. Reuse a value only to resend the same message.
 
 ## Find a peer
 
@@ -195,7 +195,7 @@ You registered a key with a subnet on a node by signing a proof string, encrypte
 
 ## Read history
 
-`history()` returns the messages between you and one peer. Each call signs a fresh history proof.
+`history()` returns the messages between you and one peer. Each call signs a fresh history proof. Check `hasMore` even on a short page. Read one page at a time and pause before retrying a rate-limited call.
 
 ```typescript
 // Run after peer.connect(); `recipient` is the other side's key.
@@ -218,13 +218,13 @@ console.log("more:", page.hasMore)
 
 ## Limits
 
-The node limits the frame size, the `ciphertext` size, the `messageHash` length, the queue per sender and per recipient, the send rate and the register frames. The values are in [Limits](/sdk/messaging/protocol#limits) on the protocol page.
+The node limits the frame size, the `ciphertext` size, the `messageHash` length, the queue per sender and per recipient, the send rate, registration and history reads. The values are in [Limits](/sdk/messaging/protocol#limits) on the protocol page.
 
 Over the send rate the node answers `RATE_LIMITED` with a retry time and keeps the socket open. A full recipient queue gives `QUEUE_FULL`.
 
 ## Run a node to test against
 
-This is for the operator of a test node. It uses the Docker Compose stack of the node repository. Values come from the `.env` file next to `docker-compose.yml`, or from the defaults in that file.
+This is for the operator of a test node. It uses the Docker Compose stack of the node repository at `v1.0.0-rc.33`. Values come from the `.env` file next to `docker-compose.yml`, or from the defaults in that file.
 
 <Steps>
   <Step title="Enable the server">
@@ -236,7 +236,7 @@ This is for the operator of a test node. It uses the Docker Compose stack of the
   </Step>
 
   <Step title="Create a subnet in the running container">
-    The script writes the subnet files into the running node container and restarts it, so start the node first. The container is named `demos-node` in `docker-compose.yml`, and the script's default is `demos-node-devnet`, so pass the name:
+    The script writes the subnet files into the running node container and restarts it, so start the node first. The default container name is `demos-node` when `INSTANCE_SUFFIX` is empty, and the script's default is `demos-node-devnet`, so pass the name:
 
     ```bash
     ./scripts/l2ps-create-subnet.sh my_subnet --container demos-node
@@ -260,9 +260,9 @@ This is for the operator of a test node. It uses the Docker Compose stack of the
   </Step>
 </Steps>
 
-A node that has loaded a subnet refuses to boot without the settlement proving key and circuit, and logs `[BOOT] Refusing to start: this node is an L2PS subnet member but its settlement proving key or circuit is missing`. The Docker image builds them in. See [boot refusals](/reference/boot-refusals).
+When the network schedules `l2psSettlement`, a node that has loaded a subnet needs the settlement proving key and circuit to start. If either is missing, the log begins with `[BOOT] Refusing to start: this node is an L2PS subnet member but its settlement proving key or circuit is missing`. The Docker image builds them in. See [boot refusals](/reference/boot-refusals).
 
-From another machine the SDK accepts only `wss:`. With the Compose `proxy` profile, the stack's Caddy serves the messaging port under `/messaging/`. See [reverse proxy](/operators/services/reverse-proxy) and [Run the messaging servers](/operators/services/messaging-server).
+From another machine the SDK accepts only `wss:`. With the Compose `proxy` profile and `docker-compose.proxy.yml`, the stack's Caddy serves the messaging port under `/messaging/`. See [reverse proxy](/operators/services/reverse-proxy) and [Run the messaging servers](/operators/services/messaging-server).
 
 ## Legacy: `MessagingPeer`
 

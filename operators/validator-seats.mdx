@@ -8,11 +8,11 @@ A validator seat lets your node sign blocks. On mainnet a seat is backed by a So
 
 ## Before you start
 
-- **Install path.** A node from the signed release image, run with Docker Compose, from a build after `v1.0.0-rc.22`. See [Install with Docker](/operators/install-docker). Running a node any other way is not supported.
+- **Install path.** A node from the signed release image, run with Docker Compose, at `v1.0.0-rc.33`. See [Install with Docker](/operators/install-docker). Running a node any other way is not supported.
 - **Network rules.** On mainnet, fork `nftValidatorGating` is active from block 0, and so is `tokenStaking`, which opens seat transactions. See [Network rules and forks](/protocol/network-rules).
 - **What you need.** An allowlisted Solana node NFT, held in a Solana wallet you control, and a running node.
-- **Cost.** Under `nftValidatorGating` the stake amount is `0` and seat transactions (`validatorStake`, `validatorUnstake`, `validatorExit`, `validatorChallenge`) pay no fee.
-- **SDK.** The SDK calls on this page are in `@kynesyslabs/demosdk` 4.0.33 (`npm install @kynesyslabs/demosdk@4.0.33`).
+- **Cost.** Under `nftValidatorGating` the stake amount is `0` and seat transactions (`validatorStake`, `validatorUnstake`, `validatorExit`, `validatorChallenge`) pay no Demos fee. The proof is a separate Solana transaction.
+- **SDK.** The SDK calls on this page are in `@kynesyslabs/demosdk` 4.0.34 (`npm install @kynesyslabs/demosdk@4.0.34`).
 
 ## How a seat works
 
@@ -21,10 +21,10 @@ A seat belongs to the address that sends the stake: the node's own address. Each
 | Status | Code | Meaning |
 |---|---|---|
 | active | `"2"` | Holds the seat. The node is drawn into committees and signs blocks. |
-| unstaking | `"3"` | Asked to leave. The node is no longer drawn and signs no more blocks. The NFT stays bound to the seat until the lock ends. |
+| unstaking | `"3"` | Asked to leave. The node leaves the draw. The NFT stays bound until exit or eviction. |
 | exited | `"0"` | No seat. Taking a seat again needs a new NFT proof. |
 
-When an unstake is included in a block, the validator leaves the committee draw. On mainnet it is out of the draw from the block after next.
+On mainnet, an unstake in block `h` takes the validator out of the draw at `h + 2`. Keep the NFT in the wallet that signed the proof throughout the 20-block lock and until you exit. The seat can still be challenged during the lock.
 
 The unstake lock is the number of blocks between the unstake and the earliest exit:
 
@@ -33,9 +33,13 @@ The unstake lock is the number of blocks between the unstake and the earliest ex
 | NFT seat (`nftValidatorGating`) | 20 blocks |
 | DEM bond (networks without `nftValidatorGating`) | 1000 blocks |
 
-Follow the stake procedure to reactivate an unstaking seat.
+To reactivate an unstaking NFT seat, run the stake command without `--nft-proof`. The node checks that the recorded wallet still holds the NFT. A stake on an active NFT seat must change the connection URL and omit the proof.
 
-**Committee floor.** The network keeps at least 2/3 + 1 of the committee size (`shardSize`) as active validators. On mainnet `shardSize` is 10, so the floor is 7. An unstake or an eviction that would leave fewer than 7 active validators is refused.
+```bash
+docker compose exec node bun run validator:stake
+```
+
+**Committee floor.** The network keeps at least two thirds of the committee size (`shardSize`), rounded down, plus one as active validators. On mainnet `shardSize` is 10, so the floor is 7. An unstake or an eviction that would leave fewer than 7 active validators is refused.
 
 **No slashing.** The network never takes a seat's stake or bond as a penalty.
 
@@ -43,37 +47,41 @@ Follow the stake procedure to reactivate an unstaking seat.
 
 ## Take a seat
 
-Run the commands from the folder that holds your `docker-compose.yml`. They run inside the node container, as the node's own identity.
+Run the commands from the folder that holds your `docker-compose.yml`. The commands run inside the `node` container. Use the same identity file as the node. Compose sets `IDENTITY_FILE` from your environment or `.env` and defaults to `.demos_identity`. If you use another file, pass `--identity <file>` with its path inside the container on each command.
+
+The CLI uses the first usable URL in `demos_peerlist.json` unless you pass `--rpc <url>`. Use a validator RPC for submissions.
+
+Set `EXPOSED_URL` in the Compose `.env` to your public node URL, including the port. The NFT stake records this URL. Keep it within 300 UTF-8 bytes. For a proof transaction to count, two Solana RPCs with different host names must agree on it. If you set `VALIDATOR_SOLANA_RPCS`, list at least three hosts so a majority can settle a split. Include two with full transaction history for older proofs.
 
 <Steps>
   <Step title="Make the NFT proof">
     The proof is a Solana transaction, signed by the wallet that holds the NFT, whose memo names your node's Demos address. Make it with the staking page or the command line.
 
-    **Staking page.** On a network with `nftValidatorGating`, a node that holds no seat serves a staking page at `/staking` on its RPC port (53550 by default).
+    **Staking page.** On a network with `nftValidatorGating`, a node that holds no seat serves a staking page at `/staking` on its RPC port (53550 by default). Open it over HTTPS or through a tunnel to localhost. Check the node address before signing.
 
     **Command line.**
 
     ```bash
-    docker compose exec node bun run validator:nft-proof
+    docker compose exec node bun run validator:nft-proof --mint <mint> --keypair <key-file>
     ```
 
-    Run without options, the command prints its usage. It needs the NFT's mint and the wallet that holds it, and it prints the stake command with the proof's signature.
+    Use the NFT mint and a Solana key file available inside the container. To choose the Solana endpoint, the CLI checks `--solana-rpc`, the first URL in `SOLANA_RPC` and the Helius endpoint for `HELIUS_API_KEY`, in that order. If none is set, it uses the public Solana mainnet endpoint. Compose passes both settings to the container. To sign with your wallet instead, use the staking page. Copy the proof signature from the printed command into the next step.
   </Step>
   <Step title="Stake with the proof">
     ```bash
     docker compose exec node bun run validator:stake --nft-proof <proof signature>
     ```
 
-    The node checks the proof on Solana. The proof must be finalized, signed by the wallet that holds the NFT, carry the memo prefix `demos-validator:` with your node's address, and be at most one day (86 400 seconds) old when you stake. The mint must be on the allowlist. Make the proof and stake on the same day.
+    The node checks the proof on Solana. The proof must be finalized, signed by the wallet that holds the NFT, carry exactly one memo with the prefix `demos-validator:` with your node's address, and be at most one day (86 400 seconds) old when you stake. The mint must be on the allowlist. If the mint already backs a different seat, staking it evicts that seat. The node also checks current ownership. If the hosts split evenly on ownership, the node waits for another check. It can also defer a decision when multiple hosts in the minority report newer slots. Try again later.
   </Step>
 </Steps>
 
 ### Check it worked
 
-Read your validator record with the SDK. The status is `"2"` and `nftMint` is your NFT's mint.
+Set `DEMOS_RPC` to an [RPC URL](/concepts/networks-and-endpoints) on the same network and `VALIDATOR_ADDRESS` to your node’s Demos address. Read your validator record with the SDK. The status is `"2"` and `nftMint` is your NFT's mint.
 
 ```ts
-// check-seat.mjs (ESM). Run: DEMOS_RPC=https://omnipoint.demos.network/rpc VALIDATOR_ADDRESS=0x... node check-seat.mjs
+// Run with node check-seat.mjs
 import { Demos } from "@kynesyslabs/demosdk/websdk"
 
 const demos = new Demos()
@@ -87,9 +95,7 @@ if (info === null) {
 }
 ```
 
-For the value of `DEMOS_RPC`, see [Networks and endpoints](/concepts/networks-and-endpoints).
-
-Tested with: not run against a network. Names and arguments read against `@kynesyslabs/demosdk@4.0.33` and a node build after `v1.0.0-rc.22`, 2026-12-14.
+Tested with: not run against a network. Names and arguments read against `@kynesyslabs/demosdk@4.0.34` and node `v1.0.0-rc.33`, 2026-12-19.
 
 ## Leave a seat
 
@@ -115,19 +121,21 @@ Tested with: not run against a network. Names and arguments read against `@kynes
 
 ## Challenge a seat whose NFT moved
 
+On mainnet, `seatHolderChallenge` is active from block 0. A synced node checks other active and unstaking seats and can file a challenge automatically. An unstake lock does not prevent eviction.
+
 If a seat's NFT left the wallet that made its proof, or was burned, any account can challenge the seat:
 
 ```bash
 docker compose exec node bun run validator:challenge --validator <validator address> --transfer <evidence>
 ```
 
-`--transfer` takes one of these:
+Use the validator’s lowercase `0x` address. For `--transfer`, supply one of the following.
 
 - The signature of the finalized Solana transfer that moved the NFT out of that wallet, made after the seat's proof.
-- The Solana token account that holds the NFT now, for another owner.
+- The Solana token account that holds the NFT now, for another owner. The node checks the account at or after the recorded proof slot.
 - The NFT's mint address, when the NFT was burned.
 
-The node checks the evidence on Solana. A verified challenge closes the seat at once, with no lock. It is refused if closing the seat would take the active set below the committee floor.
+The node checks the evidence on Solana. A challenge accepted in a block closes the seat at once, with no lock. A challenge cannot take the active set below the committee floor.
 
 ## Use the SDK
 
@@ -140,9 +148,9 @@ The node checks the evidence on Solana. A verified challenge closes the seat at 
 | `validatorExit(demos, options?)` | `validatorExit`. |
 | `challengeValidator(validator, evidenceTx, proofTx, demos, options?)` | `validatorChallenge`. Only under `nftValidatorGating`. `evidenceTx` is one of the three kinds of evidence above. `proofTx` is the proof the seat rests on (`nftProofTx` in its record). |
 
-`demos.run.validator.stake`, `unstake`, `exit` and `challenge` do the same in one call. By default they also broadcast; with the option `confirm: "manual"` they stop after `confirm`.
+`demos.run.validator.stake`, `unstake`, `exit` and `challenge` do the same in one call. By default they also broadcast within the configured fee limit. With `confirm: "manual"` they stop after `confirm`.
 
-A stake acts on the sender's own validator record, so the account you connect is the validator.
+A stake acts on the sender's own validator record. Use the validator identity for `DEMOS_MNEMONIC` and a validator RPC for `DEMOS_RPC`.
 
 ```ts
 // stake-seat.mjs (ESM). The connected account is the validator.
@@ -164,9 +172,11 @@ const result = await demos.broadcast(validity)
 console.log(result.result, result.response)
 ```
 
-Tested with: not run against a network. Names and arguments read against `@kynesyslabs/demosdk@4.0.33` and a node build after `v1.0.0-rc.22`, 2026-12-14.
+Tested with: not run against a network. Names and arguments read against `@kynesyslabs/demosdk@4.0.34` and node `v1.0.0-rc.33`, 2026-12-19.
 
-The builders are `async`: an invalid argument rejects the returned promise. The SDK asks the node whether `nftValidatorGating` is active and checks:
+Set `VALIDATOR_URL` to the public connection URL, `NFT_MINT` to the mint, `NFT_OWNER` to the Solana wallet address and `NFT_PROOF_TX` to the finalized proof signature.
+
+The builders are `async`. An invalid argument rejects the returned promise. The SDK asks the node whether `nftValidatorGating` is active and checks:
 
 | Case | Error |
 |---|---|
@@ -181,7 +191,7 @@ The builders are `async`: an invalid argument rejects the returned promise. The 
 | Call | Returns |
 |---|---|
 | `demos.getValidatorInfo(address)` | The validator's record, or `null` if the address never held a seat. |
-| `demos.getValidators(blockNumber?)` | The active validators at a block (default: the head). |
+| `demos.getValidators(blockNumber?)` | Currently active validators with `validAt` at or before the given block (default: the head). |
 | `demos.getValidatorByMint(mint)` | The seat a mint backs now, active or unstaking, or `null` when the mint backs no seat. |
 | `demos.getStakedAmount(address)` | The recorded stake as a string; `"0"` for an address without a seat. |
 
@@ -189,7 +199,7 @@ A record (`ValidatorInfo`) has `address`, `status`, `connectionUrl`, `stakedAmou
 
 ## Limits on seat transactions
 
-The node controls seat-transaction intake.
+The node checks stake and challenge requests from clients and peers separately. It limits requests by source as well as by sender. For client submissions the pending limit per sender covers all four seat transaction types. If intake is busy, wait before retrying.
 
 ## If it fails
 
@@ -206,24 +216,24 @@ The node's answer carries one of these messages. From the SDK, `confirm` rejects
 | `Lock not elapsed: <current block> < <unstakeAvailableAt>` | The exit came before `unstakeAvailableAt`. Wait. |
 | `Too many seat transactions from <address>: at most 3 every 60s` | Wait a minute. |
 | `Sender already holds 2 seat transactions in the pool (at most 2)` | Wait until the pending ones are included or dropped. |
-| `seat transaction intake busy` | The node is checking other seat transactions on Solana. Send it again in a few seconds. |
+| `seat transaction intake busy` | The node has no intake capacity for this request. Wait and retry. |
 | `token staking is not enabled on this network (fork tokenStaking)` | The network has not opened seat transactions. |
 
 ## Networks without NFT seats
 
 On a network where `nftValidatorGating` is not active, such as the repository devnet, a seat is a DEM bond:
 
-- The amount is in OS and must be positive.
-- The first stake must be at least the network's minimum stake, `minValidatorStake`. The default is 1000 DEM (1 000 000 000 000 OS). With Docker Compose it is set by `MIN_VALIDATOR_STAKE` in `.env`; the default applies when it is unset.
+- The stake amount on the wire is in OS and must be positive.
+- The first stake must be at least the network's minimum stake, `minValidatorStake`. The default is 1000 DEM (1 000 000 000 000 OS). With Docker Compose, `MIN_VALIDATOR_STAKE` in `.env` sets the local starting value in OS. Under `stakeApplyChecks`, admission uses the higher of the local and chain minimums.
 - The first stake needs a `connectionUrl`, the node's public RPC URL.
 - The unstake lock is 1000 blocks.
 - Seat transactions pay the normal transaction fee. See [Fees and units](/concepts/fees-and-units).
 
 ```bash
-docker compose exec node bun run validator:stake --amount <DEM>
+docker compose exec node bun run validator:stake --amount <DEM> --rpc <public-node-url>
 ```
 
-`--amount` is in DEM; the command converts it to OS. The command refuses `--amount` on a network with `nftValidatorGating`.
+For a DEM bond the CLI uses `--rpc` both to submit the transaction and as the recorded connection URL. Use your own public RPC on a network where it accepts the stake. `--amount` is in DEM. The command converts it to OS. The command refuses `--amount` on a network with `nftValidatorGating`.
 
 ## Related pages
 

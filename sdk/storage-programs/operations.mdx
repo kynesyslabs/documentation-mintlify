@@ -4,20 +4,20 @@ description: "Change a storage program's data, fields, access rules, or delete i
 icon: "gears"
 ---
 
-This page shows each operation that changes an existing storage program. To create one first, see [Create a storage program](/sdk/storage-programs/getting-started). Written for SDK 4.0.33 and a node build after `v1.0.0-rc.22`.
+This page shows each operation that changes an existing storage program. To create one first, see [Create a storage program](/sdk/storage-programs/getting-started). Written for SDK 4.0.34 and node `v1.0.0-rc.33`.
 
 ## Before you start
 
-- **SDK:** `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.19.0 or later. The samples are ES modules (`.mjs`).
-- **Network:** `DEMOS_RPC` set to the RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints).
+- **SDK:** `@kynesyslabs/demosdk` 4.0.34 on Node.js 20.19.0 or later. The samples are ES modules (`.mjs`).
+- Set `DEMOS_RPC` to a validator RPC URL for your network. See [Networks and endpoints](/concepts/networks-and-endpoints).
 - **Wallet:** `DEMOS_MNEMONIC` holds the recovery phrase of an account that may run the operation (table below), funded with testnet DEM.
-- **Program:** `STORAGE_ADDRESS` holds the program's `stor-` address.
+- **Program:** `STORAGE_ADDRESS` holds the program's `stor-` address. To run all steps in order, use a public program you own. The last step deletes it.
 - **Cost:** each operation is one transaction.
 
 | Operation | SDK helper | Who can run it | Cost |
 | --- | --- | --- | --- |
 | `WRITE_STORAGE` | `writeStorage` | The owner. In `restricted` mode, also members of a group with `write`. | Storage fee on the data sent, plus the transaction fee |
-| `SET_FIELD`, `SET_ITEM`, `APPEND_ITEM` | `setField`, `setItem`, `appendItem` | Same as `WRITE_STORAGE`. | Storage fee on `{ field: value }`, plus the transaction fee |
+| `SET_FIELD`, `SET_ITEM`, `APPEND_ITEM` | `setField`, `setItem`, `appendItem` | Same as `WRITE_STORAGE`. | Storage fee on `{ field: value }` for a field or `{ field: [value] }` for an item, plus the transaction fee |
 | `DELETE_FIELD`, `DELETE_ITEM` | `deleteField`, `deleteItem` | Same as `WRITE_STORAGE`. | Transaction fee only |
 | `UPDATE_ACCESS_CONTROL` | `updateAccessControl` | The owner only. | Transaction fee only |
 | `DELETE_STORAGE_PROGRAM` | `deleteStorageProgram` | The owner. In any mode, also members of a group with `delete`. | Transaction fee only |
@@ -82,7 +82,7 @@ An address in `blacklisted`, other than the owner, cannot write or delete, whate
 
     A write replaces the whole data. The program takes the encoding you send: `writeStorage` defaults to `"json"`, so pass `"binary"` (with a base64 string) for a binary program. `writeStorage` sends no metadata, so the stored metadata stays as it is.
 
-    The size limit of 1 048 576 bytes applies to the data after the write.
+    On mainnet the data and metadata after a full write must fit 1 048 576 bytes together. Only the data sets the storage fee. With gossip enabled, the whole broadcast envelope must fit 256 KiB.
   </Step>
 
   <Step title="Change one field or array item">
@@ -97,11 +97,11 @@ An address in `blacklisted`, other than the owner, cannot write or delete, whate
     console.log((await readProgram(address))?.data)
     ```
 
-    Item operations take an array field. A negative index counts from the end: `-1` is the last item. The storage fee of `setField` is priced on `{ field: value }`; for `setItem` and `appendItem` it is priced on `{ field: [value] }`. The size limit applies to the whole data after the change.
+    Item operations take an array field. A negative index counts from the end: `-1` is the last item. The storage fee of `setField` is priced on `{ field: value }`; for `setItem` and `appendItem` it is priced on `{ field: [value] }`. The size and [JSON limits](/sdk/storage-programs/overview#limits-and-fees) apply to the whole data after the change.
   </Step>
 
   <Step title="Change the access rules">
-    Only the owner can do this. The new ACL replaces the old one, so send it whole:
+    Only the owner can do this. Send the whole new ACL. It must fit the [ACL limits](/sdk/storage-programs/access-control#the-acl) on its own.
 
     ```js
     await send(StorageProgram.updateAccessControl(address, { mode: "owner" }))
@@ -126,13 +126,13 @@ Read the program after each step, as the samples do. Changes show after the bloc
 
 ## If it fails
 
-A storage operation can be refused at broadcast. If it is, `broadcastAndWait` throws an error with this message:
+If the node refuses a state change at broadcast, `broadcastAndWait` can report this error:
 
 ```text
 [Broadcast] node refused the transaction (txHash=<hash>): Failed to apply GCREdit: <reason>
 ```
 
-`<reason>` is one of these messages from the node:
+Common reasons include the following messages.
 
 | Reason | Cause | Fix |
 | --- | --- | --- |
@@ -145,6 +145,9 @@ A storage operation can be refused at broadcast. If it is, `broadcastAndWait` th
 | `No permission to delete this storage program` | The sender is not the owner and has no `delete` group, or is in `blacklisted`. | As above. |
 | `Only owner can update access control` | The sender is not the owner. | Use the owner's wallet. |
 | `Data size <n> bytes exceeds maximum 1048576 bytes (1MB)` | The data after the change is over 1 048 576 bytes. | Store less. |
+| `Data and metadata size <n> bytes exceeds maximum 1048576 bytes (1MB)` | Data and metadata together exceed the limit. | Reduce the data or metadata. |
+| `JSON holds more than 8192 object members` | Too many object members across all levels. | Reduce the number of fields. |
+| `JSON holds more than 65536 JSON values` | Too many values across all levels. | Reduce the number of values. |
 | `JSON nesting depth exceeds maximum 64 levels` | The data nests deeper than 64 levels. | Flatten the data. |
 | `Binary data must be valid base64 encoded string` | `"binary"` data that is not base64. | Encode the bytes as base64. |
 | `<OPERATION> operation not supported for binary encoding. Use WRITE_STORAGE instead.` | A field or item operation on a binary program. | Use `writeStorage`. |

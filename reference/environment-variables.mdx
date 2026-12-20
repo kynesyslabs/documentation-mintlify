@@ -1,15 +1,15 @@
 ---
 title: "Environment variables"
-description: "Every variable a Docker Compose node install reads, with the value it gets when .env does not set it, in a node build after v1.0.0-rc.22."
+description: "Every variable a Docker Compose node install reads, with the value it gets when .env does not set it, in node v1.0.0-rc.33."
 icon: "gears"
 ---
 
-This page lists the variables of a node installed with Docker Compose, the supported way to run a node. It covers `docker-compose.yml` and `.env.example` in a node build after `v1.0.0-rc.22`. How to set up a node is in [Configure the node](/operators/configure).
+This page lists the variables of a node installed with Docker Compose, the supported way to run a node. It covers `docker-compose.yml` and `.env.example` in node `v1.0.0-rc.33`. How to set up a node is in [Configure the node](/operators/configure).
 
 ## How a value reaches the node
 
 - You set values in `.env` in the node checkout. Docker Compose reads that file.
-- The node container gets only the variables that `docker-compose.yml` lists for the `node` service. A key in `.env` that the file does not list has no effect on the node.
+- Compose passes variables to the node through the `node` service in `docker-compose.yml` and any enabled override. A key in `.env` that these files do not pass to the node has no effect on its environment.
 - When `.env` names a key twice, the later line wins.
 - Compose fixes some values for the container and ignores `.env` for them: `PG_HOST=postgres`, `PG_PORT=5432`, `TLSNOTARY_HOST=tlsnotary`, `METRICS_PORT=9090` and `METRICS_HOST=0.0.0.0` (inside the container).
 - The image sets `NODE_ENV=production`.
@@ -63,8 +63,8 @@ Which ports to open is on [Ports and exposure](/reference/ports-and-exposure).
 |---|---|---|
 | `RPC_PORT` | `53550` | HTTP RPC port. Compose publishes the same port on the host. |
 | `RPC_BIND` | `0.0.0.0` | Address the RPC listens on inside the container. |
-| `EXPOSED_URL` | `http://localhost:53550` | URL peers and clients reach this node's RPC at. On a validator it equals the `connection_url` the genesis lists for its key. With `PROD=true` the node refuses to start when it is missing or points at a loopback host. |
-| `RPC_MAX_BODY_BYTES` | `4194304` | Largest request body for ordinary callers, in bytes. |
+| `EXPOSED_URL` | `http://localhost:53550` | URL peers and clients reach this node's RPC at. Use `http(s)://host[:port]` with no credentials, path, query or fragment. The URL can be up to 2048 bytes. On a validator it equals the `connection_url` the genesis lists for its key. With `PROD=true` the node refuses to start when it is missing or points at a loopback host. |
+| `RPC_MAX_BODY_BYTES` | `4194304` | General body limit in bytes. [RPC limits](/reference/rpc-methods#limits) also apply by method. |
 | `RPC_PEER_MAX_BODY_BYTES` | `67108864` | Largest body of a mempool merge request that a validator signed for this node, in bytes. |
 | `OMNI_ENABLED` | `true` | OmniProtocol server (binary peer protocol). |
 | `OMNI_PORT` | `53551` | OmniProtocol port. |
@@ -125,12 +125,12 @@ Set a one-start switch only for the single start that needs it, then remove it f
 | `MCP_ENABLED` | `false` | Experimental MCP server. |
 | `RPC_MCP_PORT` | `3001` | MCP port inside the container. |
 | `XM_ENABLED` | `true` | Cross-chain (XM) operations. |
-| `DEMOSWORK_ENABLED` | `true` | Switch for DemosWork scripts. At this build the node refuses a script built with SDK 4.0.33 at broadcast; see [DemosWork](/sdk/demoswork/overview). |
+| `DEMOSWORK_ENABLED` | `true` | Switch for DemosWork scripts. At this build the node refuses a script built with SDK 4.0.34 at broadcast; see [DemosWork](/sdk/demoswork/overview). |
 | `WEB2_ENABLED` | `true` | The web2 (DAHR) proxy. |
 | `XM_RPC_ALLOWLIST` | empty | Hosts a caller may name as its own RPC for an XM operation. Empty: the node uses its configured RPC for each chain. |
 | `WEB2_MAX_RESPONSE_BYTES` | `10485760` | Largest origin response the web2 proxy reads, in bytes. |
 | `WEB2_SESSION_TTL_MS` | `900000` | Idle lifetime of a web2 proxy session, in ms. |
-| `WEB2_INSECURE_TLS` | `false` | Development only. Leave unset. |
+| `WEB2_INSECURE_TLS` | `false` | Development only. Leave unset. The node refuses `true` with `PROD=true`. |
 | `WEB2_MAX_INFLIGHT_PER_CALLER` | `2` | Cap on the web2 proxy's outbound fetches. Local to this node. |
 | `WEB2_MAX_FETCHES_PER_MINUTE_PER_CALLER` | `10` | Cap on the web2 proxy's outbound fetches. Local to this node. |
 | `WEB2_MAX_BYTES_PER_HOUR_PER_CALLER` | `104857600` | Cap on the web2 proxy's outbound fetches, in bytes. Local to this node. |
@@ -145,6 +145,7 @@ Set a one-start switch only for the single start that needs it, then remove it f
 | `L2PS_HISTORY_STORE_PLAINTEXT` | `false` | Leave off. |
 | `L2PS_HISTORY_REQUIRE_V2` | `false` | Refuse the old history signature form. |
 | `L2PS_MESSAGING_ENABLED` | `false` | L2PS messaging server. Opt-in. |
+| `L2PS_MESSAGING_TRUST_PROXY` | `false` | The Docker proxy override sets `true`. In direct mode leave unset unless only a trusted proxy that sets `X-Forwarded-For` can reach the messaging port. |
 | `L2PS_MESSAGING_PORT` | `3006` | L2PS messaging port. |
 | `L2PS_MESSAGING_SEND_RATE` | `5` | L2PS messaging relay limit. |
 | `L2PS_MESSAGING_SEND_BURST` | `30` | L2PS messaging relay limit. |
@@ -165,7 +166,7 @@ Set a one-start switch only for the single start that needs it, then remove it f
 | `TLSNOTARY_PROXY_PORT_MAX` | `55063` | Last per-session proxy port. |
 | `WSTCP_BIND_HOST` | `0.0.0.0` | Address the per-session proxies listen on inside the container. |
 | `TLSNOTARY_ALLOWED_PORTS` | `443` | Target ports the TLSNotary relay allows. |
-| `TLSNOTARY_ALLOW_PRIVATE_TARGETS` | `false` | Development only. Leave unset. |
+| `TLSNOTARY_ALLOW_PRIVATE_TARGETS` | `false` | Development only. Leave unset. The node refuses `true` with `PROD=true`. |
 
 ## L2PS and ZK setup
 
@@ -189,7 +190,7 @@ All optional.
 | Variable | Unset gives | Notes |
 |---|---|---|
 | `SOLANA_RPC` | empty (public mainnet RPC) | Solana RPC endpoint. |
-| `VALIDATOR_SOLANA_RPCS` | empty | Solana endpoints for validator NFT checks; list endpoints on at least three hosts. When the node's Solana endpoints span fewer than two hosts, it admits no stake that takes a seat; fewer than three, it warns at boot. |
+| `VALIDATOR_SOLANA_RPCS` | empty | Solana endpoints for validator NFT checks; list endpoints on at least three hosts. When the node's Solana endpoints span fewer than two hosts, it admits neither a stake that takes a seat nor a `validatorChallenge`; fewer than three, it warns at boot. |
 | `HELIUS_API_KEY` | empty | Helius Solana RPC. |
 | `ETHERSCAN_API_KEY` | empty | EVM block explorer queries. |
 | `NOMIS_API_KEY`, `NOMIS_CLIENT_ID` | empty | Nomis reputation scoring. |

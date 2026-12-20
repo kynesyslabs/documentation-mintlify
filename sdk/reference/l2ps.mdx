@@ -1,10 +1,10 @@
 ---
 title: "L2PS subpath"
-description: "Values exported by @kynesyslabs/demosdk/l2ps in SDK 4.0.33: the L2PS class, settlement helpers, history signing helpers and the channel namespaces."
+description: "Values exported by @kynesyslabs/demosdk/l2ps in SDK 4.0.34: the L2PS class, settlement helpers, history signing helpers and the channel namespaces."
 icon: "shield-halved"
 ---
 
-Generated from the `@kynesyslabs/demosdk` 4.0.33 exports map and `src/l2ps/` in the SDK source. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+Generated from the `@kynesyslabs/demosdk` 4.0.34 exports map and `src/l2ps/` in the SDK source. Node behaviour is that of `v1.0.0-rc.33`.
 
 ```typescript
 import { L2PS } from "@kynesyslabs/demosdk/l2ps"
@@ -49,6 +49,8 @@ One `L2PS` instance holds the AES-256-GCM key of one subnet. Instances are kept 
 4. the inner transaction's `hash` equals the payload's `original_hash` and recomputes from its content;
 5. the inner transaction is signed by the key in `content.from`.
 
+For a new submission, build the `l2psEncryptedTx` envelope with `encryptTx`. Keep its per-call nonce and sign the outer transaction before submitting it. Keep the JSON in `content.data[1]` within 65,536 characters. The node opens the sealed payload and checks the inner hash and signature. It refuses a malformed envelope. If the verification pool gives no answer during batching, the row stays queued.
+
 Pass `chainId` and set `requireL2psDomain: true` when calling `decryptTx` to check the L2PS signature domain.
 
 ### Example
@@ -74,7 +76,7 @@ console.log(subnet.getId().length) // 64
 console.log(JSON.stringify(subnet)) // {"id":"<64 hex>","config":{...}}, no key material
 ```
 
-Tested with SDK 4.0.33 on Node.js 22.23.3, offline, 2026-12-14. Save as an `.mjs` file: it uses top-level `await`.
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19. Save as an `.mjs` file: it uses top-level `await`.
 
 ## Settlement helpers
 
@@ -93,7 +95,7 @@ A private transfer carries a commitment and a signature so that validators outsi
 | `L2PS_SETTLEMENT_VERSION` | number | `1` |
 | `L2PS_SETTLEMENT_SIGNATURE_DOMAIN` | string | `"l2ps-settlement:v2:"` |
 | `L2PS_TX_SIGNATURE_DOMAIN` | string | `"demos-l2ps:v1:"` |
-| `L2PS_SETTLEMENT_AMOUNT_LIMIT` | bigint | `2n ** 128n`. Amounts and fees stay below it. |
+| `L2PS_SETTLEMENT_AMOUNT_LIMIT` | bigint | `2n ** 128n`. The SDK checks amounts and fees against this exclusive limit. The node also caps a settlement fee at `Number.MAX_SAFE_INTEGER` OS. |
 | `L2PS_SETTLEMENT_NONCE_LIMIT` | bigint | `2n ** 64n` |
 | `L2PS_SETTLEMENT_SALT_BYTES` | number | `31` |
 
@@ -105,12 +107,12 @@ A private transfer carries a commitment and a signature so that validators outsi
 | `amount` | `bigint` (OS) | required; `0n` up to `2n ** 128n` excluded |
 | `l2psUid` | `string` | required |
 | `fee` | `bigint` (OS) | the fee the SDK stamps on a native send for the connected node. A lower fee throws `fee <fee> is below the native transfer fee <fee>`. |
-| `nonce` | `number` | the sender's next L2PS nonce in `l2psUid` (from `demos.getL2PSNonce`) |
+| `nonce` | `number` | with `settle: true`, the sender's next L2PS nonce in `l2psUid` (from `demos.getL2PSNonce`). With `settle: false`, the account nonce sequence |
 | `chainId` | `number` | the chain id the connected node reports |
 | `settle` | `boolean` | `true` |
 | `innerSignatureDomain` | `"l2ps" \| "l1"` | `"l2ps"` when the node is past `signatureDomain` |
 
-It needs a connected ed25519 wallet (`L2PS settlement needs an ed25519 wallet`) and a node past the `osDenomination` fork. The L2PS nonce is separate from the account's L1 nonce.
+It needs a connected ed25519 wallet (`L2PS settlement needs an ed25519 wallet`) and, for settlement, a node past the `osDenomination` fork. The L2PS nonce is separate from the account's L1 nonce. In a settlement batch, each transfer must use the sender's next nonce in that subnet. For multiple transfers from one sender, use consecutive nonces in batch order. With `l2psSubnetCap` active at mainnet genesis, one account can hold settlement nonces in up to 32 subnets.
 
 ### Example
 
@@ -136,7 +138,7 @@ const message = l2psSettlementMessage(8587492, "example_subnet", commitment)
 console.log(new TextDecoder().decode(message).startsWith("l2ps-settlement:v2:8587492:example_subnet:0x")) // true
 ```
 
-Tested with SDK 4.0.33 on Node.js 22.23.3, offline, 2026-12-14. Save as an `.mjs` file.
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19. Save as an `.mjs` file.
 
 ## History signing helpers
 
@@ -148,9 +150,11 @@ Tested with SDK 4.0.33 on Node.js 22.23.3, offline, 2026-12-14. Save as an `.mjs
 | `legacyL2psHistoryAuthMessage` | function | `(address, timestamp) => string`. Returns `getL2PSHistory:<address>:<timestamp>`. The node build this page describes does not accept this form. |
 | `L2PS_HISTORY_AUTH_WINDOW_MS` | number | `300000` (5 minutes) |
 
-The node refuses a request whose timestamp is more than 5 minutes behind or 60 seconds ahead of its clock, with 401 `Request expired or invalid timestamp.` A page holds 100 entries by default and at most 1000.
+The node refuses a request whose timestamp is more than 5 minutes behind or 60 seconds ahead of its clock, with 401 `Request expired or invalid timestamp.` Use a subnet id of at most 128 characters. The default page limit is 100 entries and the maximum is 1000. The reply size limit can shorten a page (2 MiB for public callers and 12 MiB for trusted peers). While `hasMore` is true, use the reply's `nextOffset` as the next `offset`. SDK 4.0.34 passes this field through, but the `L2PSHistoryPage` type omits it. In TypeScript, check `"nextOffset" in page` and that the value is a number before using it.
 
-A node with `L2PS_HISTORY_REQUIRE_V2=true` accepts only a version 2 signature and answers 401 `This node requires a version 2 history signature.` SDK 4.0.33 does not build that signature. The default is `false`.
+Keep at most two history reads in flight per caller. If the node returns `result` 503 with `busy`, wait one second before retrying.
+
+A node with `L2PS_HISTORY_REQUIRE_V2=true` accepts only a version 2 signature and answers 401 `This node requires a version 2 history signature.` SDK 4.0.34 does not build that signature. The default is `false`.
 
 ## Namespaces
 

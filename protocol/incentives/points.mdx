@@ -4,15 +4,15 @@ description: "How accounts earn and lose incentive points, the point values, whe
 icon: "trophy"
 ---
 
-Read from `node/src/features/incentive/` and the GCR routines of a node build after `v1.0.0-rc.22`, and from `@kynesyslabs/demosdk@4.0.33`. Regenerate this page at each release.
+Read from `node/src/features/incentive/` and the GCR routines of `v1.0.0-rc.33`, and from `@kynesyslabs/demosdk@4.0.34`. Regenerate this page at each release.
 
-Points are a per-account tally. An account earns them by linking identities, through referrals, through a ZK attestation, and through campaign awards. Points are written while a block is applied, on every node. They are not DEM.
+Points are a per-account tally. An account earns them by linking identities, through referrals, through a ZK attestation, and through campaign awards. Each node records points as it processes a block. Identity link awards run after the block commits. They are not DEM.
 
 ## Point values
 
 | Action | Key | Points |
 | --- | --- | --- |
-| Link a Web3 wallet | `LINK_WEB3_WALLET` | 0.5 |
+| Link a Web3 wallet on an eligible mainnet | `LINK_WEB3_WALLET` | 0.5 |
 | Link X (Twitter) | `LINK_TWITTER` | 2 |
 | Link GitHub | `LINK_GITHUB` | 1 |
 | Link Telegram | `LINK_TELEGRAM` | 1 |
@@ -31,7 +31,7 @@ Points are a per-account tally. An account earns them by linking identities, thr
 
 Score tiers:
 
-| Nomis score (0 to 1, times 100) | Ethos score | Points |
+| Nomis score (0 to 1, times 100 and rounded to a whole number) | Ethos score | Points |
 | --- | --- | --- |
 | 80 or more | 2000 or more | 5 |
 | 60 to 79 | 1600 to 1999 | 4 |
@@ -45,6 +45,7 @@ Nomis and Ethos points are kept per chain.
 
 - **First link only.** An identity earns points only when no other account holds it. Under fork `identityCarryover` (block 0 on mainnet), an identity that came over at genesis earns no new points when it is linked again.
 - **Once per platform.** X, GitHub, Telegram, Discord, Human Passport and each Unstoppable Domains domain earn points once per account.
+- **Wallet network.** Only listed mainnets qualify for wallet points. You can link a wallet on a supported testnet without earning points. A Cosmos Hub address earns points only under `atom`, even if you also link it under `ibc`.
 - **X first.** Wallet, Nomis and Ethos points need a linked X account. Without one the identity is linked and no points are awarded.
 - **Telegram group.** On the Telegram bot-attestation path, points need the attestation to report membership of the required group. Without it the identity is linked and no points are awarded.
 - **Unlinking deducts.** Unlinking an identity removes the points it earned. No bucket goes below 0.
@@ -141,7 +142,7 @@ console.log("breakdown:", JSON.stringify(points.breakdown))
 console.log("referral code:", points.referralCode)
 ```
 
-Tested with: not run against a network. Read against `@kynesyslabs/demosdk@4.0.33` and a node build after `v1.0.0-rc.22`, 2026-12-14. `DEMOS_RPC`: see [Networks and endpoints](/concepts/networks-and-endpoints).
+Tested with: not run against a network. Read against `@kynesyslabs/demosdk@4.0.34` and `v1.0.0-rc.33`, 2026-12-19. `DEMOS_RPC`: see [Networks and endpoints](/concepts/networks-and-endpoints).
 
 ## Related pages
 

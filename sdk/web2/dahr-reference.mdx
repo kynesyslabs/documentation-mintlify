@@ -6,7 +6,7 @@ icon: "webhook"
 
 DAHR (Data Agnostic HTTPS Relay) lets a Demos node fetch an HTTP or HTTPS URL for you and record the request and a hash of the response in a `web2Request` transaction.
 
-This page describes `@kynesyslabs/demosdk` 4.0.33 and a node build after `v1.0.0-rc.22`. The samples are ES modules (`.mjs`) and take the RPC URL from `DEMOS_RPC` and a throwaway wallet's recovery phrase from `DEMOS_MNEMONIC`. For the RPC URL, see [Networks and endpoints](/concepts/networks-and-endpoints).
+This page describes `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33`. The samples are ES modules (`.mjs`) and take the RPC URL from `DEMOS_RPC` and a throwaway wallet's recovery phrase from `DEMOS_MNEMONIC`. Set `DEMOS_RPC` to the RPC URL of a trusted validator that serves Web2 requests. Use the same node to open and use the session. See [Networks and endpoints](/concepts/networks-and-endpoints).
 
 ## Overview
 
@@ -56,7 +56,8 @@ Each call does the following, in order:
 2. The node fetches the URL and returns the origin's status, headers, body and hashes.
 3. The SDK builds a `web2Request` transaction addressed to your own address, carrying the request and the result fields listed in [What goes on chain](#what-goes-on-chain).
 4. The SDK signs it, confirms it with the node and broadcasts it. The transaction uses one nonce and pays a fee in testnet DEM. See [Fees and units](/concepts/fees-and-units).
-5. If the broadcast is not accepted, `startProxy` throws. Otherwise it returns the origin response with `txHash`.
+5. The node checks the result against the response it fetched. It can reuse a matching session response once. Without one it can fetch again. Keep the session and broadcast on the same node.
+6. If the broadcast is not accepted, `startProxy` throws. Otherwise it returns the origin response with `txHash`.
 
 `txHash` comes from the confirm step. It does not prove that the transaction is in a block. Wait for inclusion with `getTransactionStatus` before you read the transaction (see [Check inclusion](#check-inclusion)).
 
@@ -93,12 +94,14 @@ interface IWeb2RequestOptions {
 
 | Field | Meaning |
 |---|---|
-| `headers` | Request headers sent to the origin. They are stored on chain in full. Credential headers are refused (see below). |
+| `headers` | Request headers recorded on chain. The relay filters them before forwarding. Credential headers are refused (see below). |
 | `payload` | The request body. A plain object is sent as canonical JSON: keys sorted, no spaces, string values in Unicode NFC. A string is sent as it is. A number, boolean or `null` is sent as JSON. For an object, number, boolean or `null`, the SDK sets `Content-Type: application/json` unless you set `Content-Type`. The node sends a body only for `POST`, `PUT` and `PATCH`. The body is not stored on chain. |
 | `authorization` | A raw token. The node sends it to the origin as `Authorization: Bearer <token>` and replaces any other `Authorization` header. Pass `abc123`, not `Bearer abc123`, which is sent as `Bearer Bearer abc123`. The token is not stored on chain. |
-| `nonce` | The nonce of the `web2Request` transaction. It must be a non-negative integer. When you leave it out, the SDK chooses the nonce. |
+| `nonce` | The nonce of the `web2Request` transaction. It must be a non-negative integer. When you leave it out, the SDK chooses the nonce. Send the next request from the same wallet only after the first request's transaction is included (about one block): a second request sent straight after the first was refused on a devnet with `Web2 broadcast was not accepted (400) ... Failed to add transaction to mempool`. |
 
 **Credentials.** Keep credentials out of request headers and URLs; use `authorization` for bearer tokens.
+
+The relay drops caller-supplied `Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding` and `Upgrade`. It sets its own `X-Demos-DAHR-Relay` header. Demos nodes refuse marked requests.
 
 **Returns: `IWeb2Result`**
 
@@ -218,17 +221,17 @@ The `web2Request` transaction is sent from your address to your address. Its dat
 | `web2Request.result.responseHeadersHash` | Hash of the response headers. |
 | `web2Request.result.requestHash` | Hash of the request body, when one was sent. |
 
-The response body (`data`) is not stored on chain. Everything else in this table is public.
+The SDK leaves the response body (`data`) out of the transaction. If a transaction includes a response body, admission requires a string whose UTF-8 bytes hash to `responseHash`. Everything else in this table is public.
 
 ## Hashes
 
-All three hashes are SHA-256, written as lower-case hex.
+All three hashes are SHA-256, written as lower-case hex. At broadcast the node checks the target URL, status, status text, response hashes, canonical headers and any request hash against its fetch. Other validators do not repeat the fetch. The record attests to what this node reports.
 
 - **`responseHash`**: over the UTF-8 bytes of the response body, read as a UTF-8 string. Unless you set an `Accept-Encoding` header, the node asks the origin for `Accept-Encoding: identity`.
 - **`responseHeadersHash`**: over a canonical string built from the response headers:
   1. Lower-case every header name.
   2. Leave out `date`, `set-cookie`, `connection`, `keep-alive`, `transfer-encoding`, `upgrade`, `proxy-authenticate`, `proxy-authorization`, `te`, `trailer`, `via`, `warning`, `server` and `content-length`, and any header without a value.
-  3. Join a header with several values using `", "`, and trim each value.
+  3. Join a header with several values using `", "`, and trim the joined value.
   4. Sort by name and write each header as `name:value`.
   5. Join the lines with `\n`.
 - **`requestHash`**: over the UTF-8 bytes of the body the node sent. It is present only for a `POST`, `PUT` or `PATCH` with a payload.
@@ -256,10 +259,12 @@ The node then:
 - refuses a URL longer than 4096 characters after this step (400);
 - refuses `localhost` and names ending in `.localhost` (400);
 - refuses an IP address that is not a public address, including private, link-local and loopback addresses (400);
-- refuses a host name that resolves to such an address;
+- refuses a host name that resolves to such an address and targets at known network node addresses;
 - does not follow redirects. A 3xx answer is refused with 502 unless `allowNonSuccessStatus` is `true`.
 
 ## Limits and sessions
+
+The complete `web2ProxyRequest` RPC body must fit in 64 KiB, including the JSON wrapper. Pass `options.headers` as an object with at most 128 entries, including any headers the SDK adds.
 
 These are the node defaults. A node operator can change them with the keys shown; see [Environment variables](/reference/environment-variables).
 
@@ -298,12 +303,13 @@ These are the node defaults. A node operator can change them with the keys shown
 | `Web2InvalidHeaderError` | `FORBIDDEN_HEADER` | `options.headers` holds a credential header (see **Credentials** under `startProxy`). |
 | `Error` | none | `payload` holds `undefined`, a function, a symbol, a `BigInt`, a circular reference or an object that is not a plain object. |
 
-**From the node.** When the fetch is not completed, `startProxy` throws an `Error` whose message holds the node's result code and its message.
+**From the node.** For an RPC refusal, `startProxy` reports the result code and message. A refusal at the HTTP layer can arrive as a transport error.
 
 | Result | When |
 |---|---|
-| 400 | The URL breaks a node rule above, or the session is unknown or expired. |
+| 400 | The URL breaks a node rule above, the request has too many headers, or the session is unknown or expired. |
 | 403 | The node has web2 turned off (`WEB2_ENABLED=false`). |
+| 413 | The RPC request is too large. The HTTP server can reject it before parsing the JSON. |
 | 429 | A fetch or session limit is reached. |
 | 502 | The origin answered outside 200-299 and `allowNonSuccessStatus` is not `true`. |
 | 500 | Any other failure. |

@@ -6,7 +6,7 @@ icon: "file-xmark"
 
 An `XMScript` lists the operations a Demos node runs on other chains for you. You send it as the data of a `crosschainOperation` transaction. For how XM works and which chains run which tasks, see [Cross-chain operations (XM)](/sdk/cross-chain/overview).
 
-Written from the `XMScript` type in `@kynesyslabs/demosdk` 4.0.33 and the node's checks at a build after `v1.0.0-rc.22`.
+Written from the `XMScript` type in `@kynesyslabs/demosdk` 4.0.34 and the node's checks at `v1.0.0-rc.33`.
 
 ## `XMScript`
 
@@ -16,8 +16,8 @@ import type { XMScript } from "@kynesyslabs/demosdk/types"
 
 | Field | Type | Rule |
 |---|---|---|
-| `operations` | object: operation name → `IOperation` | 1 to 32 entries. Each name is at most 128 characters. The node runs the operations in the key order of this object. |
-| `operations_order` | `string[]` | Required by the SDK type. The node checks it is a list of strings and does not read it otherwise. |
+| `operations` | object: operation name → `IOperation` | 1 to 32 entries. Each name is at most 128 UTF-16 code units. The node runs the operations in the key order of this object. |
+| `operations_order` | `string[]` | Required by the SDK type. If present, it must be a list of at most 32 strings. It does not set the execution order. |
 
 The node runs operations one after another and does not stop at a failure. The script is not atomic: an operation that already went out stays on its chain when a later one fails.
 
@@ -25,10 +25,10 @@ The node runs operations one after another and does not stop at a failure. The s
 
 | Field | Type | Rule |
 |---|---|---|
-| `chain` | string | A chain key the node knows: `egld`, `solana`, `ton`, `xrpl`, `ibc`, `atom`, `near`, `btc`, `aptos`, or an EVM name such as `eth`. Anything else is refused. |
-| `subchain` | string or integer | A non-empty string or an integer. See [Subchains](#subchains). |
+| `chain` | string | A chain key the node knows: `egld`, `solana`, `ton`, `xrpl`, `ibc`, `atom`, `near`, `btc`, `aptos`, or an EVM name such as `eth`. An unknown key is refused. |
+| `subchain` | string or integer | A non-empty string or a safe integer. See [Subchains](#subchains). |
 | `is_evm` | boolean | `true` for EVM chains. |
-| `rpc` | string or `null` | Ignored unless the node operator lists the host in `XM_RPC_ALLOWLIST`, which is empty by default. The node uses its own RPC URL for the chain. |
+| `rpc` | string or `null` | Reads use the node’s configured URL. For payments and writes that accept `rpc`, the operator must list the host in `XM_RPC_ALLOWLIST`, which is empty by default. |
 | `task.type` | string | `pay`, `contract_write`, `contract_read` or `balance_query`. |
 | `task.signedPayloads` | list | For `pay` and `contract_write`: exactly one signed transaction. On EVM chains and Aptos it is a hex string; on other chains a non-empty string or object, as the SDK chain class returns it. |
 | `task.params` | object or `null` | Depends on the task; see below. |
@@ -47,12 +47,23 @@ Sends one signed contract call. On EVM chains, `EVM.writeToContract` returns the
 
 Reads a contract and sends nothing signed. `signedPayloads` can be empty.
 
-- EVM: `params` is `{ address, abi, method, params }`. `method` must be a `view` or `pure` function in `abi`. `params` is a list or an object of arguments. The node reads through its own RPC URL only.
+- EVM: `params` is `{ address, abi, method, params }`. `method` must be a `view` or `pure` function in `abi`. `params` is a list or an object of arguments. Supply one value per input in ABI order. The node takes object values in key order. The node reads through its own RPC URL only.
 - Aptos: `params` is `{ moduleAddress, moduleName, functionName, args?, typeArguments? }`.
+
+All EVM and Aptos reads in one script share a budget of 32 KiB for ABI and argument data, 128 ABI entries and 256 KiB for RPC replies. Each Aptos view or balance query counts as one entry. Its module address, module name, function name, arguments and type arguments count toward the byte budget.
+
+Include only the ABI entries you need. The following limits apply to each read, even if the script has more budget left.
+
+| Read | Request | Reply |
+|---|---|---|
+| EVM | Up to 4 KiB per candidate function in the ABI and 16 KiB for the argument list | Up to 64 KiB of encoded return data |
+| Aptos view or balance query | Up to 64 KiB for the HTTP request body | Up to 64 KiB, with at most 16 levels of nesting, 1,024 containers and 4,096 JSON values including the root |
+
+The node also checks the work needed to decode a reply and the size of each result. A read that exceeds a limit fails. Check `results[name].error` for the reason. Long errors may be shortened.
 
 ### `balance_query`
 
-Aptos only. `params` is `{ address, coinType }`, for example `coinType: "0x1::aptos_coin::AptosCoin"`.
+Aptos only. `params` is `{ address, coinType }`. Use a `0x` address with 1 to 64 hex digits and a Move struct type such as `0x1::aptos_coin::AptosCoin`. The node checks the length, nesting and number of type arguments.
 
 ## Subchains
 
@@ -91,7 +102,9 @@ To run several operations in one script, merge the `operations` objects in the o
 
 ## Submit a script
 
-`prepareXMPayload(script, demos, { nonce? })` builds and signs the `crosschainOperation` transaction. Without `nonce`, the SDK picks the next nonce (by default the confirmed nonce + 1). A nonce you pass is used as given and must be above the confirmed nonce. Then confirm and broadcast. The node runs the script during the broadcast.
+`prepareXMPayload(script, demos, { nonce? })` builds and signs the `crosschainOperation` transaction. Without `nonce`, the SDK picks the next nonce (by default the confirmed nonce + 1). A nonce you pass is used as given and must be 1 to 16 above the confirmed nonce on the beta network. Then confirm and broadcast. The node runs the script during the broadcast.
+
+Set `DEMOS_RPC` to a [Demos validator RPC URL](/concepts/networks-and-endpoints) for broadcast. Use a throwaway Demos wallet funded with testnet DEM for the [transaction fee](/concepts/fees-and-units). Set `DEMOS_MNEMONIC` to its recovery phrase.
 
 ### Example: pay on Ethereum Sepolia
 
@@ -99,7 +112,8 @@ To run several operations in one script, merge the `operations` objects in the o
 import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
 import { EVM } from "@kynesyslabs/demosdk/xmcore"
 
-const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const rpc = process.env.DEMOS_RPC
+if (!rpc) throw new Error("Set DEMOS_RPC to a Demos validator RPC URL")
 
 const demos = new Demos()
 await demos.connect(rpc)
@@ -153,7 +167,7 @@ const result = await demos.run.xm.submit(script)
 console.log(result.broadcasted, result.hash, result.feeDem)
 ```
 
-SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 22, a node build after `v1.0.0-rc.22`, 2026-12-14. `prepareXMScript` ran offline. Signing on the other chain, confirm and broadcast were not run.
+SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 22, node `v1.0.0-rc.33`, 2026-12-19. A separate offline check ran `prepareXMScript` with a placeholder payload. Signing on the other chain, confirm and broadcast were not run.
 
 ## Read the result
 
@@ -176,10 +190,10 @@ for (const [name, outcome] of Object.entries(outcomes ?? {})) {
 ```
 
 - `ok`: a `pay` or `contract_write` returned a hash; a read returned its data.
-- `failed`: the operation did not go out, or its chain refused it. `results[name].error` says why.
+- `failed`: the node did not get a successful result. Check the target chain before you retry a payment or write. `results[name].error` says why.
 - `unknown`: the node submitted the transaction but cannot tell whether it landed. Look up `results[name].hash` on the target chain before you sign a new transaction.
 
-The node admits the Demos transaction unless every operation failed. Do not broadcast the same Demos transaction again to retry; sign a new one.
+A script with at least one `ok` or `unknown` outcome passes the XM check. If every operation fails, the node refuses the broadcast. Do not broadcast the same Demos transaction again to retry; sign a new one.
 
 ## Errors
 
@@ -189,7 +203,7 @@ At confirm, `demos.confirm` throws `[Confirm] Transaction is not valid: <message
 |---|---|
 | `XM script refused: operations must be an object of at most 32 entries` | `operations` is missing, not an object, or has more than 32 entries. |
 | `XM script has no operations` | `operations` is empty. |
-| `XM script operations_order is not a list of operation names` | `operations_order` is not a list of strings. |
+| `XM script operations_order is not a list of operation names` | `operations_order` is not a list of strings or has more than 32 entries. |
 | `XM script has an operation name over 128 characters` | A name is too long. |
 | `XM script operation "<name>" names an unknown chain` | `chain` is not a key the node knows, for example `tron`. |
 | `XM script operation "<name>" has no subchain` | `subchain` is empty or missing. |

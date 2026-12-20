@@ -12,7 +12,7 @@ The node does not migrate its database at start. If you start a release whose mi
 
 - **Install path.** A node installed as in [Install with Docker](/operators/install-docker): the signed release image under Docker Compose, one install per host, default container and volume names. Run every command from that checkout.
 - **Release values.** The release announcement gives you the new tag and the new release's `checksums.txt`.
-- **Same genesis.** This page covers a release on the same network genesis. The files in `mainnet/` (`genesis.json`, the snapshot and the two pins in `.env`) stay as they are.
+- **Same genesis.** This page covers a release on the same network genesis. The files in `mainnet/` (`genesis.json`, the snapshot and the two pins in `.env`) stay as they are. Before stopping the node, check that the published mainnet genesis declares all 62 forks, including `storageAclCap` and `tlsnRefusalAccounting`. A missing declaration stops boot. Do not edit the file. If the network reissued its genesis, follow [Join the network](/operators/join-network#after-the-genesis-is-reissued).
 - **Downtime.** The node is stopped while the migrations run.
 - **One validator at a time.** Upgrade one node, check it, then the next. Keep enough validators online to hold the quorum.
 - **Cost.** An upgrade sends no transaction and costs nothing.
@@ -55,13 +55,13 @@ The node does not migrate its database at start. If you start a release whose mi
 
   <Step title="Check the host, pull, and list pending migrations">
     ```bash
-    ./scripts/node-doctor --production --env-from compose &&
     docker compose pull node &&
+    ./scripts/node-doctor --production --env-from compose &&
     docker compose up -d --wait postgres &&
     docker compose run --rm --no-deps --name demos-migrate node bun run migration:show
     ```
 
-    `node-doctor` checks `.env` against the parameter sheet in the new checkout (`docs/mainnet/parameters.env`). Fix every `FAIL` before you go on. `migration:show` runs in a one-off container of the new image and changes nothing. In its output, `[X]` marks an applied migration and `[ ]` a pending one.
+    `node-doctor` checks `.env` against the parameter sheet in the new checkout (`docs/mainnet/parameters.env`). It also runs the genesis schedule check in the new image. Look for `PASS` on `genesis fork schedule`. Fix every `FAIL` before you go on. `migration:show` runs in a one-off container of the new image and changes nothing. In its output, `[X]` marks an applied migration and `[ ]` a pending one.
 
     The old node keeps running during this step.
   </Step>
@@ -77,7 +77,7 @@ The node does not migrate its database at start. If you start a release whose mi
   </Step>
 
   <Step title="Back up the database">
-    Do this when `migration:show` listed a `[ ]` line. All pending migrations run in one transaction, and the backup is the only way back after they succeed.
+    Do this when `migration:show` listed a `[ ]` line. The migration for TLSNotary proof hashes adds a stored column to `gcr_tlsnotary`. It runs even if you leave the notary profile off. All pending migrations run in one transaction, and the backup is the only way back after they succeed.
 
     ```bash
     mkdir -p ~/demos-backups && chmod 700 ~/demos-backups
@@ -150,7 +150,7 @@ curl -s http://localhost:53550/ -H 'Content-Type: application/json' \
   -d '{"method":"nodeCall","params":[{"message":"getLastBlockNumber","data":{}}]}'
 ```
 
-The port in these commands is your `RPC_PORT` (53550 by default). Only when every check passes, move on to the next validator.
+The port in these commands is your `RPC_PORT` (53550 by default). Before you upgrade another validator, check that this one has caught up to the network head and signed a block since the restart. Compare its height with another validator. Follow the signing check in `docs/runbooks/chain-halt-recovery.md` in your checkout. Look for the `identity` from `/info` in `validation_data.signatures` on a block made after the restart. A late signature can be absent from the stored block. If you see none, wait another 30 blocks and check again.
 
 ## If it fails
 
@@ -173,4 +173,4 @@ The full migration procedure, with a restore check into a scratch database, is i
 - [Boot refusals](/reference/boot-refusals)
 - [Validator seats](/operators/validator-seats)
 
-Written for a node build after `v1.0.0-rc.22` (2026-12-14).
+Written for node `v1.0.0-rc.33` (2026-12-19).

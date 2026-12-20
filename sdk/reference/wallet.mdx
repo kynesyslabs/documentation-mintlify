@@ -4,12 +4,12 @@ description: "Reference for `@kynesyslabs/demosdk/wallet`: the `Wallet` class, w
 icon: "wallet"
 ---
 
-Written from `src/wallet/` in `@kynesyslabs/demosdk` 4.0.33.
+Written from `src/wallet/` in `@kynesyslabs/demosdk` 4.0.34. Node behaviour is that of `v1.0.0-rc.33`.
 
 The wallet module keeps an ed25519 key pair under a name. It does not sign transactions. `transfer` signs with the wallet connected to the `Demos` instance you pass in. To create the wallet that signs your transactions, use `demos.connectWallet` with a recovery phrase: see [Wallets and keys](/sdk/wallets-and-keys).
 
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
 ## Import
@@ -107,7 +107,7 @@ Reads a key file written by `save` and sets the fields. `filename` is resolved f
 loadFromKey(privateKey: string): Promise<void>
 ```
 
-Sets the fields from a private key. Pass the key in the form of `ed25519_hex.privateKey`: `0x` and 128 hex digits. The method does not check the length or the prefix. Any other form gives a different key pair, with no error.
+Sets the fields from a private key. Pass the key in the form of `ed25519_hex.privateKey`: `0x` and 128 hex digits. After loading, compare `ed25519_hex.publicKey` with the address you expect.
 
 Example for `save`, `load` and `loadFromKey`. It writes `wallet.key` in the working directory.
 
@@ -188,14 +188,15 @@ broadcast(validityData: RPCResponseWithValidityData, demos: Demos): Promise<any>
 
 Returns `demos.broadcast(validityData)`. The broadcast is accepted only when `result` is `200`. Check it.
 
-Example for `transfer` and `broadcast`. It sends 1 DEM from the throwaway wallet in `DEMOS_MNEMONIC` to `DEMOS_TO` and prints the fee quote before it broadcasts.
+Set `DEMOS_RPC` to a [validator RPC URL](/concepts/networks-and-endpoints) for this example. Set `DEMOS_MNEMONIC` to a throwaway wallet’s recovery phrase and `DEMOS_TO` to the recipient’s address. This transfer spends 1 testnet DEM plus the fee. The example prints the node’s native send quote before broadcasting.
 
 ```js transfer.mjs
 import { Demos } from "@kynesyslabs/demosdk/websdk"
 import { Wallet } from "@kynesyslabs/demosdk/wallet"
 import { formatDem } from "@kynesyslabs/demosdk/utils"
 
-const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const rpc = process.env.DEMOS_RPC
+if (!rpc) throw new Error("Set DEMOS_RPC to a validator RPC URL")
 const to = process.env.DEMOS_TO // recipient: 0x and 64 hex digits
 const amountOs = 1_000_000_000n // 1 DEM
 
@@ -206,9 +207,9 @@ await demos.connectWallet(process.env.DEMOS_MNEMONIC) // this key signs
 const wallet = Wallet.default.getInstance("main")
 const validity = await wallet.transfer(to, amountOs, demos) // signs and quotes
 
-const fee = validity.response.data.transaction.content.transaction_fee
-const feeOs =
-    BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+const quote = validity.response.data.transaction.attrs?.total_fee
+if (quote === undefined) throw new Error("Missing native fee quote")
+const feeOs = BigInt(quote)
 console.log("amount:", amountOs, "OS =", formatDem(amountOs))
 console.log("fee:", feeOs, "OS =", formatDem(feeOs))
 
@@ -252,7 +253,7 @@ try {
 PASSKEY_UNSUPPORTED
 ```
 
-The `create`, `keys` and `passkey` examples were tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.20.0 and 22.23.3, without a network, 2026-12-14. Save each example as a `.mjs` file: they use top-level `await`.
+The `create`, `keys` and `passkey` examples were tested with `@kynesyslabs/demosdk` 4.0.34 on Node.js 22.23.3, without a network, 2026-12-19. Save each example as a `.mjs` file: they use top-level `await`.
 
 ## Related pages
 

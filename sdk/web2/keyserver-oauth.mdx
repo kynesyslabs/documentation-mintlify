@@ -10,18 +10,18 @@ The Key Server is a separate service with its own URL. A Demos node does not ser
 
 ## Before you start
 
-- **SDK:** `@kynesyslabs/demosdk@4.0.33`.
-- **Runtime:** Node.js. The sample was tested with Node.js 20 and 22 (Node.js 20.19.0 or later is required). The client uses the global `fetch`.
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`.
+- **Runtime:** Node.js 20.19.0 or later. The client uses the global `fetch`.
 - **Key Server URL:** the base URL of the Key Server you use. Its operator gives you this URL. The sample reads it from the environment variable `KEYSERVER_URL`.
-- **Node URL:** the base URL of one Demos node. The sample reads it from the environment variable `DEMOS_NODE_URL` and asks that node for its public key. Use one node's own URL, not a load balancer such as the OmniPoint RPC in [Networks and endpoints](/concepts/networks-and-endpoints): a load balancer can forward each request to a different node.
-- **Cost:** no transaction fee. The client sends no transaction and makes no call to a Demos node.
+- **Node URL:** the base URL of one Demos node. The sample reads it from the environment variable `DEMOS_NODE_URL` and asks that node for its public key. Use the [base URL of the node](/concepts/networks-and-endpoints) whose public key you want to pass to the Key Server.
+- **Cost.** The sample reads the node’s public key once. `KeyServerClient` then talks to the Key Server. Neither step sends a transaction or incurs a transaction fee.
 
 ## Steps
 
 <Steps>
   <Step title="Install the SDK">
     ```bash
-    npm install @kynesyslabs/demosdk@4.0.33
+    npm install @kynesyslabs/demosdk@4.0.34
     ```
   </Step>
   <Step title="Check the node's public key">
@@ -70,7 +70,7 @@ The Key Server is a separate service with its own URL. A Demos node does not ser
     }
     ```
 
-    Tested with `@kynesyslabs/demosdk` 4.0.33 on Node.js 20 and 22, against a local test server that answers like a Key Server and a node, 2026-12-14.
+    Written for `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33`.
   </Step>
   <Step title="Run it and sign in">
     Set `KEYSERVER_URL` and `DEMOS_NODE_URL` in your shell, then run:
@@ -127,7 +127,7 @@ You can call the steps one by one instead of `verifyOAuth`:
 
 ## If it fails
 
-Every error from the client is an `OAuthError` with a `code`, a `message`, and for some errors a `details` object (for example `url` and `status`).
+The client reports request and verification errors as an `OAuthError` with a `code`, a `message`, and for some errors a `details` object (for example `url` and `status`).
 
 These errors come from the client itself:
 

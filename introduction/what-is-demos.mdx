@@ -14,9 +14,9 @@ Besides DEM transfers, a Demos transaction can:
 - link other identities to your account;
 - move value inside a private subnet.
 
-You reach the network through a node's RPC. Most clients use the TypeScript SDK, `@kynesyslabs/demosdk`.
+You reach the network through a node's RPC. The TypeScript SDK is `@kynesyslabs/demosdk`.
 
-Checked against a node build after `v1.0.0-rc.22` and SDK `4.0.33` on 2026-12-14.
+Checked against node `v1.0.0-rc.33` and SDK `4.0.34` on 2026-12-19.
 
 ## Two code bases
 
@@ -32,7 +32,7 @@ A **validator** holds a validator seat. On mainnet, seats are backed by an NFT f
 For each block, the network draws a **committee** from the validators. The committee signs the block.
 
 - The committee size is the genesis field `shardSize`. It must be between 3 and 100.
-- `shardSize` is fixed in block 0. Governance cannot change it. A different value means a different genesis, so a different chain.
+- Block 0 sets `shardSize`. Governance cannot change it. A different value means a different genesis, so a different chain.
 - The mainnet genesis template sets `shardSize` to 10.
 - A block needs the votes of more than two thirds of a full committee: `floor(2 × shardSize / 3) + 1`. With `shardSize` 10, that is 7.
 
@@ -46,7 +46,7 @@ DEM is the unit you see in wallets. OS is the smallest unit. Amounts on the wire
 
 1 DEM = 1 000 000 000 OS.
 
-Fees are real charges, paid in DEM. Most transaction types pay one. What each type pays is on [Fees and units](/concepts/fees-and-units).
+Most transactions on the beta mainnet carry a fee in testnet DEM. What each type pays is on [Fees and units](/concepts/fees-and-units).
 
 ## What you can do on the network
 
@@ -57,9 +57,9 @@ Each item is a transaction type the node accepts. The full list is in [Transacti
 | [Send DEM](/sdk/transactions/send) | `native` | Moves DEM from your address to another address. |
 | [Cross-chain operations (XM)](/sdk/cross-chain/overview) | `crosschainOperation` | Carries operations on other chains: `pay`, `contract_read`, `contract_write` and `balance_query`. The node runs them on those chains. |
 | [Web2 relay (DAHR)](/sdk/web2/dahr-reference) | `web2Request` | A node fetches an HTTPS URL for you. It returns the response with hashes of its body and headers. The SDK records the request in a transaction. |
-| [TLSNotary](/sdk/web2/tlsnotary/overview) | `native` (operations `tlsn_request`, `tlsn_store`) | Requests a TLSNotary attestation of an HTTPS response and stores the proof on chain. SDK 4.0.33 pins no mainnet notary, so `createTLSNotary` throws on mainnet before it sends anything. |
+| [TLSNotary](/sdk/web2/tlsnotary/overview) | `native` (operations `tlsn_request`, `tlsn_store`) | Requests a TLSNotary attestation of an HTTPS response and stores the proof on chain. SDK 4.0.34 pins no mainnet notary. On mainnet `createTLSNotary` reads the network settings and throws before submitting a transaction. |
 | [Identities](/sdk/identities/overview) | `identity` | Links other accounts and keys to your address: web2 accounts, addresses on other chains, post-quantum keys, Unstoppable Domains, reputation scores (Nomis, Ethos, Human Passport) and zero-knowledge attestations. |
-| [Storage programs](/sdk/storage-programs/overview) | `storageProgram` | Stores JSON or binary data at its own address, up to 1 048 576 bytes. |
+| [Storage programs](/sdk/storage-programs/overview) | `storageProgram` | Stores JSON or binary data at its own address. Data and metadata together can use up to 1 048 576 bytes. |
 | [L2PS subnets](/sdk/l2ps) | `l2psEncryptedTx` | Members of a subnet exchange encrypted transactions. Transfers settle on the main chain in batches, each with a proof (fork `l2psSettlement`, block 0 on mainnet). |
 
 ## What is not active on mainnet

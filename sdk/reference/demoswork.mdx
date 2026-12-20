@@ -1,18 +1,18 @@
 ---
 title: "DemosWork subpath"
-description: "Values exported by @kynesyslabs/demosdk/demoswork in SDK 4.0.33: DemosWork, operations, work steps and the payload builder."
+description: "Values exported by @kynesyslabs/demosdk/demoswork in SDK 4.0.34: DemosWork, operations, work steps and the payload builder."
 icon: "gears"
 ---
 
-Generated from the `@kynesyslabs/demosdk` 4.0.33 exports map and `src/demoswork/` in the SDK source. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+Generated from the `@kynesyslabs/demosdk` 4.0.34 exports map and `src/demoswork/` in the SDK source. Node behaviour is that of `v1.0.0-rc.33`.
 
 ```typescript
 import { DemosWork, BaseOperation, prepareWeb2Step } from "@kynesyslabs/demosdk/demoswork"
 ```
 
-The subpath exports 14 values. A DemosWork script is a set of operations, each made of work steps. The script travels in a `demoswork` transaction and the node runs it. For a guide, see [DemosWork](/sdk/demoswork/overview).
+The subpath exports 14 values. A DemosWork script is a set of operations, each made of work steps. The script travels in a `demoswork` transaction. The separate `atomicWork` fork has no activation height at mainnet genesis. For a guide, see [DemosWork](/sdk/demoswork/overview).
 
-At this build the node refuses a script built with `@kynesyslabs/demosdk@4.0.33` at broadcast, because `DemosWork.toJSON()` leaves out the step `id` and `output` that the node requires. See the status box on [DemosWork](/sdk/demoswork/overview).
+For each step a base operation lists, the node requires an `id` and an `output` object on the serialized step. In SDK 4.0.34, `DemosWork.toJSON()` drops the step’s `id` and omits its `output` getter. The node refuses such a script at broadcast with `DemosWork script refused: a step lacks its id or its output object`. See the status box on [DemosWork](/sdk/demoswork/overview).
 
 Everything in a DemosWork script is public once it is in a transaction: step URLs, headers and payloads included. Do not put secrets in a step.
 
@@ -86,13 +86,15 @@ const script = work.toJSON()
 const [op] = Object.values(script.operations)
 console.log(Array.isArray(script.operationOrder)) // true
 console.log(op.operationType, op.id.length) // base 1
+const wireStep = script.steps[op.id[0]]
+console.log(Object.hasOwn(wireStep, "id"), Object.hasOwn(wireStep, "output")) // false false
 
 // fromJSON accepts the array form back.
 const copy = new DemosWork().fromJSON(script)
 console.log(copy.script.operationOrder instanceof Set) // true
 ```
 
-Tested with SDK 4.0.33 on Node.js 22.23.3, offline, 2026-12-14. Save as an `.mjs` file. It builds a script and sends nothing.
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19. Save as an `.mjs` file. It builds a script and sends nothing.
 
 ## Related pages
 

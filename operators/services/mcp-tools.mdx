@@ -40,22 +40,21 @@ Notes on the fields:
 - `height` is the number of the last block, the same value as `number` from `get_last_block`.
 - `isConnected` is always `true`: the tool lists the peers in the node's peer list that have an identity, and does not test the connection. `get_peer_count` counts the same peers.
 - `proposer` is a string.
-- `rpcFee` is the node's `RPC_FEE_PERCENT` setting.
+- `rpcFee` is the RPC fee in DEM. Its initial value comes from `RPC_FEE`.
 - `tools/list` describes each tool's input as JSON Schema. The tools without input have an object schema with no properties.
 
 The same data is on the node's public RPC port: blocks through the node calls `getLastBlock`, `getBlockByNumber` and `getLastBlockNumber` (see [Node calls](/reference/node-calls)), and the node's key, connection string and peers through `GET /publickey`, `GET /connectionstring` and `GET /peerlist` (see [HTTP endpoints](/reference/http-endpoints)).
 
 ## Errors
 
-A failed call comes back as a JSON-RPC error with code `-32603`.
+The server reports these errors when a tool call fails.
 
 | Case | Error message |
 |---|---|
+| The node cannot serve a block read right now or the reply is too large (`get_last_block` or `get_block_by_number`) | `Tool execution failed: Block read busy` |
 | The block does not exist (`get_block_by_number`) | `Tool execution failed: Failed to get block <blockNumber>` |
 | The input does not match the schema, for example a negative or missing `blockNumber` | `Tool execution failed: ` followed by the validation details |
 | A tool name the server does not serve | `Tool '<name>' not found` |
-
-The MCP TypeScript SDK client throws these as an `McpError` whose message starts with `MCP error -32603: `.
 
 ## Server status
 
@@ -105,9 +104,9 @@ Read the node log with `docker compose logs node`. Run the `curl` checks from in
 | Log line with `[PORT] mcp drifted from <requested> to <port>` | The requested port was taken inside the container. | Connect to the `port` shown in `GET /health/subsystems`, or set a free `RPC_MCP_PORT`. |
 | Changing `MCP_SERVER_PORT` has no effect | Docker Compose does not pass `MCP_SERVER_PORT` to the container. | Set `RPC_MCP_PORT` in `.env` and recreate the node container. |
 | Connection refused on port `3001` from the host or another machine | Compose does not publish the MCP port, and the server listens on `localhost` inside the container. | Connect from inside the container with `docker compose exec node`. Do not publish the port or open a firewall port for it. |
-| `POST /message` answers `401` with `{"error":"Invalid or missing sessionId"}` | The `sessionId` is missing, or its SSE stream is closed. | Open `GET /sse`, keep it open, and post to the exact path from its `endpoint` event. |
+| `POST /message` answers `401` with `{"error":"Invalid or missing sessionId"}` | The `sessionId` is missing, or its SSE stream is closed. | Open `GET /sse`, keep it open, and post to `/message` with that session’s `sessionId` query parameter. |
 | With `docker-compose.proxy.yml`, the node exits at boot with `[PROXY] Proxy mode is enabled but MCP_BASIC_AUTH_HASH is unset or still the placeholder, so the proxy would reject every caller.` | `MCP_ENABLED=true` in proxy mode needs a real bcrypt hash. | Set `MCP_BASIC_AUTH_HASH` to a hash from `caddy hash-password`, or set `PROXY_ALLOW_PLACEHOLDER_AUTH=true` to keep the route closed. See [Reverse proxy](/operators/services/reverse-proxy). |
-| The proxy's `/mcp/` route answers `502` | The proxy cannot reach a server that listens on `localhost` inside the node container. | Use `docker compose exec node` instead. The MCP server has no remote access. |
+| The proxy’s `/mcp/` route cannot reach MCP | The proxy cannot reach a server that listens on `localhost` inside the node container. | Use `docker compose exec node` instead. The MCP server has no remote access. |
 
 ## Related pages
 

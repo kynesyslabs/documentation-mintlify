@@ -12,7 +12,7 @@ On mainnet, L2PS is on and settlement is the only way a private transfer moves v
 
 The SDK and the node handle a transfer like this:
 
-- The receiver, the amount and the fee are inside the ciphertext. Outside it they appear only as a Poseidon commitment.
+- The receiver, the amount and the fee are inside the ciphertext. The settlement batch publishes a Poseidon commitment, the signer, the nonce and the fee. It also shows each account’s net balance change.
 - The outer transaction is public. It names you as the sender: `from`, `from_ed25519_address` and `to` are all your address. It also carries the subnet uid, your L2PS nonce and the ciphertext.
 - The SDK pads the plaintext with spaces to a multiple of 1024 bytes before it encrypts it, so the ciphertext length does not show the length of the amount.
 - When a batch settles, the L1 balance of each account in it changes. L1 balances are public.
@@ -20,11 +20,11 @@ The SDK and the node handle a transfer like this:
 
 ## Before you start
 
-- SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 20.19.0 or later.
+- SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 20.19.0 or later. This guide covers node `v1.0.0-rc.33`.
 - A wallet loaded with `connectWallet(mnemonic)`. Settlement needs an ed25519 wallet, which is the default.
-- The subnet's uid, its key (64 hex characters) and its IV (hex). The subnet's operator gives them to you. Anyone with the key can read the subnet's transfers, so keep it out of your code and your logs.
-- The RPC URL of a node that is a member of the subnet. Other nodes cannot decrypt the transfer and refuse it.
-- An L1 balance that covers the amount and the fee of every transfer you have waiting to settle, in all subnets. Each transfer pays a settlement fee of at least the native transfer fee. With the mainnet rules that is 2 DEM per transfer, in testnet DEM. See [Fees and units](/concepts/fees-and-units).
+- The subnet's uid (1–128 letters, digits, underscores or hyphens, all ASCII), its key (64 hex characters) and its IV (hex). The subnet's operator gives them to you. Anyone with the key can read the subnet's transfers, so keep it out of your code and your logs.
+- Set `DEMOS_RPC` to the RPC URL of a subnet member that is also a staked validator. The member decrypts your transfer and signs the settlement batch with its node key. The network checks the signer against the validators staked at the chain tip.
+- An L1 balance that covers the amount and the fee of every transfer you have waiting to settle, in all subnets. Each transfer pays a settlement fee of at least the native transfer fee. With the mainnet defaults the minimum is 2 testnet DEM per transfer. See [Fees and units](/concepts/fees-and-units).
 
 ## Send a transfer
 
@@ -55,7 +55,7 @@ The SDK and the node handle a transfer like this:
     import { L2PS, buildSettledL2PSTransfer } from "@kynesyslabs/demosdk/l2ps"
     import { Demos } from "@kynesyslabs/demosdk/websdk"
 
-    const rpc = process.env.DEMOS_RPC // a node that is a member of the subnet
+    const rpc = process.env.DEMOS_RPC // a staked validator in the subnet
     const mnemonic = process.env.DEMOS_MNEMONIC
     const to = process.env.DEMOS_TO
     const uid = process.env.L2PS_UID
@@ -111,7 +111,7 @@ The SDK and the node handle a transfer like this:
     ```typescript
     import { Demos } from "@kynesyslabs/demosdk/websdk"
 
-    const rpc = process.env.DEMOS_RPC // a node that is a member of the subnet
+    const rpc = process.env.DEMOS_RPC // a staked validator in the subnet
     const mnemonic = process.env.DEMOS_MNEMONIC
     const uid = process.env.L2PS_UID
     if (!rpc || !mnemonic || !uid) throw new Error("Set DEMOS_RPC, DEMOS_MNEMONIC and L2PS_UID")
@@ -143,7 +143,7 @@ The SDK and the node handle a transfer like this:
 | `l2psUid` | required | The subnet uid. |
 | `fee` | the fee the SDK puts on a native send for the connected node | OS. A lower fee throws, because settlement would refuse it. |
 | `nonce` | your next L2PS nonce in this subnet | See [Nonces](#nonces). |
-| `chainId` |  | The chain id for the transfer. |
+| `chainId` | the connected network’s chain id | The chain id for the transfer. |
 | `settle` | `true` | `false` builds the old transfer format, for networks without `l2psSettlement`. Mainnet refuses it. |
 | `innerSignatureDomain` | `"l2ps"` on mainnet | `"l2ps"` signs the transfer under `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>`, valid only in this subnet. `"l1"` signs it like an L1 transaction. |
 
@@ -155,18 +155,21 @@ Private transfers use an L2PS nonce for each subnet, separate from your L1 nonce
 
 - `await demos.getL2PSNonce(address, l2psUid)` returns the nonce of your last settled transfer in that subnet, or 0. Your next transfer uses that value plus 1. Any node can answer it.
 - The nonce moves when the transfer's batch settles, not when a member accepts the transfer.
-- A member accepts a transfer whose nonce is above your settled L2PS nonce and at most 18 above it.
+- A member can queue transfers up to 18 nonces ahead of your settled L2PS nonce. Settlement takes the next nonce for each sender in that subnet, in order. If you skip a nonce, later transfers wait.
 - With `demos.enableAutoNonce()`, `buildSettledL2PSTransfer` counts L2PS nonces itself, per subnet. After a refusal, call `demos.resetNonce(address, l2psUid)`.
 
 ## Batches and fees
 
-- A batch proof holds up to 9 transfers. A block holds up to 20 settlement batches.
+- A batch proof holds up to 9 transfers. A block holds up to 20 settlement batches. The node checks that balances cover batch fees and the transfers together.
 - Each transfer pays its own settlement fee, from your L1 balance, when its batch settles. The default is the native transfer fee.
 
 ## If it fails
 
 The node refuses a transfer when:
 
+- the outer type or `data[0]` is not `l2psEncryptedTx`, or the envelope lacks a per-call nonce.
+- the JSON for `data[1]` exceeds 65,536 characters or the outer transaction is too large for a settlement batch.
+- the node cannot open the envelope, match the inner content to `original_hash` or verify the sender's inner signature.
 - it has no `data[1].settlement`. The message starts `old-format L2PS transfer: the l2psSettlement fork requires data[1].settlement { fee, salt, commitment, signature }`. Build it with `buildSettledL2PSTransfer`.
 - the settlement signature does not verify for the sender;
 - its fee is below the native transfer fee;
@@ -174,6 +177,8 @@ The node refuses a transfer when:
 - its nonce is more than 18 above your settled L2PS nonce;
 - your L1 balance does not cover it together with your other transfers waiting to settle;
 - the node is not a member of the subnet.
+
+If the verification pool is busy or does not answer, the member keeps queued transfers for another check. Check your history before you resubmit.
 
 The SDK throws before it signs anything when the wallet is not ed25519 (`L2PS settlement needs an ed25519 wallet`), when `amount` is not an OS `bigint`, or when the chain id does not match the one you pinned at `connect`.
 
@@ -203,7 +208,7 @@ The wrapper's `data` is `["l2psEncryptedTx", payload]`, where `payload` has:
 | `original_hash` | The hash of the inner transaction. |
 | `nonce` | The 12-byte AES-GCM nonce, base64. It is new for every call and is also bound into the tag. |
 
-Payloads that older SDKs wrote have no `nonce`. For those, `decryptTx` uses the IV you passed to `L2PS.create`. New payloads do not use the IV.
+Payloads that older SDKs wrote have no `nonce`. The SDK can still read them with the IV you passed to `L2PS.create`. Use a fresh envelope for submission. New payloads do not use the IV.
 
 To encrypt other data with the subnet key, use `subnet.encryptBytes(bytes)` and `subnet.decryptBytes(payload)`. The payload has `l2ps_uid`, `ciphertext`, `tag` and `nonce`.
 
@@ -214,15 +219,16 @@ Use `getId()` to read an instance's id. `L2PS.getInstance(id)`, `L2PS.hasInstanc
 `demos.getL2PSHistory(l2psUid, { limit, offset, since })` returns your transfers in a subnet, newest first.
 
 - It reads only the connected wallet's history. Passing another `address` throws.
-- The request carries your signature over `getL2PSHistory:<l2psUid>:<address>:<timestamp>`. The node accepts it for 5 minutes from `timestamp`, so a computer whose clock is off by more gets a 401.
+- The request carries your signature over `getL2PSHistory:<l2psUid>:<address>:<timestamp>`. The SDK sends a decimal millisecond timestamp. The node rejects a malformed timestamp with 400. A timestamp more than 5 minutes old or more than 1 minute ahead of the node clock gives a 401.
 - `limit` defaults to 100; the node caps it at 1000. `since` returns only transfers newer than that millisecond timestamp.
-- Ask a node that is a member of the subnet. It answers from its own copy.
+- Ask a member node that accepts the SDK’s signature. A node with `L2PS_HISTORY_REQUIRE_V2=true` requires a version 2 signature bound to its host. SDK 4.0.34 sends an unversioned request, so that node returns 401.
+- Request one page at a time. The node budgets 2 MiB per public reply and 12 MiB for trusted peers. A busy node can return 503. Wait before you retry.
 
-Each entry has `hash`, `encrypted_hash`, `l1_batch_hash`, `l1_block_number`, `type`, `from`, `to`, `amount` (OS), `status`, `timestamp` and `execution_message`. The page has `count` and `hasMore`.
+Each entry has `hash`, `encrypted_hash`, `l1_batch_hash`, `l1_block_number`, `type`, `from`, `to`, `amount` (OS), `status`, `timestamp` and `execution_message`. Check `hasMore` even when `count` is below `limit`. When `hasMore` is true, use the reply’s `nextOffset` as the next `offset`. It counts rows the node visited, including any it could not return. The SDK passes this field through but does not declare it on `L2PSHistoryPage`.
 
 ## For node operators
 
-A node that has joined a subnet refuses to start when its settlement prover does not start. See [Set up an L2PS subnet and the ZK keys](/operators/services/l2ps-and-zk).
+When settlement is scheduled, a node that has joined a subnet refuses to start when its settlement prover does not start. See [Set up an L2PS subnet and the ZK keys](/operators/services/l2ps-and-zk).
 
 ## Related pages
 

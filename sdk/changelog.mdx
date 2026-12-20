@@ -4,34 +4,34 @@ description: "Which @kynesyslabs/demosdk version to install, how to pin it, what
 icon: "clock-rotate-left"
 ---
 
-These docs are written for and tested with `@kynesyslabs/demosdk` **4.0.33**, published on npm on 2026-12-14. It is the version the npm `latest` tag points to on that date.
+These docs are written for `@kynesyslabs/demosdk` **4.0.34**, published on npm on 2026-12-17. This is the npm `latest` release on 2026-12-19.
 
 This page lists published npm releases only. Dates are the npm publish dates (UTC).
 
 ## Install and pin the version
 
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
-4.0.33 needs Node.js 20.19.0 or later.
+4.0.34 needs Node.js 20.19.0 or later.
 
-Pin an exact version (`4.0.33`) or a caret range (`^4.0.33`). The registry also holds version `6.0.1`, an older build published on 2025-08-11. It is not a newer SDK, but it matches open ranges such as `>=4` or `*`. A caret range on 4 stops below 5.0.0, so it never matches 6.0.1.
+Pin an exact version (`4.0.34`) or a caret range (`^4.0.34`). The registry also holds version `6.0.1`, an older build published on 2025-08-11. It is not a newer SDK, but it matches open ranges such as `>=4` or `*`. A caret range on 4 stops below 5.0.0, so it never matches 6.0.1.
 
 ## Node compatibility
 
-The node refuses a transaction whose content has no signed `reference_block`, with the message `content.reference_block is missing or not a block height; sign the transaction again`. `sign()` sets that field from 4.0.24 on. Versions 4.0.23 and earlier do not set it, so transactions they sign are refused. Use 4.0.33.
+The node refuses a transaction whose content has no signed `reference_block`, with the message `content.reference_block is missing or not a block height; sign the transaction again`. `sign()` sets that field from 4.0.24 on. Versions 4.0.23 and earlier do not set it, so transactions they sign are refused. Use 4.0.34.
 
 The node's own code depends on SDK 4.0.24. That pin is for the node; it does not set the version your application uses.
 
 ## Upgrade from 3.x to 4.x
 
-1. Install 4.0.33 and run on Node.js 20.19.0 or later.
+1. Install 4.0.34 and run on Node.js 20.19.0 or later.
 2. Call `await demos.connect(rpcUrl)` before you sign. `sign()`, `pay()` and `transfer()` read the chain height and the network rules from the node. If the node does not answer, they throw `NetworkInfoUnavailableError` and sign nothing.
 3. Handle `NetworkFeeUnavailableError`. On a network where the fork `gasFeeSeparation` is active (from block 0 on mainnet), `sign()` throws it when it cannot read the node's fee parameters, instead of using a fee of its own.
-4. Pass recovery phrases exactly as written. `connectWallet(phrase)` throws an error that starts with `Invalid recovery phrase` when the string is not a valid English BIP-39 phrase: for example a misspelt word, a capitalised word or a bad checksum. If a wallet was opened with such a phrase on SDK 4.0.21 or earlier, follow the upgrade note in the [SDK changelog at 4.0.33](https://github.com/kynesyslabs/sdks/blob/e14e3d1b2ca79f2488923f98533276823926e065/CHANGELOG.md).
+4. Pass recovery phrases exactly as written. `connectWallet(phrase)` throws an error that starts with `Invalid recovery phrase` when the string is not a valid English BIP-39 phrase: for example a misspelt word, a capitalised word or a bad checksum. If a wallet was opened with such a phrase on SDK 4.0.21 or earlier, follow the upgrade note in the [SDK changelog at 4.0.34](https://github.com/kynesyslabs/sdks/blob/9bdbcaa20340cabc1a7f2acf93a5788151b63207/CHANGELOG.md).
 5. Replace `DemosTransactions.sign(tx, keypair)` with `demos.sign(tx)`. The static form is deprecated and throws `sign: options.referenceBlock must be the current chain height` unless you pass `options.referenceBlock`.
-6. Prefer `bigint` amounts in OS. `transfer(to, 1_000_000_000n)` sends 1 DEM. A `number` is still accepted and read as DEM: `transfer(to, 1)` also sends 1 DEM. See [Fees and units](/concepts/fees-and-units).
+6. Prefer `bigint` amounts in OS. `transfer(to, 1_000_000_000n)` builds and signs a transfer of 1 DEM. A `number` is still accepted and read as DEM: `transfer(to, 1)` also builds and signs a transfer of 1 DEM. See [Fees and units](/concepts/fees-and-units).
 7. If you build `TxFee` objects by hand, add the `rpc_address` field (`string | null`), added in 4.0.0.
 8. For validators: the exit transaction is `DemosTransactions.validatorExit`. `DemosTransactions.claimUnstakedAmount` is in no 3.x or 4.x release. `DemosTransactions.stake` takes a fourth argument, `options`, with an `nft` field for the NFT seat proof. See [Validator seats](/operators/validator-seats).
 
@@ -54,11 +54,15 @@ try {
 
 It prints `true` (and a warning on stderr). Save it as `.mjs`; it uses top-level `await`.
 
-Tested with SDK 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.
+Written for SDK 4.0.34. This example was not run.
 
 ## Changes in 4.0.x
 
 Only changes checked against the published source of each release are listed. Releases not listed below have no entry here.
+
+### 4.0.34 (2026-12-17)
+
+- TLSNotary sends `Connection: close` and checks the requested reveal ranges before notarising a response.
 
 ### 4.0.30 (2026-12-10)
 
@@ -120,6 +124,7 @@ Only changes checked against the published source of each release are listed. Re
 
 | Version | Published |
 | --- | --- |
+| 4.0.34 | 2026-12-17 |
 | 4.0.33 | 2026-12-14 |
 | 4.0.32 | 2026-12-11 |
 | 4.0.31 | 2026-12-10 |
@@ -159,7 +164,7 @@ Versions 3.0.0, 3.0.0-rc.1 and 4.0.1 were never published. 3.1.0 is the first 3.
 
 ## Earlier releases
 
-Releases 2.10.0 (2026-02-10) to 2.12.2 (2026-05-06) and older are on npm, but their APIs differ from 4.x and these docs do not cover them. Upgrade to 4.0.33 with the steps above.
+Releases 2.10.0 (2026-02-10) to 2.12.2 (2026-05-06) and older are on npm, but their APIs differ from 4.x and these docs do not cover them. Upgrade to 4.0.34 with the steps above.
 
 ## Related pages
 

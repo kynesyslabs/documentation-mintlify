@@ -4,12 +4,12 @@ description: "A DemosWork script is one transaction that holds operations and st
 icon: "puzzle-piece"
 ---
 
-A DemosWork script is one transaction of type `demoswork`. Its data holds a `DemoScript`: a list of operations, and the steps those operations run. A step is one action in one context: `xm` (cross-chain), `web2` or `native`. The node you broadcast to runs the script when it receives the broadcast.
+A DemosWork script is one transaction of type `demoswork`. Its data holds a `DemoScript`: a list of operations, and the steps those operations run. A step is one action in one context: `xm` (cross-chain), `web2` or `native`. The node you broadcast to runs the script if it passes the broadcast checks.
 
 <Warning>
-  **What runs at this build.** The node runs `base` operations only. It fails every `conditional` operation. A script built with `@kynesyslabs/demosdk@4.0.33` is refused at broadcast, because `DemosWork.toJSON()` leaves out the step `id` and `output` that the node requires. The refusal is `DemosWork script refused: a step lacks its id or its output object`.
+  **What runs at this build.** The node runs `base` operations only. It fails every `conditional` operation. A script with base steps built by `@kynesyslabs/demosdk@4.0.34` is refused at broadcast, because `DemosWork.toJSON()` leaves out the step `id` and `output` that the node requires. The refusal is `DemosWork script refused: a step lacks its id or its output object`.
 
-  Written for `@kynesyslabs/demosdk` 4.0.33 and a node build after `v1.0.0-rc.22`.
+  Written for `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33`.
 </Warning>
 
 ## How a script is built
@@ -25,17 +25,17 @@ A DemosWork script is one transaction of type `demoswork`. Its data holds a `Dem
 Import the classes from `@kynesyslabs/demosdk/demoswork`. Install the pinned SDK:
 
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
-Do not install the `demoswork` dist-tag of the package. It points to version 1.1.8, not to 4.0.33.
+Do not install the `demoswork` dist-tag of the package. It points to version 1.1.8, not to 4.0.34.
 
 ## What the node does with a script
 
 1. `confirm` checks the cross-chain steps of the script. It does not check the limits below.
 2. `broadcast` checks the limits below. A script that fails a limit is refused before any step runs, with error `DEMOSWORK_SCRIPT_REFUSED` and the message text.
 3. The node runs the operations in `operationOrder`, one after the other.
-4. A `base` operation runs its steps in the order of its step list. When a step fails, that operation stops. The next operation still runs. The node does not roll back steps that already ran.
+4. A `base` operation runs its steps in the order of its step list. When a step fails, that operation stops. The next operation still runs. The node does not roll back steps that already ran. The separate `atomicWork` fork is not active on mainnet.
 5. The reply carries the compiled script and one result per operation (`operationsResults`), with the error text of each failed operation.
 
 A step that fails does not refuse the transaction. The run is recorded, and the failure is in the reply. Check `operationsResults` after every broadcast.
@@ -49,7 +49,7 @@ The node reads four step contexts: `xm`, `web2`, `native` and `l2ps`. The SDK ha
 | `operationOrder` lists distinct operation names. | `DemosWork script refused: operationOrder must list distinct operation names` |
 | Every name in `operationOrder` is an operation the script defines. | `DemosWork script refused: operationOrder names an operation the script does not define` |
 | The step list of a `base` operation is an array of distinct step ids, and a step is listed by at most one `base` operation. | `DemosWork script refused: operation step list missing or not distinct` |
-| At most 64 step runs over all operations. A script with 64 runs is accepted; 65 is refused. | `DemosWork script refused: more than 64 step runs` |
+| At most 64 step runs over all operations. | `DemosWork script refused: more than 64 step runs` |
 | Every listed step id is a step the script defines. A `base` operation lists steps, not other operations. | `DemosWork script refused: an operation names a step the script does not define` |
 | Every listed step has a string `id` and an `output` object. | `DemosWork script refused: a step lacks its id or its output object` |
 
@@ -61,7 +61,7 @@ For fees and units, see [Fees and units](/concepts/fees-and-units).
 
 ## What it does not do
 
-- **Conditional operations do not run.** The SDK builds `if`, `then` and `else`. The node fails each `conditional` operation with `Conditional operations are not implemented yet`. The other operations in the script still run.
+- **Conditional operations do not run.** The SDK builds `if`, `then` and `else`. The node fails each `conditional` operation with `Conditional operations are not implemented yet (operation: <id>)`. The other operations in the script still run.
 - **`critical` and `depends_on` have no effect.** The SDK has both fields on steps and operations. The node does not read them. A `base` operation stops at its first failed step whatever their values.
 - **A `base` operation cannot hold another operation.** Only step ids are accepted in its step list.
 - **It does not keep anything secret.** The whole script is stored on chain as you signed it. Do not put tokens, keys or passwords in a step. A `web2` step that carries a credential header (for example `authorization`, `cookie` or `x-api-key`) is refused with `WEB2_CREDENTIALS_IN_TX`.
@@ -72,7 +72,7 @@ A node operator can turn DemosWork off with `DEMOSWORK_ENABLED=false`. The defau
 
 When the node you use has it off:
 
-- `confirm` answers with `valid: false` and the message `[Tx Validation] [FEATURE DISABLED] DemosWork scripts are disabled on this node (DEMOSWORK_ENABLED=false)`.
+- The node answers `confirm` with `valid: false`. The SDK throws an error that includes `[Tx Validation] [FEATURE DISABLED] DemosWork scripts are disabled on this node (DEMOSWORK_ENABLED=false)`.
 - `broadcast` refuses the transaction with error `FEATURE_DISABLED` and the message `DemosWork scripts are disabled on this node (DEMOSWORK_ENABLED=false)`.
 
 The switches `XM_ENABLED` and `WEB2_ENABLED` also apply to the `xm` and `web2` steps of a script. When one is off, `confirm` refuses the script with that switch's message, and a step of that kind fails if it is reached.

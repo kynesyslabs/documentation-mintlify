@@ -4,18 +4,18 @@ description: "Read storage programs with the SDK: public reads, signed reads for
 icon: "server"
 ---
 
-Reads of storage programs are node calls. A read sends no transaction and pays no fee. This page shows how to read one program, list and search programs, read single fields, and get the node's storage limits and proofs. To create or change a program, see [Write, update and delete](/sdk/storage-programs/operations). Written for SDK 4.0.33 and a node build after `v1.0.0-rc.22`.
+You can read storage programs through node calls and HTTP GET routes. A read sends no transaction and pays no fee. This page shows how to read one program, list and search programs, read single fields, and get the node's storage limits and proofs. To create or change a program, see [Write, update and delete](/sdk/storage-programs/operations). Written for SDK 4.0.34 and node `v1.0.0-rc.33`.
 
 ## Before you start
 
-- SDK: `@kynesyslabs/demosdk@4.0.33`. Install it with `npm install @kynesyslabs/demosdk@4.0.33`.
+- SDK: `@kynesyslabs/demosdk@4.0.34`. Install it with `npm install @kynesyslabs/demosdk@4.0.34`.
 - Runtime: Node.js 20.19.0 or later. The samples are ES modules with top-level `await`: save them as `.mjs` files.
-- Network: put the RPC URL in the `DEMOS_RPC` environment variable. The URLs are on [Networks and endpoints](/concepts/networks-and-endpoints).
+- Set `DEMOS_RPC` to an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints). For a signed read, use the same node for its public key and the request.
 - For signed reads: a recovery phrase in `DEMOS_MNEMONIC`. A read costs nothing, so the account needs no balance.
 
 ## Who can read what
 
-The node checks every read against the program's ACL. It takes the reader's address only from a verified signature over the request.
+The node checks program and field reads against the program's ACL and filters lists by it. Limits and proofs have no ACL check. It takes the reader's address only from a verified signature over the request.
 
 - An unsigned read is anonymous. It sees programs in `public` mode only.
 - To read an `owner` or `restricted` program, sign the request with `demos.bodyBoundNodeCall`. The node then checks the ACL against your address.
@@ -76,7 +76,7 @@ The ACL modes and rules are on [Access control](/sdk/storage-programs/access-con
     })
 
     if (reply.result !== 200) {
-        console.error(reply.result, reply.response.errorCode, reply.response.error)
+        console.error(reply.result, reply.response, reply.extra?.retryAfterMs)
     } else if (reply.response === null) {
         console.log("No program at this address, or it was deleted")
     } else {
@@ -85,7 +85,7 @@ The ACL modes and rules are on [Access control](/sdk/storage-programs/access-con
     }
     ```
 
-    - The call returns the node's reply. A refusal comes back as `reply.result` with `errorCode` and `error` in `reply.response`.
+    - The call returns the node's reply. Check `reply.result`. A refusal can carry an error object or a busy message in `reply.response`.
     - Each signed request is accepted once. Call `bodyBoundNodeCall` again for every read; the SDK signs each call afresh.
     - Every read node call in the table below takes a signed request the same way. Pass the same data fields.
     - The headers of a signed request are described on [Signed requests](/reference/signed-requests).
@@ -127,7 +127,7 @@ The ACL modes and rules are on [Access control](/sdk/storage-programs/access-con
 
     try {
         const fields = await StorageProgram.getFields(rpc, address)
-        console.log(fields?.fields) // null if the program is missing or deleted
+        console.log(fields?.fields) // undefined if the program is missing or deleted
 
         const has = await StorageProgram.hasField(rpc, address, "users")
         if (has?.exists) {
@@ -159,7 +159,7 @@ The ACL modes and rules are on [Access control](/sdk/storage-programs/access-con
         console.log(proof.proofs[0].record) // null if the program is absent
     } catch (error) {
         if (!(error instanceof NodeCallError)) throw error
-        console.error(error.result, error.reason) // for example 410 history_unavailable
+        console.error(error.result, error.reason ?? error.response, error.extra?.retryAfterMs)
     }
     ```
 
@@ -167,7 +167,7 @@ The ACL modes and rules are on [Access control](/sdk/storage-programs/access-con
   </Step>
 </Steps>
 
-Tested with `@kynesyslabs/demosdk@4.0.33` on Node.js 20.20.0 and 22.23.3, 2026-12-14, offline against a local stand-in for the node's read handlers.
+Written for SDK 4.0.34. These read examples were not run against a node.
 
 ## Check it worked
 
@@ -175,7 +175,7 @@ Run `read-public.mjs` with `STORAGE_ADDRESS` set to a public program. It prints 
 
 ## Node calls
 
-Each read is a `nodeCall` with a `message` and a `data` object. The node answers with HTTP 200 and puts its verdict in `result`.
+Each RPC read here is a `nodeCall` with a `message` and a `data` object. For a handled node call the node answers with HTTP 200 and puts its verdict in `result`.
 
 | Message | Data | Answer on `result` 200 |
 |---|---|---|
@@ -205,6 +205,8 @@ The `StorageProgram` helpers wrap these calls: `getByAddress` (`getStorageProgra
 | `maxProgramSizeBytes` | `1048576` | Same as `maxDataBytes` |
 | `measuredOver` | text | The size measurement field |
 | `maxJsonDepth` | `64` | Deepest JSON accepted; a top-level object or array is depth 1 |
+| `maxObjectMembers` | `8192` | Object members across all levels |
+| `maxJsonValues` | `65536` | JSON values, including the root, containers and array elements |
 | `maxMetadataBytes` | `65536` | Largest `metadata`, enforced under fork `storageMetadataCap` (see [Network rules](/protocol/network-rules) for its height) |
 | `pricingChunkBytes` | `10240` | Size of one pricing chunk |
 | `feePerChunk` | `"1"` | Fee per started chunk, in DEM, as a decimal string |
@@ -212,11 +214,13 @@ The `StorageProgram` helpers wrap these calls: `getByAddress` (`getStorageProgra
 | `historyBlocks` | `64` | How many recent blocks a proof can use |
 | `appliesFromBlock` | `0` | First block the size and depth limits apply at |
 
+The node checks the two counts separately for the data, metadata and a written value. On mainnet, data and metadata together must also fit 1 048 576 bytes on create and full write. The SDK's `StorageProgramLimits` type omits `maxMetadataBytes`, `maxObjectMembers` and `maxJsonValues`. The reply does not include the [ACL limits](/sdk/storage-programs/access-control).
+
 How storage fees add up is on [Fees and units](/concepts/fees-and-units).
 
 ### Storage proofs
 
-`getStorageProof` returns sparse Merkle proofs for 1 to 16 programs against the storage root in block `blockNumber`. That root covers the state after the previous block, so the answer's `asOfBlock` is `blockNumber - 1`. `anchor` is the block with its signatures; `anchorParent` is the block before it.
+`getStorageProof` returns sparse Merkle proofs for 1 to 16 programs against the storage root in block `blockNumber`. That root covers the state after the previous block, so the answer's `asOfBlock` is `blockNumber - 1`. `anchor` is the signed block header; `anchorParent` is the block before it.
 
 Each entry in `proofs` holds the program's record: owner, name, encoding, size and the hashes of its data, ACL and metadata. It never holds the data. The node serves a proof for any program, whatever its ACL. A program that does not exist has `record: null` and a non-membership path.
 
@@ -224,7 +228,7 @@ The node serves proofs for at most the last 64 blocks.
 
 | `result` | Reason | When |
 |---|---|---|
-| 400 | `invalid_storage_addresses` | Not 1 to 16 non-empty address strings |
+| 400 | `invalid_storage_addresses` | Pass 1 to 16 non-empty address strings, each at most 256 UTF-16 code units |
 | 400 | `invalid_block_number` | `blockNumber` is not a block number |
 | 404 | `not_found` | `blockNumber` is above the node's latest block |
 | 404 | `no_storage_commitment` | The block commits no storage root |
@@ -235,7 +239,7 @@ The node serves proofs for at most the last 64 blocks.
 
 ## HTTP routes
 
-The node also serves reads as `GET` routes on the RPC URL. They answer anonymous reads with the same data plus a `success` flag, and use the HTTP status for errors.
+The node also serves reads as `GET` routes on the RPC URL. Successful reads include `success: true`. Lists return `programs` and `count`. Errors use the HTTP status.
 
 | Route | Answer |
 |---|---|
@@ -253,7 +257,13 @@ The defaults differ from the node calls: 200 for the owner list and 50 for searc
 
 ## If it fails
 
-Node calls answer HTTP 200 and carry the error in `result` and in `response.errorCode`:
+Storage node calls and HTTP GET routes share one limit per node. This includes proofs and excludes `getStorageProgramLimits`. The node runs up to 4 reads at once. Up to 32 more can wait for up to 2 seconds. If the queue is full or the wait expires, pause before retrying.
+
+- A node call returns `result: 503`, the message `This node is busy serving storage reads; retry shortly` in `response` and `extra.retryAfterMs: 2000`. The `StorageProgram` helpers expose the result as `error.resultCode`.
+- A GET route returns HTTP 503 with `error` and `retryAfterMs: 2000`. With `demos.storagePrograms.read`, you see only `storage program read failed (HTTP 503)`.
+- For a proof refusal with `extra.reason` set to `busy`, use `response.retryAfterSeconds` instead.
+
+For the following errors, node calls answer HTTP 200 and carry the error in `result` and in `response.errorCode`:
 
 | `result` | `errorCode` | Error text |
 |---|---|---|
@@ -264,9 +274,9 @@ Node calls answer HTTP 200 and carry the error in `result` and in `response.erro
 | 400 | `INDEX_OUT_OF_BOUNDS` | `Index out of bounds: {index} (array length: {length})` |
 | 500 | `INTERNAL_ERROR` | The node's error message |
 
-A missing or deleted program is not an error for a node call: the answer is `result` 200 with `null`. The HTTP routes answer HTTP 404 with `errorCode` `NOT_FOUND` instead.
+For a single-program read, a missing or deleted program is not an error for a node call: the answer is `result` 200 with `null`. The HTTP routes answer HTTP 404 with `errorCode` `NOT_FOUND` instead.
 
-- **403 on a program you own.** The read went out unsigned or timestamp-signed. Send it with `bodyBoundNodeCall`.
+- **403 on a program you own.** Check for an unsigned or timestamp-signed read. For a public program, also check the ACL blacklist. Send it with `bodyBoundNodeCall`.
 - **`getStorageProgram failed (HTTP 401): Invalid signature: Request is for another node`.** The signature names the node that served `/publickey` at your RPC URL, and a different node received the call. Send signed reads to one node's URL.
 - **`getStorageProgram failed (HTTP 401): Invalid signature: Replayed request`.** The same signed bytes reached the node twice. Call `bodyBoundNodeCall` again; do not resend a captured request.
 - **`storage program read failed (HTTP 403)`.** This comes from `demos.storagePrograms.read`. It throws a plain `Error` for any status other than 200 and keeps no response body.

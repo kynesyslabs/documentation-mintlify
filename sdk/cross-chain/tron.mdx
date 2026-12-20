@@ -16,21 +16,21 @@ No Demos transaction is involved, so nothing on this page costs DEM. Any fee on 
 
 ## Before you start
 
-- **SDK:** `@kynesyslabs/demosdk@4.0.33`.
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`.
 - **Runtime:** Node.js 20.19.0 or later (the SDK's `engines` field). The samples are ES modules (`.mjs`) with top-level `await`.
 - **TRON endpoint:** the HTTP URL of a TRON full node (TronWeb's `fullHost`). The samples read it from `TRON_RPC`.
 - **Key:** a throwaway TRON private key, as hex, in `TRON_PRIVATE_KEY`. Step 1 shows how to create one. Never use a key that holds real funds for testing.
 
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
-Import the class from either entry point. Both give the same class.
+Import the class from either entry point. The class in `xm-localsdk` extends the core class without adding methods. Choose one import.
 
 ```js
 import { TRON } from "@kynesyslabs/demosdk/xm-localsdk"
 // or
-import { TRON } from "@kynesyslabs/demosdk/xmcore/tron"
+// import { TRON } from "@kynesyslabs/demosdk/xmcore/tron"
 ```
 
 `TRON` is not exported from `@kynesyslabs/demosdk/xm-websdk`.
@@ -54,7 +54,7 @@ import { TRON } from "@kynesyslabs/demosdk/xmcore/tron"
 
     The password must be empty. Any other value throws `Password encryption is not implemented. Refusing to return an unencrypted TRON private key.`
 
-    Tested with SDK 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.
+    Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19.
   </Step>
 
   <Step title="Connect, load the key, and sign a message">
@@ -84,7 +84,7 @@ import { TRON } from "@kynesyslabs/demosdk/xmcore/tron"
 
     Signing and verifying run locally. `verifyMessage(message, signature, address)` recovers the signer's base58 address and compares it with `address`, ignoring case. It returns `false` on a mismatch or an error.
 
-    Tested with SDK 4.0.33 on Node.js 20.20.0 and 22.23.3, with no TRON node reachable (`connected: false`), 2026-12-14.
+    SDK 4.0.34, Node.js 22, 2026-12-19. This example was not run.
   </Step>
 
   <Step title="Sign and send a TRX transfer">
@@ -93,7 +93,7 @@ import { TRON } from "@kynesyslabs/demosdk/xmcore/tron"
     - `getBalance(address)` returns the balance in SUN, as a string.
     - `preparePay(to, amountSun)` builds and signs one transfer. It does not send it.
     - `preparePays([{ address, amount }, ...])` builds and signs one transfer per entry, and returns them in an array.
-    - `sendTransaction(signedTx)` broadcasts one signed transfer. It returns `{ result: "success", hash }` or `{ result: "error", error }`, and does not throw.
+    - `sendTransaction(signedTx)` broadcasts one signed transfer. It returns `{ result: "success", hash }` or `{ result: "error", error }`. It throws if the provider is missing.
 
     ```js send.mjs
     import { TRON } from "@kynesyslabs/demosdk/xm-localsdk"

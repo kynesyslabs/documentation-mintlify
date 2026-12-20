@@ -4,11 +4,11 @@ description: "Build web2, cross-chain (XM) and native work steps for a DemosWork
 icon: "plus"
 ---
 
-A work step is one action in a [DemosWork](/sdk/demoswork/overview) script. This page shows how to build the three kinds the SDK has builders for, and what the node does with each one when it runs the script.
+A work step is one action in a [DemosWork](/sdk/demoswork/overview) script. This page shows how to build the three kinds the SDK has builders for, and what node `v1.0.0-rc.33` does with each one when it runs the script.
 
 ## Before you start
 
-- Install `@kynesyslabs/demosdk@4.0.33`. The samples are ES modules.
+- Install `@kynesyslabs/demosdk@4.0.34`. The samples are ES modules.
 - A step on its own does nothing. You add it to a [base operation](/sdk/demoswork/base-operation), then sign and send the script. Read the status box on the [DemosWork overview](/sdk/demoswork/overview) first.
 - Everything in a step is stored on chain as you sign it. Put no secrets in a step: no tokens in URLs, no keys in headers.
 
@@ -56,7 +56,7 @@ A step with the `context` `activitypub` fails with `Not implemented`. A step wit
   </Step>
 
   <Step title="Create a cross-chain (XM) step">
-    An XM step wraps an XM script. To send some ETH on Sepolia from a script:
+    An XM step wraps an XM script. This example prepares a Sepolia transfer. The node refuses the SDK base steps at broadcast, so this example does not send ETH.
 
     1. Build and sign the EVM transfer with the EVM client. This does not broadcast the transfer.
     2. Wrap the signed payload in an XM script with `prepareXMScript`.
@@ -71,7 +71,10 @@ A step with the `context` `activitypub` fails with `Not implemented`. A step wit
     if (!evmKey) throw new Error("Set EVM_PRIVATE_KEY to a throwaway Sepolia private key")
 
     // 1. Build and sign the EVM transfer on Sepolia.
-    const evm = await EVM.create("https://ethereum-sepolia-rpc.publicnode.com")
+    const rpc = process.env.EVM_RPC
+    if (!rpc) throw new Error("Set EVM_RPC to a Sepolia RPC URL")
+    const evm = await EVM.createForChain(rpc, 11155111)
+    if (!evm.connected) throw new Error("Check that EVM_RPC serves Sepolia")
     await evm.connectWallet(evmKey)
     const payload = await evm.preparePay(
         "0x8A6575025DE23CB2DcB0fE679E588da9fE62f3B6",
@@ -90,7 +93,7 @@ A step with the `context` `activitypub` fails with `Not implemented`. A step wit
     const sendEth = prepareXMStep(xmScript)
     ```
 
-    The key is a throwaway Sepolia key that holds test ETH. The step carries the signed transaction, so anyone who reads the chain can see it.
+    Set `EVM_RPC` to a Sepolia RPC URL. The key is a throwaway Sepolia key that holds test ETH. The step carries the signed transaction, so anyone who reads the chain can see it.
 
     The node checks an XM step when you call `confirm`, before it quotes a fee. It accepts these task types: `pay`, `contract_read`, `contract_write` and `balance_query`. It also needs a chain it knows, a subchain, and at most 32 operations in the script. A step that fails these checks is refused with a message that starts `XM script`.
 
@@ -111,7 +114,7 @@ A step with the `context` `activitypub` fails with `Not implemented`. A step wit
   </Step>
 </Steps>
 
-Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 22.23.3, 2026-12-15. The web2 and native samples build steps and send nothing, so they need no network.
+Tested offline with `@kynesyslabs/demosdk` 4.0.34 and Node.js 22.23.3 on 2026-12-19. Node behavior refers to `v1.0.0-rc.33` on the beta mainnet. The web2 and native examples ran in full. The XM builder ran with a stand-in payload.
 
 ## Check it worked
 

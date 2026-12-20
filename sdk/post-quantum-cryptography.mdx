@@ -15,8 +15,8 @@ A post-quantum signature with neither is refused.
 
 ## Before you start
 
-- **SDK:** `@kynesyslabs/demosdk@4.0.33`, on Node.js 20.19 or later. The samples are ES modules (save them as `.mjs`) and use top-level `await`.
-- **Network:** set `DEMOS_RPC` to an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints). The samples fall back to `https://omnipoint.demos.network/rpc`.
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`, on Node.js 20.19 or later. The samples are ES modules (save them as `.mjs`) and use top-level `await`.
+- **Network.** Set `DEMOS_RPC` to an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints). For transactions, use one validator for confirmation and broadcast. The identity check defaults to `https://omnipoint.demos.network/rpc`.
 - **Wallet:** a throwaway wallet. Create a recovery phrase with `new Demos().newMnemonic()`, fund the address, and put the phrase in `DEMOS_MNEMONIC`. Never use a wallet that holds anything of value.
 - **Cost:** the transfer in step 2 pays the transaction fee in testnet DEM, and the sample prints the quote before it broadcasts. Binding and removing a key are `identity` transactions, which the node charges no fee for. See [Fees and units](/concepts/fees-and-units).
 
@@ -37,7 +37,7 @@ Key and signature sizes, as hex strings with the `0x` prefix:
 | Algorithm | Public key | Signature |
 | --- | --- | --- |
 | `ed25519` | 66 characters (32 bytes) | 130 characters (64 bytes) |
-| `falcon` | 1796 characters (897 bytes) | varies per signature: 1306 to 1328 characters in 200 test signatures |
+| `falcon` | 1796 characters (897 bytes) | varies per signature |
 | `ml-dsa` | 3906 characters (1952 bytes) | 6620 characters (3309 bytes) |
 
 ## Steps
@@ -76,7 +76,7 @@ Key and signature sizes, as hex strings with the `0x` prefix:
 
     `signMessage` and `verifyMessage` work the same way with `ml-dsa`.
 
-    Tested with SDK 4.0.33 on Node.js 20.20.0 and 22.23.3, offline, 2026-12-14.
+    Written for SDK 4.0.34. This signing example was not run.
   </Step>
 
   <Step title="Send a transaction with a post-quantum signature and an ed25519 co-signature">
@@ -86,7 +86,8 @@ Key and signature sizes, as hex strings with the `0x` prefix:
     import { Demos } from "@kynesyslabs/demosdk/websdk"
     import { demToOs } from "@kynesyslabs/demosdk/utils"
 
-    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const rpc = process.env.DEMOS_RPC
+    if (!rpc) throw new Error("Set DEMOS_RPC")
     const mnemonic = process.env.DEMOS_MNEMONIC
     const to = process.env.DEMOS_TO
     if (!mnemonic || !to) throw new Error("Set DEMOS_MNEMONIC and DEMOS_TO")
@@ -118,7 +119,8 @@ Key and signature sizes, as hex strings with the `0x` prefix:
     import { Demos } from "@kynesyslabs/demosdk/websdk"
     import { Identities } from "@kynesyslabs/demosdk/abstraction"
 
-    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const rpc = process.env.DEMOS_RPC
+    if (!rpc) throw new Error("Set DEMOS_RPC")
     const mnemonic = process.env.DEMOS_MNEMONIC
     if (!mnemonic) throw new Error("Set DEMOS_MNEMONIC")
 
@@ -155,7 +157,8 @@ Key and signature sizes, as hex strings with the `0x` prefix:
     import { Demos } from "@kynesyslabs/demosdk/websdk"
     import { Identities } from "@kynesyslabs/demosdk/abstraction"
 
-    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const rpc = process.env.DEMOS_RPC
+    if (!rpc) throw new Error("Set DEMOS_RPC")
     const mnemonic = process.env.DEMOS_MNEMONIC
     if (!mnemonic) throw new Error("Set DEMOS_MNEMONIC")
 

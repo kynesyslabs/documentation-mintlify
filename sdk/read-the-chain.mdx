@@ -8,9 +8,9 @@ This page reads chain data with the `get…` methods of `Demos`: blocks, transac
 
 ## Before you start
 
-- **SDK and runtime.** `@kynesyslabs/demosdk` 4.0.33 on Node.js 20.19.0 or later. See [Install and connect](/sdk/getting-started).
-- **Network.** Set `DEMOS_RPC` to the RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints).
-- **Wallet.** Reads need `connect()` only. `signMessage` and `getL2PSHistory` also need `connectWallet()`.
+- **SDK and runtime.** `@kynesyslabs/demosdk` 4.0.34 on Node.js 20.19.0 or later. See [Install and connect](/sdk/getting-started).
+- **Network.** Both scripts read `DEMOS_RPC`. If you leave it unset, they use the [public RPC URL](/concepts/networks-and-endpoints).
+- **Wallet.** Most reads need only `connect()`. For `getL2PSHistory` also call `connectWallet()`. Signing a message needs a wallet and works offline.
 - **Cost.** Reads send no transaction.
 
 ## Read the head, an account and the network
@@ -27,7 +27,9 @@ const demos = new Demos()
 await demos.connect(rpc)
 
 const head = await demos.getLastBlockNumber()
+if (!Number.isSafeInteger(head)) throw new Error("No head height returned")
 const block = await demos.getBlockByNumber(head)
+if (typeof block?.hash !== "string") throw new Error("No block hash returned")
 console.log("head:", head, "hash:", block.hash)
 
 const info = await demos.getAddressInfo(address)
@@ -40,11 +42,12 @@ const nonce = await demos.getAddressNonce(address)
 console.log("confirmed nonce:", nonce)
 
 const net = await demos.getNetworkInfo()
-console.log("chain id:", net?.chainId, "node version:", net?.nodeVersion?.version)
+if (!net) throw new Error("No network information returned")
+console.log("chain id:", net.chainId, "node version:", net.nodeVersion?.version)
 ```
 
 ```bash
-DEMOS_ADDRESS=0x<64 hex characters> node read.mjs
+DEMOS_ADDRESS="0x<64 hex characters>" node read.mjs
 ```
 
 ## Check it worked
@@ -56,17 +59,20 @@ The script prints four lines: the head height and its block hash, the balance in
 | Methods | On a refusal from the node | When the node cannot be reached |
 |---|---|---|
 | `getChainIdentity`, `getFinalizedHead`, `getBlockSegment`, `getValidatorSet`, `getTransactionStatus`, `getTransactionProof`, `getStorageProof`, `getStorageProgramLimits` | throw `NodeCallError` | throw `TransportError` |
-| `getLastBlockNumber`, `getLastBlockHash`, `getBlocks`, `getBlockByNumber`, `getBlockByHash`, `getTxByHash` | return the node's answer | throw `<method>: the node returned an error envelope (result <n>): …` |
+| `getLastBlockNumber`, `getLastBlockHash`, `getBlocks`, `getBlockByNumber`, `getBlockByHash`, `getTxByHash`, `getPeerIdentity` | return the response body unless it is an error envelope | throw `<method>: the node returned an error envelope (result <n>): …` |
 | `getAddressNonce`, `getL2PSNonce` | throw unless the answer is a non-negative integer | throw |
-| All other `get…` methods, and `nodeCall` | return the node's answer as data, without its status code | return `{ result: 500, response: <TransportError> }` |
+| `getL2PSHistory` | throws if the node returns no history page | throws |
+| `getNetworkInfo` | returns cached rules for the URL or `null` | same |
+| `nodeCall` | returns the response body without its status code | returns `{ result: 500, response: <TransportError>, … }` |
 
-Check the answers of the last row yourself:
+Many other methods use `nodeCall`. Check the shape of the answer before using it:
 
 - `getAddressInfo` returns an object with `balance: 0n` when the node cannot be reached. Check that the answer has a `pubkey` before you trust the balance, as the sample does.
-- `getTxByHash` returns `null` for a hash the node does not hold.
+- `getTxByHash` can return `null` for a missing hash or a failed lookup. Use `getTransactionStatus` to tell the two apart.
 - `getStakedAmount` returns `"0"` for any answer that is not a string.
 - `getValidators`, `getActiveProposals` and `getUpgradeHistory` return `[]` when the answer is empty.
-- When the node is too busy to build a page, `getBlocks` and `getTransactions` return `{ error: "busy", retryAfterSeconds: 1 }`. Wait and ask again.
+- The node runs up to four public reads at once per client address, including signed reads. An IPv6 /64 counts as one address. Page and single-block reads share a further limit of two per caller. A full queue or a wait timeout can give `result` 503 with reason `busy`. Wait `response.retryAfterSeconds` before retrying. With `nodeCall`, the body is `{ error: "busy", retryAfterSeconds: 1 }`.
+- The node uses a 2 MiB size budget for public pages of blocks, transactions, account history and mempool entries. Any of these pages can end early. Check for an array before reading a page. An empty `getBlocks` or `getTransactions` lookup returns `"error"`. A single block that exceeds the budget can return `{ error: "reply too large", … }` (result 413). Read its transactions by hash.
 
 `NodeCallError` carries `method`, `result` (the node's status code), `reason`, `response` and `extra`.
 
@@ -78,17 +84,17 @@ Check the answers of the last row yourself:
 |---|---|
 | `getLastBlockNumber()` | The head height. |
 | `getLastBlockHash()` | The head block hash. |
-| `getBlockByNumber(blockNumber)` | One block. |
+| `getBlockByNumber(blockNumber)` | One block. For block 0, only `number` and `hash`. |
 | `getBlockByHash(hash)` | One block. |
-| `getBlocks(start?, limit?)` | Blocks from `start` (a height or `"latest"`). A page can end early when its blocks pass the node's reply size limit; ask again from where it ended. |
+| `getBlocks(start, limit)` | Supply both arguments. Use a height or `"latest"` and a positive integer. The default cap is 100 blocks, newest first. Continue one height below the last block returned. |
 
 ### Transactions
 
 | Method | Returns |
 |---|---|
 | `getTxByHash(hash)` | One transaction, or `null`. |
-| `getTransactions(start?, limit?)` | Transactions from `start` (a height or `"latest"`). At most 100 per call, and fewer when they pass the node's reply size limit. |
-| `getTransactionHistory(address, type = "all", { start, limit })` | An address's transactions. `type` is `"all"` or one transaction type, such as `"native"`. `limit` defaults to 100, which is also the maximum. |
+| `getTransactions(start?, limit?)` | Newest first by transaction ID. Use `"latest"` (default) or an inclusive transaction ID. The limit defaults to 100 and cannot exceed 100. Continue below the last ID returned. |
+| `getTransactionHistory(address, type = "all", { start, limit } = {})` | An address’s transactions. Use `"all"` or a transaction type such as `"native"`. Start at offset 0. Advance `start` by the number returned, even on a short page. Stop on an empty page. The limit defaults to 100 and cannot exceed 100. |
 | `getMempool()` | The first page of pending transactions, at most 100. |
 | `getTransactionStatus(hash)` | See [Transaction status](#transaction-status). |
 | `getTransactionProof(hash)` | The transaction's result leaf, its audit path and the blocks it ties to. |
@@ -108,9 +114,9 @@ The confirmed nonce does not count transactions still waiting in the pool. To se
 
 | Method | Returns |
 |---|---|
-| `getValidators(blockNumber?)` | Active validators at a block, by default the head. |
+| `getValidators(blockNumber?)` | Currently active validators whose `validAt` is at or below the requested height. The height defaults to the head. For a historical set, use `getValidatorSet`. |
 | `getValidatorInfo(address)` | One validator's record, or `null`. |
-| `getValidatorByMint(mint)` | The validator whose seat a Solana NFT mint backs, active or unstaking, or `null` when the mint is free. |
+| `getValidatorByMint(mint)` | The validator whose seat a Solana NFT mint backs, active or unstaking, or `null` when no seat holds the mint. |
 | `getStakedAmount(address)` | The staked amount as a string, `"0"` for a non-validator. |
 | `getValidatorSet(blockNumber)` | The validator set after a block. |
 
@@ -140,7 +146,7 @@ The confirmed nonce does not count transactions still waiting in the pool. To se
 | Method | Returns |
 |---|---|
 | `getL2PSNonce(address, l2psUid)` | The nonce of the account's last settled private transfer in that subnet, `0` if none. It is separate from the account's nonce on the main chain. |
-| `getL2PSHistory(l2psUid, options)` | The account's history in that subnet. The SDK signs the request with your wallet. Ask a node that belongs to the subnet. |
+| `getL2PSHistory(l2psUid, options)` | Your history on a subnet node. The SDK signs the request with your wallet. Nodes that require `signatureVersion` 2 refuse this SDK’s signature. A page can end early. When `hasMore` is true, use the reply’s `nextOffset` as the next `offset`. The SDK type omits `nextOffset`, so check for it at runtime. |
 
 ### Governance
 
@@ -167,7 +173,7 @@ The confirmed nonce does not count transactions still waiting in the pool. To se
 
 For a hash the node does not know, it throws `NodeCallError` with `result` 404 and `reason` `not_found`, or `result` 503 and `reason` `node_not_synced` while the node is behind. `response.checkedThroughBlock` is still set.
 
-Under fork `finalityProofs` (from block 0 on mainnet), `resultCommittedInBlock` names the block that commits the result: block `blockNumber` + 1, once the node has it. Until then it is `null`.
+Under `finalityProofs` (from block 0 on mainnet), a transaction in a block after genesis has `resultCommittedInBlock` set to `null` until the next block exists. It then names that next block.
 
 ```javascript status.mjs
 import { Demos, NodeCallError } from "@kynesyslabs/demosdk/websdk"
@@ -184,8 +190,13 @@ try {
     console.log(status.state, status.blockNumber ?? "", status.checkedThroughBlock)
 } catch (err) {
     if (!(err instanceof NodeCallError)) throw err
-    // 404: not found through checkedThroughBlock. 503: this node is behind.
-    console.log("unknown:", err.result, err.reason, err.response?.checkedThroughBlock)
+    if (err.reason === "busy") {
+        console.log("retry after (s):", err.response?.retryAfterSeconds)
+    } else if (err.reason === "not_found" || err.reason === "node_not_synced") {
+        console.log("unknown:", err.result, err.reason, err.response?.checkedThroughBlock)
+    } else {
+        throw err
+    }
 }
 ```
 
@@ -212,7 +223,7 @@ try {
 - `activated` is judged at the head, except for `signatureDomain`, `web2ProofBinding` and `xmProofBinding`, which are judged for the next block.
 - The `gasFeeSeparation` entry also carries `treasuryAddress`.
 
-The SDK keeps the answer per RPC URL. An answer in which every fork is active is kept for the life of the `Demos` instance. An answer that reports a fork as not active is fetched again after 30 s. If a later fetch fails, `getNetworkInfo()` returns the last answer from the same node. If the node never answered, it returns `null`, and signing throws `NetworkInfoUnavailableError`.
+The SDK caches the answer for the connected URL. It refreshes after 30 s if a known fork is missing or any fork is inactive. Otherwise it keeps the answer until you change URLs. If a refresh fails, it returns the last answer for that URL. If the node never answered, it returns `null` and signing throws `NetworkInfoUnavailableError`.
 
 Which forks are active on mainnet: [Network rules](/protocol/network-rules).
 
@@ -229,7 +240,7 @@ const ok = await demos.verifyMessage(challenge, signature, demos.getAddress(), {
 console.log(ok) // true
 ```
 
-Tested with SDK 4.0.33 on Node.js 22.23.3, offline, 2026-12-14.
+This example targets SDK 4.0.34 and runs offline with a connected wallet.
 
 `raw: true` signs the bare bytes even when they are a transaction's preimage or another protocol message. Use it only for a protocol message you built yourself.
 

@@ -4,7 +4,7 @@ description: "What a storage program is, who can change it, and what it costs."
 icon: "database"
 ---
 
-A storage program is a record on the Demos network that holds your data. It has an address, an owner, data in JSON or binary form, and an access control list (ACL). Only transactions change it. Reads are free and go through the node's RPC. Written for SDK 4.0.33 and a node build after `v1.0.0-rc.22`.
+A storage program is a record on the Demos network that holds your data. It has an address, an owner, data in JSON or binary form, and an access control list (ACL). Only transactions change it. Reads go through the node's RPC and send no transaction. Written for SDK 4.0.34 and node `v1.0.0-rc.33`.
 
 ## The record
 
@@ -46,18 +46,23 @@ How to run each operation: [Write, update and delete](/sdk/storage-programs/oper
 
 | Item | Value |
 | --- | --- |
-| Data size | Up to 1 048 576 bytes. For JSON this is the UTF-8 length of `JSON.stringify(data)`; for binary it is the decoded length of the base64 string. The limit applies to the whole data after every write. |
+| Data size | Up to 1 048 576 bytes. For JSON this is the UTF-8 length of `JSON.stringify(data)`; for binary it is the decoded length of the base64 string. The limit applies to the whole data after every write. On create and full write, data and metadata together must also fit this limit. |
 | JSON nesting depth | Up to 64 levels. A top-level object or array is level 1. |
+| JSON counts | Up to 8 192 object members and 65 536 JSON values. The node counts data, metadata and a written value separately. |
+| Metadata | Up to 65 536 UTF-8 bytes of JSON under `storageMetadataCap`. |
+| ACL | Up to 8 192 UTF-8 bytes of JSON and 128 address entries in total under `storageAclCap`. See [Access control](/sdk/storage-programs/access-control). |
 | Pricing chunk | 10 240 bytes. |
-| Storage fee | Charged on `CREATE_STORAGE_PROGRAM`, `WRITE_STORAGE`, `SET_FIELD`, `SET_ITEM` and `APPEND_ITEM`. |
-| Transaction fee | Charged on every operation, on top of any storage fee. At the launch values it is 2 DEM: `network_fee` 1 DEM plus `rpc_fee` 1 DEM. |
+| Storage fee | 1 DEM per started chunk, with a minimum of 1 DEM. Charged on `CREATE_STORAGE_PROGRAM`, `WRITE_STORAGE`, `SET_FIELD`, `SET_ITEM` and `APPEND_ITEM`. |
+| Transaction fee | Charged on every storage transaction, on top of any storage fee. At the launch values it is 2 DEM: `network_fee` 1 DEM plus `rpc_fee` 1 DEM. |
 | Storage proofs | `getStorageProof` takes 1 to 16 addresses and proves them at a block within the last 64 blocks. |
+
+The data limit is a storage limit. With gossip enabled, the whole transaction envelope must also fit 256 KiB at broadcast. It includes the signed transaction, its edits and signatures. Allow space for all of them.
 
 So a create with less than 10 240 bytes of data costs 3 DEM: 1 DEM storage fee and 2 DEM transaction fee. An ACL update or a delete costs 2 DEM. Fees are paid in testnet DEM on the beta mainnet; see [Fees and units](/concepts/fees-and-units).
 
 From block 0 on mainnet (fork `storageFeeSettlement`), the storage fee is split between the burn address and the treasury, as the network fee is. See [Network rules](/protocol/network-rules).
 
-The node reports its current limits through the nodeCall `getStorageProgramLimits`.
+The nodeCall `getStorageProgramLimits` reports data, JSON, metadata, pricing and proof limits. It omits the ACL caps.
 
 ## Deleting a program
 
@@ -68,7 +73,7 @@ A delete is soft. The node marks the program deleted and keeps its address. Read
 - `demos.storagePrograms.read(address)` calls the HTTP route `GET /storage-program/<address>`. The node answers it as an anonymous read, so it returns programs in `public` mode only. A program in `owner` or `restricted` mode is read only with a request that carries a body-bound signature, which `demos.bodyBoundNodeCall` sends. See [Read storage programs](/sdk/storage-programs/rpc-queries#who-can-read-what).
 - The node also serves reads as nodeCalls: `getStorageProgram`, `getStorageProgramAll`, `getStorageProgramFields`, `getStorageProgramFieldType`, `getStorageProgramValue`, `getStorageProgramItem`, `hasStorageProgramField`, `getStorageProgramsByOwner`, `searchStoragePrograms`, `getStorageProgramLimits` and `getStorageProof`. See [Read storage programs](/sdk/storage-programs/rpc-queries).
 - Reads return the state of applied blocks. A change shows in reads after the block that includes it is applied.
-- The node limits how many requests one client can send. Plan polling with that in mind.
+- The node limits how many requests one client can send. The node also shares a storage read limit across clients. If it returns 503, wait before retrying.
 
 ## Where nodes keep it
 

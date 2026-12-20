@@ -4,11 +4,11 @@ description: "Create or join an L2PS subnet on a Docker node, what a subnet memb
 icon: "shield-halved"
 ---
 
-An L2PS subnet is a set of nodes that share one encryption key. A node that holds a subnet's files is a **member** of that subnet: it accepts the subnet's encrypted transfers, proves them in batches and submits each batch to L1 for settlement. A validator that is not a member of any subnet needs no L2PS setup. It checks settlement batches with the verification key that ships in the release image.
+An L2PS subnet is a set of nodes that share one encryption key. A node that holds a subnet's files is a **member** of that subnet. Members accept encrypted transfers and prove them in batches. To submit a batch for settlement on L1, the member must sign it with the key of a validator staked at the chain tip. A validator that is not a member of any subnet needs no L2PS setup. It checks settlement batches with the verification key that ships in the release image.
 
 This page covers the three things an operator may need: creating a subnet, joining one, and the ZK keys. For how settlement works, see [L2PS subnets and settlement](/protocol/l2ps).
 
-Applies to: a node build after `v1.0.0-rc.22` (commit `c6fc601b5`) and `@kynesyslabs/demosdk@4.0.33`.
+Applies to: node `v1.0.0-rc.33` (commit `62376ee0f`) and `@kynesyslabs/demosdk@4.0.34`.
 
 ## Before you start
 
@@ -17,7 +17,7 @@ Applies to: a node build after `v1.0.0-rc.22` (commit `c6fc601b5`) and `@kynesys
 - **Subnet files live in the data volume.** Compose mounts the named volume `demos_node_data` at `/app/data`, and the node reads subnets from `data/l2ps/<uid>/` inside the container. A directory you create on the host does not reach the container. Use the script or the setup command below.
 - **Host tools.** `openssl` for the create script.
 - **Spare capacity on a member.** Each settlement prover is a separate process that takes one core and about 1 GB of memory while it proves. `L2PS_SETTLEMENT_PROVERS` (default 1) sets how many run at once, so plan that many cores and GB on top of the node.
-- **Fees.** Every private transfer pays its sender a fee of at least the native transfer fee: 2 DEM with the mainnet parameter values (`NETWORK_FEE=1`, `RPC_FEE=1`). Each settlement batch your member submits is an `l2psBatch` transaction from your node's own account, and it pays the network transaction fee from that account. See [Fees and units](/concepts/fees-and-units).
+- **Fees.** The sender of each private transfer pays a fee of at least the native transfer fee: 2 testnet DEM with the beta mainnet parameter values (`NETWORK_FEE=1`, `RPC_FEE=1`). The validator that submits the batch pays a separate L1 transaction fee for `l2psBatch`. Keep enough testnet DEM in the node's account to cover that fee. See [Fees and units](/concepts/fees-and-units).
 
 ## What a member needs to start
 
@@ -83,7 +83,7 @@ You need the subnet's uid and the key and IV files from the subnet owner. The se
   <Step title="Hand the files to uid 1000">
     ```bash
     sudo chown 1000:1000 seed/subnet.key seed/subnet.iv
-    chmod 600 seed/subnet.key seed/subnet.iv
+    sudo chmod 600 seed/subnet.key seed/subnet.iv
     ```
   </Step>
   <Step title="Run the setup in a one-off container with the files mounted read-only">
@@ -146,7 +146,7 @@ The compose file passes these keys from the host `.env` into the container. Recr
 | `L2PS_SETTLEMENT_PROVERS` | `1` | Prover processes a member runs at once, 1 to 16. A value above 16 stops the node at start: `L2PS_SETTLEMENT_PROVERS must be at most 16`. |
 | `L2PS_HISTORY_RETENTION_DAYS` | `0` | Days to keep subnet history. `0` keeps it forever. |
 | `L2PS_HISTORY_STORE_PLAINTEXT` | `false` | `true` also keeps the decrypted payload of every transaction in the history table. With `false` the node stores the ciphertext and decrypts it only to answer an authenticated history read from the account it belongs to. |
-| `L2PS_HISTORY_REQUIRE_V2` | `false` | `true` refuses history requests that use the unversioned signature. `getL2PSHistory` in SDK 4.0.33 sends the unversioned form, so a node with `true` answers those requests with 401. |
+| `L2PS_HISTORY_REQUIRE_V2` | `false` | `true` refuses history requests that use the unversioned signature. `getL2PSHistory` in SDK 4.0.34 sends the unversioned form, so a node with `true` answers those requests with 401. |
 
 The compose file does not pass `L2PS_AGGREGATION_INTERVAL_MS`, `L2PS_MIN_BATCH_SIZE` or `L2PS_CLEANUP_AGE_MS`, so a Docker node runs their defaults: the aggregator runs every 10 000 ms, a batch needs at least 1 transfer, and the aggregation queue is cleaned after 300 000 ms. `L2PS_MAX_BATCH_SIZE` does not reach settlement: a settlement batch holds at most 9 transfers. `L2PS_ZK_ENABLED` is obsolete under `l2psSettlement`; the node ignores it and logs that at start.
 
@@ -185,7 +185,7 @@ For the messaging server that runs on top of a subnet, see [Messaging server](/o
 | `[BOOT] Refusing to start: this node is an L2PS subnet member but its settlement proving key or circuit is missing; ...` | The image has no settlement keys. Run the release image (`IMAGE_NAME` and `IMAGE_TAG` from the release), not a local build without them. |
 | `[BOOT] Refusing to start: this node is an L2PS subnet member but its settlement prover does not start: <reason>` | Read the reason. Check that the host has a free core and about 1 GB of memory for each prover. |
 | `L2PS key files not found for <uid>` | `config.json` points to key or IV files that do not exist. Run the setup again for that uid. |
-| `old-format L2PS transfer: the l2psSettlement fork requires data[1].settlement { fee, salt, commitment, signature }; update the SDK` | The client built a pre-settlement transfer. Build it with `buildSettledL2PSTransfer` from SDK 4.0.33. |
+| `old-format L2PS transfer: the l2psSettlement fork requires data[1].settlement { fee, salt, commitment, signature }; update the SDK` | The client built a pre-settlement transfer. Build it with `buildSettledL2PSTransfer` from SDK 4.0.34. |
 | A transfer stays queued, then fails | A transfer that no batch can place (balance or nonce order) fails 300 blocks after admission. Check the sender's L1 balance and L2PS nonce. |
 
 More start-up refusals: [Boot refusals](/reference/boot-refusals).

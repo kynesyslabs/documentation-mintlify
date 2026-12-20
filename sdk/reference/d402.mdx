@@ -4,12 +4,12 @@ description: "Reference for `@kynesyslabs/demosdk/d402`: `D402Client`, `D402Serv
 icon: "plug"
 ---
 
-Written from `src/d402/` in `@kynesyslabs/demosdk` 4.0.33. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+Written from `src/d402/` in `@kynesyslabs/demosdk` 4.0.34. Node behaviour is that of `v1.0.0-rc.33`.
 
 The d402 module lets an HTTP server ask for a payment and lets a client pay it with a `d402_payment` transaction. For a step-by-step guide, see [d402 payments](/sdk/d402).
 
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
 ## How a payment works
@@ -70,7 +70,7 @@ The node validates the payment payload and applies the network's transaction fee
 | Not an object | `d402 payload must be an object` |
 | A key other than `to`, `amount`, `memo` | `d402 payload carries an unknown field "<key>"` |
 | `to` not `0x` and 64 lower-case hex digits | `d402 payload to must be a lower-case 0x address of 64 hex digits` |
-| `amount` not a positive whole `number`, or not a `string` of 1 to 38 digits without a leading zero | `d402 payload amount must be a positive whole number or a positive digit string of at most 38 digits` |
+| `amount` not a positive safe integer `number`, or not a `string` of 1 to 38 digits without a leading zero | `d402 payload amount must be a positive whole number or a positive digit string of at most 38 digits` |
 | `memo` not a string of at most 1024 characters | `d402 payload memo must be a string of at most 1024 characters` |
 
 For the height at which `txShapeBinding` is active, see [Network rules](/protocol/network-rules).
@@ -82,6 +82,8 @@ new D402Client(demos: Demos)
 ```
 
 Pays d402 requirements from the wallet connected to `demos`. Call `demos.connect(rpc)` and `demos.connectWallet(recoveryPhrase)` first.
+
+For `pay.mjs`, `settle.mjs` and `handle.mjs`, set `DEMOS_RPC` to a [validator RPC URL](/concepts/networks-and-endpoints). Set `D402_URL` to the resource URL and `DEMOS_MNEMONIC` to a funded throwaway wallet’s recovery phrase. Each payment spends testnet DEM and incurs a transaction fee. The server only reads the transaction by hash and can use a read RPC on the same network.
 
 ### `createPayment(requirement, options?)`
 
@@ -106,14 +108,15 @@ Errors:
 | `recipient` is not `0x` and 64 hex digits | `d402 payment recipient must be a 32-byte hex address, got "<recipient>"` |
 | `options.nonce` is not a non-negative integer | `Invalid nonce: expected a non-negative integer, got <nonce>` |
 
-Example: ask for the resource, check the price, sign the payment, print the fee quote, broadcast, wait for the block, and ask again with the proof. It needs a funded throwaway wallet: see [Wallets and keys](/sdk/wallets-and-keys). For `DEMOS_RPC`, see [Networks and endpoints](/concepts/networks-and-endpoints). Save it as `pay.mjs` (ES module, top-level `await`).
+Example: ask for the resource, check the price, sign the payment, print the sum of the signed fee fields, broadcast, wait for the block, and ask again with the proof. For wallet setup, see [Wallets and keys](/sdk/wallets-and-keys). Save it as `pay.mjs` (ES module, top-level `await`).
 
 ```js pay.mjs
 import { Demos } from "@kynesyslabs/demosdk/websdk"
 import { D402Client } from "@kynesyslabs/demosdk/d402/client"
 import { demToOs, formatDem } from "@kynesyslabs/demosdk/utils"
 
-const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const rpc = process.env.DEMOS_RPC
+if (!rpc) throw new Error("Set DEMOS_RPC to a validator RPC URL")
 const url = process.env.D402_URL // the paid resource, for example http://localhost:3000/premium
 const maxOs = 5_000_000_000n // the most you agree to pay, in OS
 
@@ -132,7 +135,7 @@ const amountOs =
         : demToOs(requirement.amount)
 if (amountOs > maxOs) throw new Error(`asked for ${formatDem(amountOs)}`)
 
-// 2. Build, sign and quote the payment. confirm() checks it and sends nothing.
+// 2. Build, sign and confirm the payment. confirm() does not broadcast.
 const payment = await d402.createPayment(requirement)
 const signed = await demos.sign(payment)
 const validity = await demos.confirm(signed)
@@ -165,7 +168,7 @@ settle(
 ): Promise<D402SettlementResult>
 ```
 
-Signs the payment with `demos.sign`, checks it with `demos.confirm`, broadcasts it with `demos.broadcast`, then calls `waitForSettlement`. It does not return the fee quote; to see the fee before you pay, use the steps in the `createPayment` example.
+Signs the payment with `demos.sign`, checks it with `demos.confirm`, broadcasts it with `demos.broadcast`, then calls `waitForSettlement`. To inspect the signed fee fields before you pay, follow the `createPayment` example.
 
 | Option | Default |
 |---|---|
@@ -187,7 +190,8 @@ Results:
 import { Demos } from "@kynesyslabs/demosdk/websdk"
 import { D402Client } from "@kynesyslabs/demosdk/d402/client"
 
-const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const rpc = process.env.DEMOS_RPC
+if (!rpc) throw new Error("Set DEMOS_RPC to a validator RPC URL")
 const url = process.env.D402_URL
 
 const demos = new Demos()
@@ -199,6 +203,10 @@ const first = await fetch(url)
 if (first.status !== 402) throw new Error(`expected 402, got ${first.status}`)
 const requirement = await first.json()
 
+const maxOs = 5_000_000_000n // maximum payment amount before fees
+if (typeof requirement.amount !== "string" || BigInt(requirement.amount) > maxOs) {
+    throw new Error(`unexpected amount: ${requirement.amount}`)
+}
 const payment = await d402.createPayment(requirement)
 let result = await d402.settle(payment)
 if (result.pending) {
@@ -253,7 +261,8 @@ It pays the `amount` and `recipient` in `requirement` without asking. Check both
 import { Demos } from "@kynesyslabs/demosdk/websdk"
 import { D402Client } from "@kynesyslabs/demosdk/d402/client"
 
-const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const rpc = process.env.DEMOS_RPC
+if (!rpc) throw new Error("Set DEMOS_RPC to a validator RPC URL")
 const url = process.env.D402_URL
 const maxOs = 5_000_000_000n // the most you agree to pay, in OS
 
@@ -394,6 +403,8 @@ Answers:
 
 After the payment is accepted, `req.d402Payment` holds `{ from, to, amount, txHash }`.
 
+Install `express@5.3.0` alongside the SDK for this example.
+
 Example: an Express 5 server that charges 5 DEM for `/premium`. Set `D402_RECIPIENT` to your address. Save it as `server.mjs`.
 
 ```js server.mjs
@@ -435,7 +446,7 @@ HTTP/1.1 402 Payment Required
 
 A request with a hash the node does not have gets `403` and `{"error":"Invalid payment proof"}`.
 
-Tested with `@kynesyslabs/demosdk` 4.0.33 and Express 5.3.0 on Node.js 20.20.0 and 22.23.3, requests to `localhost` only, 2026-12-14.
+Tested server startup and the 402 middleware response without a payment proof with `@kynesyslabs/demosdk` 4.0.34 and Express 5.3.0 on Node.js 22.23.3, offline, 2026-12-19.
 
 ## Related pages
 

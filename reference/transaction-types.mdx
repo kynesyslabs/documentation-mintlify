@@ -4,7 +4,7 @@ description: "Every transaction type the node accepts or refuses, with the fork 
 icon: "book"
 ---
 
-Built from `node/src/libs/blockchain/validation/txTypes.ts` at a node build after `v1.0.0-rc.22`. SDK builders are from `@kynesyslabs/demosdk` `4.0.33`. Checked on 2026-12-14.
+Built from `node/src/libs/blockchain/validation/txTypes.ts` at node `v1.0.0-rc.33`. SDK builders are from `@kynesyslabs/demosdk` `4.0.34`. Checked on 2026-12-19.
 
 The type is the field `content.type` of a transaction.
 
@@ -25,19 +25,19 @@ Refusals at `confirm` start with `[Tx Validation] [TYPE ERROR]`. The reasons:
 
 The fee columns below use two rules. They hold where forks `gasFeeSeparation`, `feeBinding`, `uniformTxFee` and `txShapeBinding` are active, as they are from block 0 on mainnet. [Fees and units](/concepts/fees-and-units) gives the amounts and where they go.
 
-- **Transaction fee:** `network_fee + rpc_fee` from `content.transaction_fee`. The node does not charge the flat 1 DEM (testnet DEM on the beta mainnet) gas edit the SDK adds; it charges this fee instead.
+- **Transaction fee:** `network_fee + rpc_fee + additional_fee` from `content.transaction_fee`, in OS. The additional fee defaults to 0. The node does not charge the flat 1 DEM (testnet DEM on the beta mainnet) gas edit the SDK adds; it charges this fee instead.
 - **None:** the node charges nothing.
 
 ## Client types
 
 A client may submit these 18 types, and `validatorChallenge` while fork `nftValidatorGating` is active.
 
-| Type | SDK 4.0.33 builder | Gated by | Fee |
+| Type | SDK 4.0.34 builder | Gated by | Fee |
 |---|---|---|---|
 | `native` | `demos.pay`, `demos.transfer` (sign only); `demos.payAndWait`, `demos.transferAndWait` | none | Transaction fee |
 | `web2Request` | `demos.web2.createDahr()`, then `startProxy` on the returned handle | none | Transaction fee |
 | `crosschainOperation` | `prepareXMPayload` from `@kynesyslabs/demosdk/websdk` | none | Transaction fee |
-| `demoswork` | `prepareDemosWorkPayload` from `@kynesyslabs/demosdk/demoswork`. At this build the node refuses a script built with SDK 4.0.33 at broadcast; see [DemosWork](/sdk/demoswork/overview). | none | Transaction fee |
+| `demoswork` | `prepareDemosWorkPayload` from `@kynesyslabs/demosdk/demoswork`. At this build the node refuses a script built with SDK 4.0.34 at broadcast; see [DemosWork](/sdk/demoswork/overview). | none | Transaction fee |
 | `identity` | `Identities` from `@kynesyslabs/demosdk/abstraction` | none | None |
 | `nativeBridge` | `NativeBridgeMethods.generateOperationTx` from `@kynesyslabs/demosdk/bridge`. The node has no handler for this type and refuses it; see the note below the table. | none | Transaction fee |
 | `l2psEncryptedTx` | `L2PS` from `@kynesyslabs/demosdk/l2ps` | `l2psGate` (refused while active) | Transaction fee |
@@ -79,7 +79,7 @@ When `l2psGate` is active, L2PS types are refused with `L2PS is not enabled on t
 | Operation | Built by | Notes |
 |---|---|---|
 | send | `demos.pay`, `demos.transfer` | Moves `content.amount` to `content.to`. |
-| `tlsn_request`, `tlsn_store` | `TLSNotaryService` from `@kynesyslabs/demosdk/tlsnotary` | Pay the native fee plus their own charge. Refused while fork `tlsnDisabled` is active, with `TLSNotary is not enabled on this network (fork tlsnDisabled)`. The mainnet genesis template gives `tlsnDisabled` no height. |
+| `tlsn_request`, `tlsn_store` | `TLSNotaryService` from `@kynesyslabs/demosdk/tlsnotary` | Pay the native fee plus their own charge. With `tlsnRefusalAccounting` active (block 0 on mainnet), a TLSNotary transition refused during block preparation goes through failed execution. It spends the nonce and pays the transaction fee if the account can cover it. Refused while fork `tlsnDisabled` is active, with `TLSNotary is not enabled on this network (fork tlsnDisabled)`. The mainnet genesis template gives `tlsnDisabled` no height. |
 | L2PS transfer | `buildSettledL2PSTransfer` from `@kynesyslabs/demosdk/l2ps` | The inner transaction of an L2PS transfer. Accepted only through settlement; sent on its own it is refused with `a native transaction carrying L2PS settlement fields is accepted only through settlement`. |
 
 ## Node-only types
@@ -96,7 +96,7 @@ Only a node creates these. A client that sends one is refused with `<type> trans
 
 The node has no implementation for these types. The SDK still builds them. The network does not accept these transaction types: every one is refused with `transaction type "<type>" is not accepted`.
 
-| Type | SDK 4.0.33 builder |
+| Type | SDK 4.0.34 builder |
 |---|---|
 | `tokenCreation`, `tokenExecution` | `DemosTokens` from `@kynesyslabs/demosdk/websdk`; `demos.run.tokens` |
 | `escrow` | `escrow.EscrowTransaction` from `@kynesyslabs/demosdk`; `demos.run.escrow` |
@@ -129,7 +129,7 @@ validatorStake false true
 
 The SDK's rule is about the gas edit only. While forks `gasFeeSeparation`, `feeBinding` and `uniformTxFee` are active, the node charges no type the gas edit: a type that ships it pays its transaction fee instead. A `d402_payment` ships no gas edit, but pays its transaction fee while fork `txShapeBinding` is active.
 
-Tested with SDK 4.0.33, Node.js 22.23.3 and 20.20.0, offline, 2026-12-14.
+Tested with SDK 4.0.34, Node.js 22.23.3, offline, 2026-12-19.
 
 ## Related pages
 

@@ -1,10 +1,10 @@
 ---
 title: "Identity subpaths"
-description: "Values exported by @kynesyslabs/demosdk/abstraction, /identity, /identity/cci and /identity/vlei in SDK 4.0.33."
+description: "Values exported by @kynesyslabs/demosdk/abstraction, /identity, /identity/cci and /identity/vlei in SDK 4.0.34."
 icon: "fingerprint"
 ---
 
-Generated from the `@kynesyslabs/demosdk` 4.0.33 exports map and `src/abstraction/` and `src/identity/` in the SDK source. Node behaviour is that of a node build after `v1.0.0-rc.22`.
+Generated from the `@kynesyslabs/demosdk` 4.0.34 exports map and `src/abstraction/` and `src/identity/` in the SDK source. Node behaviour is that of `v1.0.0-rc.33`.
 
 | Subpath | Values |
 |---|---|
@@ -26,7 +26,7 @@ Every method takes a connected `Demos` instance as its first argument, except `c
 
 ### Methods that add or remove an identity
 
-Each of these builds an `identity` transaction, signs it with the connected wallet and calls `demos.confirm`. It returns the confirm result (`RPCResponseWithValidityData`) and sends nothing. Submit the result with `demos.broadcast`. At this build, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. See [Fees and units](/concepts/fees-and-units).
+Each of these builds an `identity` transaction, signs it with the connected wallet and calls `demos.confirm`. It returns the confirm result (`RPCResponseWithValidityData`) without broadcasting. Submit the result with `demos.broadcast`. At this build, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. See [Fees and units](/concepts/fees-and-units).
 
 `options.nonce` sets the nonce. Without it, the SDK uses its auto-nonce sequence or the confirmed nonce + 1.
 
@@ -53,6 +53,10 @@ Each of these builds an `identity` transaction, signs it with the connected wall
 | `removeHumanPassportIdentity` | `address: string, options?` |
 | `addEthosIdentity` | `payload: EthosWalletIdentity, options?` |
 | `removeEthosIdentity` | `payload: EthosIdentityRemoveData, options?` |
+
+For `addDomainIdentity`, serve the proof directly at `https://<host>/.well-known/demos-cci.txt` on a public host. The node follows no redirects and accepts at most 4096 bytes.
+
+With `txShapeBinding` active, a PQC assignment takes 1 to 4 entries. Use `falcon` or `ml-dsa`, an address of 1 to 4096 characters and a signature of 1 to 256 characters. An account can link up to 16 keys per algorithm. Across identity types, the node refuses additions that increase the entry count beyond 256 or the JSON size beyond 1 MiB.
 
 GitHub, Discord and X accounts link only through TLSNotary on a network where the fork `keylessWeb2Identity` is active; it is active from block 0 on mainnet. There, `addGithubIdentity`, `addTwitterIdentity`, `addDiscordIdentity` and `inferWeb2Identity` for those contexts throw before signing: `<context> accounts link through TLSNotary on this network (keylessWeb2Identity); use addWeb2IdentityViaTLSN.`
 
@@ -99,6 +103,8 @@ These send an RPC request to the node and return its answer. `resolveUDDomain` u
 | `getHumanPassportClaim` | `address` | `Promise<HumanPassportClaim>` |
 | `getEthosScore` | `walletAddress` | `Promise<RPCResponse>` |
 
+For `resolveUDDomain`, pass a domain of at most 253 characters with at least two dot-separated labels. Each label takes 1 to 63 ASCII letters, digits or hyphens. Start and end each label with a letter or digit. The node rejects other names with `Invalid domain`.
+
 Check `result` on every `RPCResponse`. See [SDK errors](/sdk/errors).
 
 ## Cross-chain proof helpers
@@ -109,6 +115,8 @@ Check `result` on every `RPCResponse`. See [SDK errors](/sdk/errors).
 | `XM_PROOF_MAX_AGE_MS` | number | `600000`. The node refuses a proof older than 10 minutes or more than 60 seconds ahead of its clock. |
 | `canonicalXmAddress` | function | `(chain, address) => string`. Trims the address; lower-cases it for `evm` and `aptos`. |
 | `xmBoundProofMessage` | function | `(chain, targetAddress, sender, issuedAt) => string`. Throws `issuedAt must be epoch milliseconds, got <value>` unless `issuedAt` is a non-negative integer of at most 15 digits. |
+
+For `inferXmIdentity`, supply a supported chain and subchain. For EVM, `chainId` must be a positive safe integer that matches the subchain. The node accepts up to 64 characters each for `chain` and `subchain`, 256 each for `targetAddress`, `displayAddress` and `publicKey`, 1024 for `signature` and 2048 for `signedData`.
 
 The node checks the same message under the fork `xmProofBinding`, active from block 0 on mainnet.
 
@@ -185,7 +193,7 @@ console.log(cci.isDemosClaim(claim)) // true
 console.log(cci.demosAddressFromClaim(claim) === cci.normalizeDemosAddress(demosAddress)) // true
 ```
 
-Tested with SDK 4.0.33 on Node.js 22.23.3, offline, 2026-12-14. Save as an `.mjs` file.
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19. Save as an `.mjs` file.
 
 ## Related pages
 

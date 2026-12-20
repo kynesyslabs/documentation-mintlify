@@ -8,13 +8,13 @@ The `EVM` class signs EVM transactions on your machine. It does not send them. T
 
 ## Before you start
 
-- SDK `@kynesyslabs/demosdk@4.0.33`, Node.js 22, ES modules (`"type": "module"` or `.mjs` files).
+- SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 22, ES modules (`"type": "module"` or `.mjs` files).
 - A throwaway Demos wallet, funded with testnet DEM. The XM transaction pays a Demos fee. See [Networks and endpoints](/concepts/networks-and-endpoints) for the RPC URL and [Fees and units](/concepts/fees-and-units) for fees.
 - A throwaway EVM account, funded on the chain you target. It pays the EVM gas.
 - An RPC URL for the EVM chain. Your script uses it to read fees and the account nonce, and to sign for the right chain id.
 
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
 ### Chains the node can send to
@@ -35,7 +35,7 @@ Every EVM operation needs `is_evm: true`. `prepareXMScript` sets it for you only
 
 This script sends 0.001 Sepolia ETH. Set these environment variables first:
 
-- `DEMOS_RPC`: the Demos RPC URL. The script falls back to `https://omnipoint.demos.network/rpc`.
+- Set `DEMOS_RPC` to a Demos validator RPC URL for broadcast.
 - `DEMOS_MNEMONIC`: the throwaway Demos wallet.
 - `EVM_RPC`: a Sepolia RPC URL.
 - `EVM_PRIVATE_KEY`: the throwaway EVM account's private key.
@@ -55,7 +55,7 @@ This script sends 0.001 Sepolia ETH. Set these environment variables first:
     `prepareXMScript` builds a script with one operation. Each `pay` or `contract_write` operation carries exactly one signed transaction.
   </Step>
   <Step title="Build, confirm and broadcast the Demos transaction">
-    `prepareXMPayload(script, demos)` signs a `crosschainOperation` transaction. It sets the nonce to your confirmed nonce plus one; pass `{ nonce }` as a third argument to choose it yourself. `confirm` returns the fee quote and sends nothing. `broadcast` runs the operation: the node sends the EVM transaction at this point.
+    `prepareXMPayload(script, demos)` signs a `crosschainOperation` transaction. It sets the nonce to your confirmed nonce plus one. Pass `{ nonce }` as a third argument to choose it yourself. `confirm` asks the node to check the transaction and quote the fee without broadcasting it. `broadcast` runs the operation: the node sends the EVM transaction at this point.
   </Step>
 </Steps>
 
@@ -64,7 +64,8 @@ import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/w
 import { EVM } from "@kynesyslabs/demosdk/xmcore"
 import { formatDem } from "@kynesyslabs/demosdk/utils"
 
-const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const DEMOS_RPC = process.env.DEMOS_RPC
+if (!DEMOS_RPC) throw new Error("Set DEMOS_RPC to a Demos validator RPC URL")
 const { DEMOS_MNEMONIC, EVM_RPC, EVM_PRIVATE_KEY, EVM_TO } = process.env
 
 // 1. Demos: connect, then load the throwaway wallet
@@ -102,7 +103,7 @@ console.log("result:", res.result)
 console.log(JSON.stringify(res.response, null, 2))
 ```
 
-Versions: `@kynesyslabs/demosdk` 4.0.33, a node build after `v1.0.0-rc.22`, Node.js 22, 2026-12-14.
+Versions: `@kynesyslabs/demosdk` 4.0.34, node `v1.0.0-rc.33`, Node.js 22, 2026-12-19.
 
 ## Check it worked
 
@@ -117,7 +118,7 @@ Versions: `@kynesyslabs/demosdk` 4.0.33, a node build after `v1.0.0-rc.22`, Node
 ```
 
 - `message` is `all_ops_ok`, `partial_success` or `all_ops_failed`. With `all_ops_failed`, `res.result` is `400`.
-- Each entry in `outcomes` is `ok`, `failed` or `unknown`. `unknown` means the EVM transaction may have been sent; look up its hash on the chain before you try again.
+- The EVM payment outcome is `ok` or `failed`. For other chains, see [XM outcomes](/sdk/cross-chain/the-xmscript).
 - `results` holds what the node got back for each operation, including the EVM transaction hash.
 
 A script with several operations runs them one after another. They are not atomic: if one fails, the ones before it may already be final on their chains.
@@ -135,7 +136,8 @@ import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/w
 import { EVM } from "@kynesyslabs/demosdk/xmcore"
 import { formatDem } from "@kynesyslabs/demosdk/utils"
 
-const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const DEMOS_RPC = process.env.DEMOS_RPC
+if (!DEMOS_RPC) throw new Error("Set DEMOS_RPC to a Demos validator RPC URL")
 const { DEMOS_MNEMONIC, EVM_RPC, EVM_PRIVATE_KEY, EVM_CONTRACT } = process.env
 
 // A contract with a function store(uint256)
@@ -185,13 +187,16 @@ An XM `contract_read` operation asks the node to call a `view` or `pure` functio
 | `method` | The function name. |
 | `params` | The arguments, as a list. |
 
+Include only the ABI entries you need. Pass the exact number of arguments in ABI order. The node checks the ABI, arguments and reply against the script’s [read limits](/sdk/cross-chain/the-xmscript#contract_read).
+
 The value comes back in the broadcast reply, in `results.<operation name>.result`, with `status: true`. The read is still a Demos transaction and pays a Demos fee.
 
 ```js evm-contract-read.mjs
 import { Demos, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
 import { formatDem } from "@kynesyslabs/demosdk/utils"
 
-const DEMOS_RPC = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const DEMOS_RPC = process.env.DEMOS_RPC
+if (!DEMOS_RPC) throw new Error("Set DEMOS_RPC to a Demos validator RPC URL")
 const { DEMOS_MNEMONIC, EVM_CONTRACT } = process.env
 
 const abi = [

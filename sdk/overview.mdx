@@ -4,15 +4,15 @@ description: "The parts of the Demos SDK, where to import each one from, and the
 icon: "gear-code"
 ---
 
-The Demos SDK is the npm package `@kynesyslabs/demosdk`. These pages describe version 4.0.33. It needs Node.js 20.19.0 or newer and is an ES module package.
+The Demos SDK is the npm package `@kynesyslabs/demosdk`. These pages describe version 4.0.34. It needs Node.js 20.19.0 or newer and is an ES module package.
 
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
 ## The WebSDK
 
-Most scripts use the WebSDK. Import it from `@kynesyslabs/demosdk/websdk`. The package root does not export `Demos`.
+Import the WebSDK from `@kynesyslabs/demosdk/websdk`. The package root does not export `Demos`.
 
 Its main exports:
 
@@ -28,13 +28,13 @@ The full list is in the [WebSDK reference](/sdk/reference/websdk).
 
 ## Start every script the same way
 
-A script that signs anything makes three calls, in this order:
+Before signing a transaction, set up the client in this order.
 
 1. `new Demos()` creates the client.
 2. `await demos.connect(rpcUrl)` connects it to a node.
 3. `await demos.connectWallet(mnemonic)` loads your wallet from its recovery phrase.
 
-Connect before you sign. Signing reads the network rules from the node first. Without a connection, `pay()` and `transfer()` throw `NetworkInfoUnavailableError` and nothing is signed.
+This example connects and loads the wallet. To sign a transfer, the SDK also reads the network rules and fee parameters. Without a connection, `pay()` and `transfer()` throw `NetworkInfoUnavailableError` before signing.
 
 ```typescript
 import { Demos } from "@kynesyslabs/demosdk/websdk"
@@ -51,7 +51,7 @@ console.log("connected as", address)
 
 Save it as `start.mjs` (or run it as TypeScript) and run it with Node.js 20.19.0 or newer. Top-level `await` needs an ES module.
 
-The RPC URL and the chain id of each network are on [Networks and endpoints](/concepts/networks-and-endpoints). To refuse signing for the wrong network, pass the chain id when you connect: `demos.connect(rpc, { expectedChainId })`.
+The public RPC URL and the chain ids are on [Networks and endpoints](/concepts/networks-and-endpoints). To refuse signing for the wrong network, pass the chain id when you connect: `demos.connect(rpc, { expectedChainId })`.
 
 To make a throwaway wallet, see [Create and use a wallet](/sdk/wallets-and-keys).
 

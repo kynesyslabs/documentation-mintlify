@@ -13,7 +13,7 @@ A node can run two WebSocket servers for instant messaging. Consensus does not u
 
 The node does not encrypt messages. The client encrypts each message before it sends it, and the node relays what it receives.
 
-This page describes the node at a build after `v1.0.0-rc.22` and the SDK `@kynesyslabs/demosdk@4.0.33`.
+This page describes node `v1.0.0-rc.33` and the SDK `@kynesyslabs/demosdk@4.0.34`.
 
 ## Before you start
 
@@ -32,11 +32,13 @@ The signaling server serves `MessagingPeer` clients on port 3005.
 
 ### Registration modes
 
-For mainnet messaging, configure `SIGNALING_REGISTER_MODE=strict`.
+Launch validators leave signaling off. If you run signaling on a mainnet chain id, set `SIGNALING_REGISTER_MODE=strict`.
+
+In strict mode, the client requests a challenge with `register_challenge`, signs the registration proof with its ed25519 key and registers with the `0x` ID of that key. The proof includes the challenge.
 
 ### Offline messages
 
-The server may queue messages for eligible offline recipients.
+The server queues messages for offline recipients only in strict mode and only for a key-bound `0x` ID. Otherwise the sender gets `PEER_NOT_FOUND`.
 
 Each sender can have up to 100 queued messages. Over that, the sender gets:
 
@@ -87,9 +89,9 @@ The L2PS messaging server serves `L2PSMessagingPeer` clients on port 3006. It se
 
 - It is off by default. Only the word `true`, in any case, turns it on.
 - Launch validators run the L2PS messaging server, with `L2PS_MESSAGING_ENABLED=true`.
-- `L2PS_MESSAGING_PORT` sets the port. A value outside 1 to 65535 falls back to 3006, and the node logs that it did.
+- `L2PS_MESSAGING_PORT` sets the port. Use a port from 1 to 65535. Compose uses the value for the host mapping too, so an invalid port can stop Compose before the node starts.
 - Compose publishes the port on `127.0.0.1` only, unless `L2PS_MESSAGING_BIND` names another address.
-- With the Compose `proxy` profile, Caddy serves it at `/messaging/`.
+- With the Compose `proxy` profile and `docker-compose.proxy.yml`, Caddy serves it at `/messaging/`. The override sets `L2PS_MESSAGING_TRUST_PROXY=true`. Leave this unset for direct connections. See [Reverse proxy](/operators/services/reverse-proxy).
 - The node does not start it while the fork `l2psGate` is active. If `l2psGate` activates while the server runs, the server refuses each frame with `L2PS_DISABLED` and `L2PS is not enabled on this network (fork l2psGate)`. See [Network rules](/protocol/network-rules).
 
 ### Turn the L2PS messaging server on
@@ -115,16 +117,16 @@ The L2PS messaging server serves `L2PSMessagingPeer` clients on port 3006. It se
 - **History proof.** To read history, the client signs `l2ps-im:v2:history:{nodeKey}:{session}:{l2psUid}:{peerKey}:{timestamp}`.
 - `nodeKey` and `session` come from the `hello` frame the node sends when a client connects. The timestamp must be within 5 minutes (300 s) of the node clock.
 - **Sizes.** A WebSocket frame can be up to 256 KB (262 144 bytes). The ciphertext inside a message can be up to 128 KB (131 072 bytes).
-- **Rate limits.** A client that sends too fast gets the error code `RATE_LIMITED`. The error payload carries `retryAfterMs`, the time in milliseconds to wait before it retries.
+- **Rate limits.** A client can get `RATE_LIMITED` when it sends too fast or when the node is busy checking history proofs. Wait the number of milliseconds in `retryAfterMs` before retrying.
 
-SDK 4.0.33 builds both proofs for you in `L2PSMessagingPeer`.
+SDK 4.0.34 builds both proofs for you in `L2PSMessagingPeer`.
 
 ## Clients
 
 Clients use the SDK subpath `@kynesyslabs/demosdk/instant-messaging`. See [Messaging in the SDK](/sdk/messaging/overview).
 
-- Both client classes need a global `WebSocket`. Node.js 22 has one. Node.js 20 does not.
-- `MessagingPeer` signs its registration with the SDK's shared `ucrypto` instance (from `@kynesyslabs/demosdk/encryption`). Call `await ucrypto.generateAllIdentities()` before `MessagingPeer.connect()`, or signing fails.
+- Both client classes need a global `WebSocket`.
+- `MessagingPeer` uses the `crypto` you pass it, for example `crypto: demos.crypto` from a connected instance. If you omit it, the client uses the shared `ucrypto` from `@kynesyslabs/demosdk/encryption`. In that case, call `await ucrypto.generateAllIdentities()` before `MessagingPeer.connect()`.
 - `L2PSMessagingPeer` does not encrypt. The caller passes a message it already encrypted.
 
 ## Check it worked
@@ -154,6 +156,7 @@ curl -s http://127.0.0.1:53550/health/subsystems | jq '.subsystems.signaling'
 
 | Log line | What it means | Fix |
 |---|---|---|
+| `Failed to store message` | The signaling server could not store the message on chain. | Check the node logs for the write error. |
 | `[NETWORK] Signaling server not started: SIGNALING_REGISTER_MODE=transitional on chain id …` | The node is on a mainnet chain id in `transitional` mode. | Set `SIGNALING_ENABLED=false`, as the mainnet sheet does, or `SIGNALING_REGISTER_MODE=strict`. |
 | `[NETWORK] Signaling server failed to start on port 3005: …` | The server could not start, for example because the port is in use. The node keeps running without it. | Free the port or set another `RPC_SIGNALING_PORT`, then recreate the container. |
 | `[L2PS-IM] Messaging server not started: L2PS is off on this network (fork l2psGate)` | `l2psGate` is active on this network. | None. L2PS messaging cannot run while L2PS is off. |

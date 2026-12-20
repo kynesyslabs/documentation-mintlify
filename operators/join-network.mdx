@@ -22,7 +22,7 @@ A node does not join a network by itself, and it has no single-validator mode. T
   | Genesis hash, genesis block hash (block 0), fork schedule digest and chain id | step 3 |
   | Peer list: each peer's public key and full URL, port included | step 5 |
 
-- **Validators only.** Your key is in the network's genesis, with the URL you gave as its `connection_url`.
+- **Validators.** For a genesis seat, check that the published genesis lists your key and its `connection_url`. To take a seat after launch, follow [Validator seats](/operators/validator-seats) to submit `validatorStake` with proof of an allowlisted Demos Node NFT.
 
 <Warning>
 Use the files exactly as published. Do not edit, reformat or regenerate them: a changed URL or key order builds a different block 0, and that node cannot join. Do not use `GET /genesis` on a running node to get a genesis: it returns the genesis data stored in that node's block 0, not the published file, and it carries no snapshot.
@@ -114,13 +114,17 @@ What each value does:
 
 Leave `DEMOS_ALLOW_UNPINNED_GENESIS` unset. On a chain id that is not a test network's the node refuses to start while it is set, even with a pin.
 
-Set `EXPOSED_URL` to the URL peers reach your node's RPC at. A validator uses exactly the `connection_url` the genesis lists for its key.
+Set `EXPOSED_URL` to the public HTTP or HTTPS origin of your RPC. Leave out credentials, paths, queries and fragments. The node advertises the origin without a trailing slash. For a genesis seat, match the `connection_url` in genesis. For a later seat, use this origin as `connectionUrl` in your first stake.
+
+On mainnet, check that your node can reach Solana RPCs on at least three different host names. To supply your own list, set `VALIDATOR_SOLANA_RPCS` in `.env` to comma-separated URLs. Two hosts must agree on proof transactions. A split over NFT ownership can delay a seat decision. One dissenting host alone does not delay an agreed ownership check.
+
+With `seatHolderChallenge` active from block 0 on mainnet, a synced node checks other validators' active and unstaking seats. If an NFT leaves its recorded wallet, the node can sign and submit a `validatorChallenge` automatically. Keep your NFT in the same wallet through the 20-block unstaking lock. See [Validator seats](/operators/validator-seats).
 </Step>
 
 <Step title="Seed the peer list">
 A new node knows no peer. Without one it stays dormant and produces no blocks. Write the network's peers into the node's state volume before the first start.
 
-The file maps each peer's public key to its full URL, port included:
+The file maps each peer’s public key to its HTTP or HTTPS origin. Include the RPC port and leave out any path.
 
 ```json
 {
@@ -257,6 +261,8 @@ You never write this file; the network publishes it. The fields help you read it
 | `timestamp` | Block 0 time in seconds, a positive integer string |
 | `status` | `confirmed` |
 | `validators` | One object per validator: `address`, `status`, `connection_url`, `staked_amount`, `first_seen`, `valid_at`; on a network with NFT-backed seats also `nft_mint`, `nft_owner`, `nft_proof_tx` |
+
+The mainnet template lists 62 forks. It sets 57 to height 0, including `storageAclCap` and `tlsnRefusalAccounting`, and five to `null`.
 
 A fork missing from `forks` takes the default of the node build. Only `osDenomination`, `gasFeeSeparation` and `nonceEnforcement` default to height 0; all others default to `null`. A genesis with a chain id that is not a test network's must list every fork the build knows, or the node refuses to boot. Which forks are active on each network is in [Network rules](/protocol/network-rules).
 

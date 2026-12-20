@@ -4,12 +4,12 @@ description: "Create a public profile, a team workspace with read groups and a b
 icon: "database"
 ---
 
-These recipes combine the storage program calls of the SDK. They cover a public profile, a team workspace that only listed members can read, and a binary document. For what storage programs are, see the [storage programs overview](/sdk/storage-programs/overview).
+These recipes combine the storage program calls of the SDK. They cover a public profile, a team workspace the owner and listed members can read, and a binary document. For what storage programs are, see the [storage programs overview](/sdk/storage-programs/overview).
 
 ## Before you start
 
-- SDK: `npm install @kynesyslabs/demosdk@4.0.33`. The files are ES modules for Node.js 22.
-- `DEMOS_RPC`: a Demos RPC URL. The files default to `https://omnipoint.demos.network/rpc`; see [Networks and endpoints](/concepts/networks-and-endpoints).
+- SDK: `npm install @kynesyslabs/demosdk@4.0.34`. The files are ES modules for Node.js 22.
+- Set `DEMOS_RPC` to a validator RPC URL for your network. Signing needs the current block height, network parameters and fork rules. See [Networks and endpoints](/concepts/networks-and-endpoints).
 - `DEMOS_MNEMONIC`: the recovery phrase of a throwaway wallet with testnet DEM.
 
 ### What is public
@@ -22,11 +22,11 @@ The SDK derives a program's address as `stor-` followed by the first 40 hex char
 
 ### Fees
 
-Storage operations may incur a storage fee in addition to the transaction fee described in [Fees and units](/concepts/fees-and-units).
+At launch, creating a program costs a 2 DEM transaction fee plus a storage fee. The storage fee is 1 DEM per started 10 240 bytes of data, with a minimum of 1 DEM. You pay in testnet DEM. The quote below shows the transaction fee. See [Fees and units](/concepts/fees-and-units).
 
 ### Limits
 
-- Up to 1 048 576 bytes per program.
+- On create and full write, data and metadata together must fit 1 048 576 bytes. See [Limits and fees](/sdk/storage-programs/overview#limits-and-fees) for JSON and metadata limits.
 - JSON data nests at most 64 levels.
 - Binary data is a base64 string. Anything else is refused with `Binary data must be valid base64 encoded string`.
 - Field and item operations (`SET_FIELD`, `SET_ITEM`, `APPEND_ITEM`, `DELETE_FIELD`, `DELETE_ITEM`) work on JSON programs only.
@@ -40,7 +40,8 @@ Each recipe imports this module. It connects before signing, which signing needs
 import { Demos } from "@kynesyslabs/demosdk/websdk"
 
 export async function openSession() {
-    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const rpc = process.env.DEMOS_RPC
+    if (!rpc) throw new Error("Set DEMOS_RPC to a validator RPC URL")
     const mnemonic = process.env.DEMOS_MNEMONIC
     if (!mnemonic) throw new Error("Set DEMOS_MNEMONIC")
     const demos = new Demos()
@@ -52,6 +53,7 @@ export async function openSession() {
 export async function send(demos, payload) {
     const tx = await demos.storagePrograms.sign(payload)
     const validity = await demos.confirm(tx)
+    console.log("fee quote:", validity.response.data.transaction.content.transaction_fee)
     const res = await demos.broadcast(validity)
     if (res.result !== 200) {
         throw new Error(`Broadcast refused: ${JSON.stringify(res.response)}`)
@@ -91,7 +93,7 @@ await send(demos, payload)
 
 ## Team workspace
 
-This program uses a restricted ACL with two groups that have read permission.
+This program uses a restricted ACL with two groups that have read permission. Set `TEAM` and `AUDITORS` to lowercase hex addresses separated by commas without spaces. Keep both lists together within 128 entries and the whole ACL within 8 192 bytes of UTF-8 JSON. The same [ACL limits](/sdk/storage-programs/access-control#the-acl) apply to updates.
 
 ```ts
 // create-workspace.mjs
@@ -142,7 +144,7 @@ if (reply.response === null) throw new Error("No program at this address, or it 
 console.log(reply.response.data)
 ```
 
-This file is `unrun`: it was not run against a node.
+Wait for the create transaction to be included before running this file.
 
 ### Change who can read
 
@@ -166,7 +168,7 @@ await send(demos, StorageProgram.updateAccessControl(WORKSPACE, acl))
 
 ## Binary document
 
-Binary data goes in as a base64 string. This program uses the owner-only ACL.
+Binary data goes in as a base64 string. Choose a small file. With gossip enabled, the base64 data, transaction edits and the rest of the broadcast envelope must fit 256 KiB together. This program uses the owner-only ACL.
 
 ```ts
 // store-document.mjs
@@ -216,7 +218,7 @@ await send(demos, StorageProgram.deleteStorageProgram(PROGRAM))
 
 A delete is soft. The address stays reserved to its owner.
 
-Recipe files tested offline with `@kynesyslabs/demosdk` 4.0.33 and Node.js 22 on 2026-12-14, except `read-workspace.mjs`, which changed after that run and is `unrun`.
+Written for SDK 4.0.34 and node `v1.0.0-rc.33`. These recipes were not run.
 
 ## Check it worked
 

@@ -1,15 +1,15 @@
 ---
 title: "Subpaths and imports"
-description: "Every import path that @kynesyslabs/demosdk 4.0.33 exports, what each one holds, and the paths that do not load."
+description: "Every import path that @kynesyslabs/demosdk 4.0.34 exports, what each one holds, and the paths that do not load."
 icon: "sitemap"
 ---
 
-This page lists the exports map of `@kynesyslabs/demosdk` 4.0.33 (`package.json`, field `exports`). You can import only the paths listed here. Any other path fails with `ERR_PACKAGE_PATH_NOT_EXPORTED`.
+This page lists the exports map of `@kynesyslabs/demosdk` 4.0.34 (`package.json`, field `exports`). You can import only the paths listed here. Any other path fails with `ERR_PACKAGE_PATH_NOT_EXPORTED`.
 
 ## Install
 
 ```bash
-npm install @kynesyslabs/demosdk@4.0.33
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
 The package is ESM only (`"type": "module"`) and declares `"engines": { "node": ">=20.19.0" }`.
@@ -55,7 +55,7 @@ console.log(demToOs("1.5")) // 1500000000n
 console.log(denomination.OS_PER_DEM) // 1000000000n
 ```
 
-Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 20.20.0, no network, 2026-12-14.
+Tested with: `@kynesyslabs/demosdk` 4.0.34, Node.js 22.23.3, no network, 2026-12-19.
 
 ## All subpaths
 
@@ -96,7 +96,7 @@ The SDK has 38 entries in its exports map. "Value exports" are the names you can
 | `@kynesyslabs/demosdk/d402/client` | `D402Client` | [d402](/sdk/reference/d402) |
 | `@kynesyslabs/demosdk/d402/server` | `D402Server`, `d402Required` | [d402](/sdk/reference/d402) |
 | `@kynesyslabs/demosdk/keyserver` | `KeyServerClient`, `OAuthError`, `verifyAttestation`, `verifyOAuthAttestation` | [Key Server](/sdk/reference/keyserver) |
-| `@kynesyslabs/demosdk/tlsnotary` | 38, plus a default export (`TLSNotary`) | [TLSNotary](/sdk/reference/tlsnotary) |
+| `@kynesyslabs/demosdk/tlsnotary` | 41, plus a default export (`TLSNotary`) | [TLSNotary](/sdk/reference/tlsnotary) |
 | `@kynesyslabs/demosdk/tlsnotary/auto-init` | `WASM_FILES`, `checkWasmAvailability`, `getWasmSourcePath`, `initTlsn`, `rawInit` | [TLSNotary](/sdk/reference/tlsnotary) |
 | `@kynesyslabs/demosdk/tlsnotary/service` | `TLSNotaryService`, `calculateStorageFee` | [TLSNotary](/sdk/reference/tlsnotary) |
 | `@kynesyslabs/demosdk/tlsnotary/webpack` | 7 webpack and dev-server config helpers | [TLSNotary](/sdk/reference/tlsnotary) |
@@ -125,7 +125,7 @@ Older pages and examples used these paths. None of them load.
 | `@kynesyslabs/demosdk/denomination` | `ERR_PACKAGE_PATH_NOT_EXPORTED` | `import { denomination } from "@kynesyslabs/demosdk"`, or the conversion functions from `@kynesyslabs/demosdk/utils` |
 | `@kynesyslabs/demosdk/instant_messaging` | `ERR_PACKAGE_PATH_NOT_EXPORTED` | `@kynesyslabs/demosdk/instant-messaging` |
 | `@kynesyslabs/demosdk/types/abstraction` | `ERR_PACKAGE_PATH_NOT_EXPORTED` | `@kynesyslabs/demosdk/abstraction`, which exports the identity payload types such as `InferFromSignaturePayload` |
-| `@kynesyslabs/demosdk/wallet/passkeys/passkeys` | `ERR_PACKAGE_PATH_NOT_EXPORTED` | not exported in 4.0.33 |
+| `@kynesyslabs/demosdk/wallet/passkeys/passkeys` | `ERR_PACKAGE_PATH_NOT_EXPORTED` | not exported in 4.0.34 |
 | `@/…` aliases such as `@/wallet/passkeys/passkeys` | `ERR_MODULE_NOT_FOUND` (`Cannot find package '@/wallet'`) | an import path from the table above |
 
 ```javascript
@@ -141,7 +141,7 @@ try {
 }
 ```
 
-Tested with: `@kynesyslabs/demosdk` 4.0.33, Node.js 20.20.0, no network, 2026-12-14.
+Tested with: `@kynesyslabs/demosdk` 4.0.34, Node.js 22.23.3, no network, 2026-12-19.
 
 ## Related pages
 

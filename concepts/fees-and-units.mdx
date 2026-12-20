@@ -4,9 +4,9 @@ description: "DEM and OS, what each transaction type pays, where fees go, and ho
 icon: "scale-balanced"
 ---
 
-DEM is the unit of value on Demos. On the beta mainnet it is testnet DEM, which has no market value. OS is the smallest unit of DEM. Fees are real charges, paid in DEM: most transaction types pay one, and [Other transaction types](#other-transaction-types) lists those that do not. The transaction fee is a flat amount per transaction; the size of the transaction does not change it.
+DEM is the unit of value on Demos. OS is its smallest unit. On the beta mainnet, you pay fees in testnet DEM, which has no market value. The transaction fee is a flat charge. See [Other transaction types](#other-transaction-types) for exceptions and separate charges.
 
-Checked against a node build after `v1.0.0-rc.22` and SDK `4.0.33` on 2026-12-14.
+Checked against node `v1.0.0-rc.33` and SDK `4.0.34` on 2026-12-19.
 
 ## Units
 
@@ -60,7 +60,7 @@ Run it with `node units.mjs` (an ES module; it needs no network). The last line 
 DEM amount "0.0000000001" exceeds maximum 9 decimal places
 ```
 
-Tested with SDK 4.0.33, Node.js 22.23.3 and 20.20.0, offline, 2026-12-14.
+Tested with SDK 4.0.34 and Node.js 22.23.3, offline, 2026-12-19.
 
 Pass DEM strings to `demToOs`, not JavaScript numbers, when the amount has decimals: a `number` cannot hold every 9-decimal value exactly.
 
@@ -70,7 +70,7 @@ Pass DEM strings to `demToOs`, not JavaScript numbers, when the amount has decim
 
 The node has two fee paths:
 
-- **Fee-separated path:** forks `gasFeeSeparation` and `feeBinding` are active, which puts a native send on this path. Every other type that pays a fee also needs `uniformTxFee`. The mainnet genesis template activates all three at block 0.
+- **Fee-separated path:** forks `gasFeeSeparation` and `feeBinding` are active, which puts a native send on this path. For `d402_payment`, the node also checks `txShapeBinding`. Other fee-paying types use `uniformTxFee`. The mainnet genesis template activates all four at block 0.
 - **Legacy path:** a network where those forks are not active. It charges by older rules that this page does not cover.
 
 Every amount in this section and in [Where fees go](#where-fees-go) belongs to the fee-separated path, unless a line says otherwise. To see which forks a network runs, see [Network rules](/protocol/network-rules).
@@ -86,16 +86,16 @@ A `native` transaction carries its fee in `content.transaction_fee`:
 | `additional_fee` | 0 |
 | `rpc_address` | `null` |
 
-The sender is debited `amount + network_fee + rpc_fee`. With the launch values, a send of 10 DEM debits 12 DEM.
+The transaction fee is `network_fee + rpc_fee + additional_fee`. The sender pays the amount sent plus that fee. With the launch values, a send of 10 DEM debits 12 DEM.
 
-- The SDK fills `transaction_fee` from the node's network parameters when it signs. If it cannot read them on a network where `gasFeeSeparation` is active, it signs nothing and throws `NetworkFeeUnavailableError`.
-- `confirm` checks the fee and the balance and returns the fee. It sends nothing. The fee it returns is the fee the block charges.
+- For a native send, SDK 4.0.34 reads `network_fee` and `rpc_fee` from the network parameters when signing. It sets `additional_fee` to 0 and `rpc_address` to `null`. If it cannot read the fees with `gasFeeSeparation` active, it signs nothing and throws `NetworkFeeUnavailableError`.
+- `confirm` checks the fee and balance for a native send and returns the signed fee. It does not broadcast the transaction or reserve the balance. The node checks funds again at broadcast.
 - The node refuses a native transaction whose fee fields differ from what the network computes, or that names an `rpc_address`.
-- The SDK also adds a flat 1 DEM gas edit to every transaction except the types listed below as paying no fee. It does so on either path. On the fee-separated path the node does not charge it on any type; it charges the transaction fee instead.
+- The SDK adds a flat 1 DEM gas edit on either path. It skips this edit for `identity`, `d402_payment` and, under `nftValidatorGating`, the four seat transactions listed below. On the fee-separated path the node charges the transaction fee instead of the gas edit.
 
 ### Other transaction types
 
-Every other type that pays a fee pays its `content.transaction_fee`, `network_fee + rpc_fee`, as a native send does: 2 DEM with the launch values. The node refuses fee fields that differ from what the network computes, or that name an `rpc_address`.
+For other fee-paying types, the same three fields in `content.transaction_fee` add up to 2 DEM at launch. The node refuses fee fields that differ from what the network computes or that name an `rpc_address`.
 
 | Transaction | Charge (fee-separated path) |
 |---|---|
@@ -128,13 +128,13 @@ The burn address is `0x` followed by 64 zeros. It is an ordinary account, so fee
 ## When a transaction fails
 
 - **Refused before a block** (by `confirm`, or because its type or feature is off on the network): it pays nothing and does not spend its nonce.
-- **Included in a block, then failed:** The transaction records a failed outcome; fees follow the network fee rules.
+- **Included in a block, then failed:** On mainnet, a transaction that fails during execution with the next nonce spends that nonce. The node charges the transaction fee if the account can pay it. The separate storage or TLSNotary charge does not apply to a failed operation. This includes a TLSNotary transition refused during block execution under `tlsnRefusalAccounting` (block 0 on mainnet).
 
 ## Read the values, do not copy them
 
 `network_fee`, `rpc_fee`, `additional_fee` and the split percentages are network parameters. Network governance can change them once fork `networkGovernance` is active; the mainnet genesis template gives it no activation height.
 
-So that your code stays right after a change, read the values from the network:
+Read the current values from the network before calculating a fee.
 
 - `demos.getNetworkParameters()` returns the current parameters: `networkFee`, `rpcFee`, `additionalFee` and the split percentages (`networkFeeBurnPct`, `networkFeeTreasuryPct` and others). On the fee-separated path, `networkFee` and `rpcFee` are charged as whole DEM per transaction: a value of `1` charges 1 DEM.
 - The fee of one transaction is in its `content.transaction_fee`, and `confirm` returns it before you broadcast.
