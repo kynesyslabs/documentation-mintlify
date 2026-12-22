@@ -1,459 +1,157 @@
 ---
-title: "Key Server OAuth"
-description: "Verify user ownership of GitHub and Discord accounts with DAHR attestation using the KeyServerClient."
+title: "Verify a GitHub or Discord account with the Key Server"
+description: "Run a Key Server OAuth sign-in from your app with KeyServerClient and handle its errors."
 icon: "key"
 ---
 
-# Key Server OAuth
+`KeyServerClient` runs an OAuth sign-in for a GitHub or Discord account at a Key Server and waits for the result. You import it from `@kynesyslabs/demosdk/keyserver`.
 
-The `KeyServerClient` enables dApps to verify user ownership of GitHub and Discord accounts through the Key Server OAuth flow. Each successful verification produces a **DAHR (Demos Attestation Hash Response)** attestation - a cryptographic proof that the Key Server performed the verification.
+The Key Server is a separate service with its own URL. A Demos node does not serve the `/oauth/*` routes, so you cannot point the client at a node RPC URL.
 
-## Installation
+## Before you start
 
-The KeyServerClient is included in the SDK:
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`.
+- **Runtime:** Node.js 20.19.0 or later. The client uses the global `fetch`.
+- **Key Server URL:** the base URL of the Key Server you use. Its operator gives you this URL. The sample reads it from the environment variable `KEYSERVER_URL`.
+- **Node URL:** the base URL of one Demos node. The sample reads it from the environment variable `DEMOS_NODE_URL` and asks that node for its public key. Use the [base URL of the node](/concepts/networks-and-endpoints) whose public key you want to pass to the Key Server.
+- **Cost.** The sample reads the node’s public key once. `KeyServerClient` then talks to the Key Server. Neither step sends a transaction or incurs a transaction fee.
 
-```bash
-npm install @kynesyslabs/demosdk
-# or
-bun add @kynesyslabs/demosdk
-```
+## Steps
 
-## Quick Start
+<Steps>
+  <Step title="Install the SDK">
+    ```bash
+    npm install @kynesyslabs/demosdk@4.0.34
+    ```
+  </Step>
+  <Step title="Check the node's public key">
+    The client needs the node's public key as `nodePubKey`. A node returns it at `GET /publickey` as a JSON string: the key in hex with a `0x` prefix.
 
-```typescript
-import { KeyServerClient } from "@kynesyslabs/demosdk/keyserver";
+    ```bash
+    curl "$DEMOS_NODE_URL/publickey"
+    ```
 
-const client = new KeyServerClient({
-    endpoint: "http://localhost:3030",  // Node RPC endpoint
-    nodePubKey: "abc123...",            // Node's Ed25519 public key
-});
+    The sample below reads the same value in code. The client sends `nodePubKey` as given with every `/oauth/init` and `/oauth/poll` request.
+  </Step>
+  <Step title="Write the script">
+    Save this as `verify-github.mjs`. The `.mjs` extension makes it an ES module, which allows top-level `await`.
 
-// Complete OAuth verification
-const result = await client.verifyOAuth("github", {
-    onAuthUrl: (url) => window.open(url),
-});
+    ```js verify-github.mjs
+    import { KeyServerClient, OAuthError } from "@kynesyslabs/demosdk/keyserver"
 
-console.log("Verified user:", result.user.username);
-console.log("Provider ID:", result.user.providerId);
-```
-
----
-
-## API Reference
-
-### KeyServerClient
-
-#### Constructor
-
-```typescript
-const client = new KeyServerClient({
-    endpoint: string;           // Key Server endpoint URL
-    nodePubKey: string;         // Node's Ed25519 public key (hex)
-    defaultWalletAddress?: string; // Optional default wallet for binding
-});
-```
-
-#### getProviders()
-
-Get list of available OAuth providers.
-
-```typescript
-const providers = await client.getProviders();
-// Returns: ["github", "discord"]
-```
-
-#### initiateOAuth()
-
-Start an OAuth flow and get the authorization URL.
-
-```typescript
-const result = await client.initiateOAuth("github", {
-    scopes?: string[];   // Optional custom scopes
-    timeout?: number;    // Flow timeout in ms (default: 600000)
-});
-
-// Returns:
-// {
-//   success: true,
-//   authUrl: "https://github.com/login/oauth/authorize?...",
-//   state: "abc123",
-//   expiresAt: 1703001234567
-// }
-```
-
-#### pollOAuth()
-
-Check the status of an OAuth flow.
-
-```typescript
-const result = await client.pollOAuth(state, walletBinding?);
-
-// Parameters:
-// - state: string - State identifier from initiateOAuth
-// - walletBinding?: WalletBinding - Optional wallet binding with signature
-
-// Returns:
-// {
-//   success: true,
-//   status: "pending" | "completed" | "failed" | "expired",
-//   result?: OAuthUserInfo,      // Present when completed
-//   attestation?: DAHRAttestation, // Present when completed
-//   error?: { code, message }    // Present when failed
-// }
-```
-
-#### verifyOAuth()
-
-Complete OAuth flow with automatic polling (recommended).
-
-```typescript
-const result = await client.verifyOAuth("github", {
-    onAuthUrl: (url, state) => {
-        // Display URL to user (e.g., open popup, show QR code)
-        window.open(url);
-    },
-    onPoll: (attempt, status) => {
-        // Optional: Show polling progress
-        console.log(`Attempt ${attempt}: ${status}`);
-    },
-    timeout: 300000,      // 5 minutes (default: 600000)
-    pollInterval: 2000,   // 2 seconds (default: 2000)
-    scopes: ["user:email"], // Optional custom scopes
-    walletBinding: async (state) => {
-        // Optional: Bind a wallet address to this verification
-        const message = `demos-oauth-bind:${state}`;
-        const signature = await wallet.signMessage(message);
-        return { address: wallet.address, signature, signatureType: "evm" };
-    },
-});
-
-// Returns:
-// {
-//   success: true,
-//   user: OAuthUserInfo,
-//   attestation: DAHRAttestation
-// }
-```
-
----
-
-## Types
-
-### OAuthUserInfo
-
-User identity information from OAuth provider.
-
-```typescript
-interface OAuthUserInfo {
-    service: "github" | "discord";
-    providerId: string;      // Provider's user ID
-    username: string;        // Provider's username
-    email?: string;          // If email scope was requested
-    avatarUrl?: string;      // User avatar URL
-    verifiedAt: number;      // Unix timestamp
-}
-```
-
-### WalletBinding
-
-Wallet binding for proving ownership during OAuth verification.
-
-```typescript
-interface WalletBinding {
-    address: string;           // Wallet address to bind
-    signature: string;         // Signature proving ownership
-    signatureType: "evm" | "solana" | "ed25519";  // Signature scheme
-}
-```
-
-The message to sign is: `demos-oauth-bind:{state}` where `state` is from `initiateOAuth()`.
-
-### DAHRAttestation
-
-Cryptographic proof of verification.
-
-```typescript
-interface DAHRAttestation {
-    requestHash: string;     // SHA256 of request payload
-    responseHash: string;    // SHA256 of response payload
-    signature: {
-        type: "Ed25519";
-        data: string;        // Hex-encoded signature
-    };
-    metadata: {
-        sessionId: string;
-        timestamp: number;
-        keyServerPubKey: string;
-        nodePubKey: string;
-        version: string;
-        walletBinding?: WalletBinding;  // Present if wallet was bound
-    };
-}
-```
-
----
-
-## Attestation Verification
-
-You can cryptographically verify that the Key Server actually signed the attestation:
-
-```typescript
-import {
-    KeyServerClient,
-    verifyOAuthAttestation
-} from "@kynesyslabs/demosdk/keyserver";
-
-const result = await client.verifyOAuth("github", { ... });
-
-// Verify the attestation
-const verification = verifyOAuthAttestation(
-    result,
-    KNOWN_KEY_SERVER_PUBKEY,  // Expected Key Server public key
-    {
-        maxAge: 3600000,         // Optional: max attestation age (default: 1 hour)
-        expectedNodePubKey: "...", // Optional: validate specific node
+    const endpoint = process.env.KEYSERVER_URL
+    const nodeUrl = process.env.DEMOS_NODE_URL
+    if (!endpoint || !nodeUrl) {
+        throw new Error("Set KEYSERVER_URL and DEMOS_NODE_URL")
     }
-);
 
-if (!verification.valid) {
-    console.error("Invalid attestation:", verification.reason);
-}
-```
-
-### Verification Options
-
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `maxAge` | number | 3600000 | Max attestation age in ms. Set to 0 to disable. |
-| `expectedNodePubKey` | string | - | Validate the attestation came from a specific node |
-
----
-
-## Error Handling
-
-The client throws `OAuthError` for all OAuth-related errors:
-
-```typescript
-import { KeyServerClient, OAuthError } from "@kynesyslabs/demosdk/keyserver";
-
-try {
-    const result = await client.verifyOAuth("github", { ... });
-} catch (error) {
-    if (error instanceof OAuthError) {
-        switch (error.code) {
-            case "OAUTH_DENIED":
-                console.log("User denied access");
-                break;
-            case "OAUTH_EXPIRED":
-                console.log("OAuth flow expired");
-                break;
-            case "OAUTH_TIMEOUT":
-                console.log("Polling timed out");
-                break;
-            case "NETWORK_ERROR":
-                console.log("Network error:", error.message);
-                break;
-            default:
-                console.log(`Error [${error.code}]: ${error.message}`);
-        }
+    // The node answers GET /publickey with its public key as a JSON string.
+    const res = await fetch(new URL("/publickey", nodeUrl))
+    if (!res.ok) {
+        throw new Error(`GET /publickey failed with HTTP ${res.status}`)
     }
-}
-```
+    const nodePubKey = await res.json()
 
-### Error Codes
-
-| Code | Description |
-|------|-------------|
-| `OAUTH_INVALID_SERVICE` | Invalid OAuth provider specified |
-| `OAUTH_NOT_CONFIGURED` | OAuth not configured on server |
-| `OAUTH_NOT_AVAILABLE` | OAuth service unavailable |
-| `OAUTH_DENIED` | User denied authorization |
-| `OAUTH_EXPIRED` | OAuth flow expired |
-| `OAUTH_PROVIDER_ERROR` | Error from OAuth provider |
-| `OAUTH_STATE_NOT_FOUND` | Invalid or expired state |
-| `OAUTH_STATE_MISMATCH` | State parameter mismatch |
-| `OAUTH_TIMEOUT` | Polling timed out |
-| `NETWORK_ERROR` | Network connection error |
-| `INTERNAL_ERROR` | Internal server error |
-
----
-
-## Wallet Binding
-
-Wallet binding allows you to cryptographically prove ownership of a blockchain wallet during OAuth verification. The wallet address and signature are included in the DAHR attestation, creating a verifiable link between the OAuth identity and the wallet.
-
-### Why Use Wallet Binding?
-
-- **Sybil Resistance**: Link social accounts to wallets to prevent one person from claiming multiple identities
-- **Access Control**: Gate access based on both wallet and verified social identity
-- **Attestation Integrity**: The wallet binding is part of the signed attestation, tamper-proof
-
-### How It Works
-
-1. User initiates OAuth flow
-2. dApp receives the `state` parameter in `onAuthUrl` callback
-3. User signs message `demos-oauth-bind:{state}` with their wallet
-4. Signature is sent with subsequent poll requests
-5. Key Server verifies the signature and includes binding in attestation
-
-### Usage
-
-You can provide wallet binding as a function that receives the state:
-
-```typescript
-const result = await client.verifyOAuth("github", {
-    onAuthUrl: (url) => window.open(url),
-    walletBinding: async (state) => {
-        // Sign with user's connected wallet
-        const message = `demos-oauth-bind:${state}`;
-        const signature = await wallet.signMessage(message);
-        return {
-            address: wallet.address,
-            signature,
-            signatureType: "evm"  // or "solana", "ed25519"
-        };
-    },
-});
-
-// The attestation now includes the wallet binding
-console.log("Bound wallet:", result.attestation.metadata.walletBinding?.address);
-```
-
-Or provide a pre-computed binding (if state is known ahead of time):
-
-```typescript
-const result = await client.verifyOAuth("github", {
-    onAuthUrl: (url) => window.open(url),
-    walletBinding: {
-        address: "0x123...",
-        signature: "0xabc...",
-        signatureType: "evm"
-    },
-});
-```
-
-### Supported Signature Types
-
-| Type | Description | Message Format |
-|------|-------------|----------------|
-| `evm` | Ethereum/EVM `personal_sign` or `eth_sign` | UTF-8 string |
-| `solana` | Solana `signMessage` | UTF-8 bytes |
-| `ed25519` | Raw Ed25519 signature | UTF-8 bytes |
-
----
-
-## Full Example
-
-Complete example with UI feedback and wallet binding:
-
-```typescript
-import {
-    KeyServerClient,
-    OAuthError,
-    verifyOAuthAttestation
-} from "@kynesyslabs/demosdk/keyserver";
-
-const KEY_SERVER_PUBKEY = "your_key_server_public_key_hex";
-
-async function verifyGitHubAccount(wallet: { address: string; signMessage: (msg: string) => Promise<string> }) {
-    const client = new KeyServerClient({
-        endpoint: "http://localhost:3030",
-        nodePubKey: "your_node_public_key_hex",
-    });
+    const client = new KeyServerClient({ endpoint, nodePubKey })
 
     try {
-        // Check available providers
-        const providers = await client.getProviders();
-        console.log("Available providers:", providers);
+        const providers = await client.getProviders()
+        console.log("Providers:", providers.join(", "))
 
-        // Start verification with wallet binding
         const result = await client.verifyOAuth("github", {
-            onAuthUrl: (url, state) => {
-                // Open GitHub auth in popup
-                const popup = window.open(url, "github-oauth", "width=600,height=700");
-
-                // Store state for CSRF protection
-                sessionStorage.setItem("oauth_state", state);
-            },
-            onPoll: (attempt, status) => {
-                // Update UI with progress
-                document.getElementById("status").textContent =
-                    `Waiting for authorization... (${status})`;
-            },
-            timeout: 300000, // 5 minutes
-            // Bind wallet to this OAuth verification
-            walletBinding: async (state) => {
-                const message = `demos-oauth-bind:${state}`;
-                const signature = await wallet.signMessage(message);
-                return {
-                    address: wallet.address,
-                    signature,
-                    signatureType: "evm"
-                };
-            },
-        });
-
-        // Verify attestation cryptographically
-        const verification = verifyOAuthAttestation(result, KEY_SERVER_PUBKEY);
-
-        if (!verification.valid) {
-            throw new Error(`Attestation invalid: ${verification.reason}`);
-        }
-
-        // Success!
-        console.log("Verified user:", result.user.username);
-        console.log("Provider ID:", result.user.providerId);
-        console.log("Attestation valid:", verification.valid);
-
-        // Check wallet binding in attestation
-        if (result.attestation.metadata.walletBinding) {
-            console.log("Bound wallet:", result.attestation.metadata.walletBinding.address);
-        }
-
-        return result;
-
+            onAuthUrl: authUrl => console.log("Open this URL to sign in:", authUrl),
+            onPoll: (attempt, status) => console.log(`Poll ${attempt}: ${status}`),
+        })
+        console.log("Verified:", result.user.service, result.user.username)
     } catch (error) {
-        if (error instanceof OAuthError) {
-            if (error.code === "OAUTH_DENIED") {
-                alert("You denied access. Please try again.");
-            } else if (error.code === "OAUTH_TIMEOUT") {
-                alert("Verification timed out. Please try again.");
-            } else {
-                alert(`Verification failed: ${error.message}`);
-            }
-        }
-        throw error;
+        if (!(error instanceof OAuthError)) throw error
+        console.error(`${error.code}: ${error.message}`)
+        process.exitCode = 1
     }
-}
-```
+    ```
 
----
+    Written for `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33`.
+  </Step>
+  <Step title="Run it and sign in">
+    Set `KEYSERVER_URL` and `DEMOS_NODE_URL` in your shell, then run:
 
-## Architecture
+    ```bash
+    node verify-github.mjs
+    ```
 
-The Key Server OAuth flow works as follows:
+    The script prints the sign-in URL. Open it in a browser and approve the request at GitHub. The client polls the Key Server until the flow ends.
+  </Step>
+</Steps>
 
-```
-┌─────────┐     ┌──────────┐     ┌────────────┐     ┌──────────────┐
-│  dApp   │────▶│   SDK    │────▶│  Node RPC  │────▶│  Key Server  │
-│         │     │ (Client) │     │            │     │              │
-└─────────┘     └──────────┘     └────────────┘     └──────────────┘
-                                                           │
-                                                           ▼
-                                                    ┌──────────────┐
-                                                    │   GitHub /   │
-                                                    │   Discord    │
-                                                    └──────────────┘
-```
+## Check it worked
 
-1. **dApp** calls `KeyServerClient.verifyOAuth()`
-2. **SDK** sends request to **Node RPC**
-3. **Node** proxies to **Key Server** (same host)
-4. **Key Server** redirects user to **GitHub/Discord**
-5. User authorizes, Key Server receives callback
-6. Key Server creates **DAHR attestation**
-7. Attestation returned through the chain to dApp
+A completed flow prints, in this order:
 
-<Info>
-The Key Server and Node communicate on the same host, so no signatures are needed for this internal communication. The DAHR attestation provides cryptographic proof to external parties.
-</Info>
+1. `Providers:` and the provider names the Key Server returns from `GET /oauth/providers`.
+2. `Open this URL to sign in:` and the sign-in URL.
+3. One `Poll` line per poll with the attempt number and status, for example `Poll 1: pending`. The last one says `completed`.
+4. `Verified: github` and the GitHub user name.
+
+The script exits with code 0. On an error it prints the error code and message and exits with code 1.
+
+## How `verifyOAuth` runs
+
+`verifyOAuth(service, options)` does these things in order:
+
+1. Sends `POST /oauth/init` to the Key Server with the service and `nodePubKey`.
+2. Calls `onAuthUrl(authUrl, state)`, so your app can show the sign-in URL.
+3. Sends `POST /oauth/poll` with the `state`. The first poll goes out at once; each later poll waits `pollInterval`.
+4. Stops when a poll returns `completed`, `failed` or `expired`, or when `timeout` runs out.
+
+| Option | Default | What it does |
+|---|---|---|
+| `timeout` | `600000` ms (10 minutes) | Limits the polling in step 3. It starts after `/oauth/init` returns and `onAuthUrl` has been called; `/oauth/init` itself has no time limit in the client. A poll request still open at the limit is cancelled. |
+| `pollInterval` | `2000` ms | Wait between two polls. |
+| `onAuthUrl` | none | Called once with `authUrl` and `state` after `/oauth/init`. |
+| `onPoll` | none | Called after each poll with the attempt number and the status. |
+| `scopes` | not sent | Sent to the Key Server in `/oauth/init` as you give them. |
+
+On `completed`, `verifyOAuth` returns:
+
+- `success`: `true`.
+- `user`: the account data the Key Server returned. The SDK types it as `OAuthUserInfo`, with `service`, `providerId`, `username`, `verifiedAt`, and `email` and `avatarUrl` when present.
+- `attestation`: the attestation object the Key Server returned, typed as `DAHRAttestation`.
+
+## Run the steps yourself
+
+You can call the steps one by one instead of `verifyOAuth`:
+
+- `getProviders()` returns the provider names from `GET /oauth/providers`.
+- `initiateOAuth(service, { scopes })` returns `authUrl`, `state` and `expiresAt`.
+- `pollOAuth(state)` returns the poll body. It does not throw when the status is `failed` or `expired`: it returns the body, with the Key Server's `error` object when the server sent one. Check `status` yourself. It throws only when the request fails or the body is not a poll answer.
+
+## If it fails
+
+The client reports request and verification errors as an `OAuthError` with a `code`, a `message`, and for some errors a `details` object (for example `url` and `status`).
+
+These errors come from the client itself:
+
+| `code` | `message` | Cause and fix |
+|---|---|---|
+| `NETWORK_ERROR` | `Key Server request failed with HTTP <status>` | The server answered with a status outside 2xx. The client does not read the body. A Demos node answers `404` for `/oauth/*`: if you see `HTTP 404`, check that `KEYSERVER_URL` is the Key Server, not a node. |
+| `NETWORK_ERROR` | `Failed to connect to Key Server: <detail>` | No connection. Check the URL and that the Key Server is up. |
+| `OAUTH_TIMEOUT` | `OAuth verification timed out after <timeout>ms` | No final status before `timeout`. Finish the sign-in sooner, or raise `timeout`. |
+| `OAUTH_TIMEOUT` | `OAuth request aborted after the remaining deadline` | A poll request was still open when `timeout` ran out. |
+| `OAUTH_EXPIRED` | `OAuth flow expired` | A poll returned `expired`. Start a new flow. |
+| `OAUTH_NOT_AVAILABLE` | The Key Server's message, or `Failed to get providers` | `getProviders()` got no provider list. |
+| `OAUTH_PROVIDER_ERROR` | `Verification failed` | A poll returned `failed` without an `error` object. |
+| `INTERNAL_ERROR` | `Unknown error` | `/oauth/init` returned `success: false` without an `error` object. |
+| `INTERNAL_ERROR` | `Key Server returned invalid JSON` | The body is not JSON. |
+| `INTERNAL_ERROR` | `Key Server returned a non-object JSON body` | The body is JSON but not an object. |
+| `INTERNAL_ERROR` | `Key Server returned an invalid poll response` | A poll body has no boolean `success` or no known `status`. |
+| `INTERNAL_ERROR` | `Completed but missing result or attestation` | A poll returned `completed` without `result` or `attestation`. |
+
+Other codes come from the Key Server. When `/oauth/init` returns `success: false`, or a poll returns `failed`, with an `error` object and a 2xx status, the client throws an `OAuthError` with that `code` and `message` as sent. The SDK's `OAuthErrorCode` type also lists `OAUTH_INVALID_SERVICE`, `OAUTH_NOT_CONFIGURED`, `OAUTH_DENIED`, `OAUTH_STATE_NOT_FOUND` and `OAUTH_STATE_MISMATCH`. The client never creates these codes itself; they reach you only from the Key Server.
+
+## Related pages
+
+- [Key Server client reference](/sdk/reference/keyserver)
+- [SDK errors](/sdk/errors)
+- [Node HTTP endpoints](/reference/http-endpoints), including `GET /publickey`
+- [Link GitHub, Discord and X accounts](/sdk/identities/web2-accounts)
+- [Web2 data: DAHR and TLSNotary](/sdk/web2/overview)

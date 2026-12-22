@@ -1,67 +1,143 @@
 ---
-title: "Getting Started"
-description: "Install the latest version of the SDK with:"
+title: "Install and connect"
+description: "Install the Demos SDK, connect it to a node and load a wallet, in the order signing needs."
 icon: "circle-play"
 ---
 
-# Getting Started
+This page installs `@kynesyslabs/demosdk`, connects a `Demos` instance to a node and loads a throwaway wallet. At the end you have a script that prints your address and the chain head.
 
-### Installation
+## Before you start
 
-Install the latest version of the SDK with:
+- **SDK.** These pages describe `@kynesyslabs/demosdk` 4.0.34, used with Demos node `v1.0.0-rc.33`.
+- **Runtime.** Node.js 20.19.0 or later, or a browser app built with a bundler such as Vite.
+- **Network.** Set `DEMOS_RPC` to your node’s RPC URL or leave it unset to use `https://omnipoint.demos.network/rpc`. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- **Cost.** Nothing on this page sends a transaction.
 
-<Tip>
-**Recommended**: We strongly recommend using [bun](https://bun.sh) as your package manager. All examples are tested with bun.
-</Tip>
+## Steps
+
+<Steps>
+  <Step title="Install the package">
+    ```bash
+    npm install @kynesyslabs/demosdk@4.0.34
+    ```
+
+    With bun:
+
+    ```bash
+    bun add @kynesyslabs/demosdk@4.0.34
+    ```
+
+    Keep the range inside 4.x. Use `^4.0.34` or an exact version. npm also holds a 6.0.1 release, published on 2025-08-11. A range such as `*` or `>=4` also allows 6.0.1.
+  </Step>
+
+  <Step title="Set up your runtime">
+    **Node.js.** No polyfills are needed. The package root has a `node` export condition. The samples on these pages are ES modules: save them as `.mjs` files, or set `"type": "module"` in your `package.json`.
+
+    **Browsers.** The package has a `browser` export condition that serves pre-bundled ES modules with `Buffer` and `process` built in. A Vite app builds with its default configuration; you do not add Node polyfills.
+  </Step>
+
+  <Step title="Create a throwaway wallet">
+    Use a new wallet for development. This script writes a new recovery phrase to a file only you can read, and prints the address:
+
+    ```javascript create-wallet.mjs
+    import { writeFileSync } from "node:fs"
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const demos = new Demos()
+    const mnemonic = demos.newMnemonic()
+    const address = await demos.connectWallet(mnemonic)
+
+    // Only you can read this file. Do not commit it.
+    writeFileSync("throwaway.mnemonic", mnemonic, { mode: 0o600, flag: "wx" })
+    console.log("address:", address)
+    ```
+
+    Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19.
+
+    ```bash
+    node create-wallet.mjs
+    ```
+
+    It prints `address: 0x` followed by 64 hex characters. The file holds a 12-word phrase. The script refuses to overwrite an existing `throwaway.mnemonic`. Never print or log the phrase.
+
+    To fund the address with testnet DEM, use the faucet at [faucet.demos.network](https://faucet.demos.network).
+  </Step>
+
+  <Step title="Connect, then load the wallet">
+    ```javascript hello.mjs
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    if (!mnemonic) throw new Error("Set DEMOS_MNEMONIC to a throwaway recovery phrase")
+
+    const demos = new Demos()
+    await demos.connect(rpc)
+    const address = await demos.connectWallet(mnemonic)
+    console.log("address:", address)
+
+    const head = await demos.getLastBlockNumber()
+    if (!Number.isSafeInteger(head)) throw new Error("No head height returned")
+    console.log("head block:", head)
+    ```
+
+    `connect(rpc)` sends an HTTP GET and checks for HTTP 200. `connectWallet(mnemonic)` derives your keys and returns your address. The separate `getLastBlockNumber()` call reads the chain head.
+
+    To pin the chain, pass its id: `await demos.connect(rpc, { expectedChainId })`. Signing then refuses, and signs nothing, when the node reports another chain id or reports fork `signatureDomain` as not active. Use the same option when reconnecting.
+  </Step>
+</Steps>
+
+## Check it worked
 
 ```bash
-bun add @kynesyslabs/demosdk@latest
+DEMOS_MNEMONIC="$(cat throwaway.mnemonic)" node hello.mjs
 ```
 
-### Polyfills
+The script prints two lines: `address: 0x…` with your address, and `head block:` with the current block height.
 
-When working on a browser environment, you need to configure polyfills for `Buffer`.
+## Connect before you sign
 
-For a Vite project, this can be done using the [vite-plugin-node-polyfills](https://www.npmjs.com/package/vite-plugin-node-polyfills) plugin.
+To sign a transfer, the SDK needs the chain head for `content.reference_block`, the network rules (`getNetworkInfo`) and the fee parameters (`getNetworkParameters`). Connect before you sign.
 
-```bash
-bun add --dev vite-plugin-node-polyfills
-```
+1. `new Demos()`
+2. `await demos.connect(rpc)`
+3. `await demos.connectWallet(mnemonic)`
+4. build and sign a transaction
 
-Then update your `vite.config.ts` to register the plugin and select polyfills.
+Without `connect()`, `pay()`, `transfer()` and `sign()` throw `NetworkInfoUnavailableError`, and nothing is signed.
 
-```typescript
-import { defineConfig } from "vite";
-import { nodePolyfills } from "vite-plugin-node-polyfills";
+## If it fails
 
-export default defineConfig({
-  plugins: [
-    // ...
-    nodePolyfills({
-      globals: {
-        Buffer: true,
-      },
-    }),
-  ],
-});
+| What you see | What to do |
+|---|---|
+| `connect()` throws | Check the URL and confirm that it answers HTTP 200. For the public URL, check [upstream health](https://omnipoint.demos.network/status). |
+| `Invalid recovery phrase: not a valid English BIP-39 mnemonic. …` | Check the phrase: English words, lower case, single spaces. |
+| `NetworkInfoUnavailableError` | The node did not answer `getNetworkInfo`. Call `connect()` first, or connect to another node. |
 
-```
+More errors: [SDK errors](/sdk/errors).
 
-Check out the [plugin documentation](https://www.npmjs.com/package/vite-plugin-node-polyfills) for configuring other polyfills.
+## Imports
 
-## Next Steps
+`Demos` is exported from `@kynesyslabs/demosdk/websdk`. The package root has no `Demos`. The main subpaths:
 
-<CardGroup cols={2}>
-  <Card title="Authentication" icon="key" href="/sdk/websdk/authentication/overview">
-    Set up wallet authentication and connect to the network
-  </Card>
-  <Card title="WebSDK Overview" icon="gear-code" href="/sdk/websdk/overview">
-    Explore the full WebSDK capabilities
-  </Card>
-  <Card title="Cross Chain" icon="link" href="/sdk/cross-chain/overview">
-    Learn about multi-chain integrations
-  </Card>
-  <Card title="Code Examples" icon="code" href="/sdk/cookbook/overview">
-    Jump into practical code examples
-  </Card>
-</CardGroup>
+| Import from | What it holds |
+|---|---|
+| `@kynesyslabs/demosdk/websdk` | `Demos`, `DemosTransactions`, and the errors `TransportError`, `NodeCallError`, `BroadcastTimeoutError`, `BroadcastFailedError`, `BroadcastOutcomeUnknownError` |
+| `@kynesyslabs/demosdk` | namespaces, including `denomination` (DEM and OS conversion, and the errors `NetworkInfoUnavailableError` and `NetworkFeeUnavailableError`) |
+| `@kynesyslabs/demosdk/types` | TypeScript types |
+| `@kynesyslabs/demosdk/utils` | helpers |
+| `@kynesyslabs/demosdk/abstraction` | identities |
+| `@kynesyslabs/demosdk/demoswork` | DemosWork |
+| `@kynesyslabs/demosdk/xmcore`, `/xm-websdk` | cross-chain operations; `xmcore/<chain>` per chain |
+| `@kynesyslabs/demosdk/storage` | storage programs |
+| `@kynesyslabs/demosdk/l2ps` | L2PS |
+| `@kynesyslabs/demosdk/encryption` | encryption and hashing |
+
+The full list is the `exports` map in the package's `package.json`.
+
+## Related pages
+
+- [Quickstart](/introduction/quick-start)
+- [How a transaction works](/sdk/transactions/overview)
+- [Send DEM](/sdk/transactions/send)
+- [Read the chain](/sdk/read-the-chain)

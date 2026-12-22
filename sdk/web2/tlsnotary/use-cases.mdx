@@ -1,240 +1,133 @@
 ---
-title: "TLSNotary Use Cases"
-description: "Common use cases for TLSNotary cryptographic attestation"
+title: "TLSNotary use cases"
+description: "Prove an HTTPS response, keep its body private, or link a GitHub, Discord or X account with TLSNotary, and choose what a proof reveals."
 icon: "lightbulb"
 ---
 
-# TLSNotary Use Cases
+Each case below starts from a `TLSNotaryService` built on a connected `Demos` instance with a funded wallet. The setup, the browser requirement and the webpack configuration are in [Build a TLSNotary web app](/sdk/web2/tlsnotary/build-tlsnotary-webapp).
 
-TLSNotary enables powerful use cases where you need to prove web content without revealing everything. Here are common scenarios:
+## Before you start
 
-### Financial Data Attestation
+- **Browser.** Attestation runs in a browser (Web Worker and WebAssembly).
+- **Network.** These examples target node `v1.0.0-rc.33`. On mainnet (chain id `8587492`) `@kynesyslabs/demosdk` 4.0.34 cannot attest: it has no mainnet notary pinned, and `createTLSNotary` throws before it sends anything. See [Requirements](/sdk/web2/tlsnotary/api-reference#requirements).
+- **Cost.** Your wallet pays in testnet DEM. A `tlsn_request` costs 1 DEM. A store costs `1 + ceil(proof.length / 1024)` DEM. Both pay the transaction fee as well. See [Charges](/sdk/web2/tlsnotary/api-reference#charges).
+- **Deadline.** Store or link a proof within 3600 s of attesting it.
+- **Public data.** What a stored proof reveals is public: the store transaction carries the presentation.
 
-Prove your account balance or financial status without revealing sensitive details:
+## Prove an API response and store it
 
-```typescript
-import { TLSNotaryService } from '@kynesyslabs/demosdk/tlsnotary';
+Attest one HTTPS response and keep the proof on chain. The default rules reveal the request line, `Host`, the `X-Demos-Bind` header, the response headers and the response body.
 
-const service = new TLSNotaryService(demos);
-
-// Request token and get TLSNotary instance
-const { tlsn, tokenId } = await service.createTLSNotary({
-    targetUrl: "https://api.bank.com/v1/accounts/balance"
-});
-
-// Perform attestation with selective disclosure.
-// Commit ranges are passed as the second argument, not inside the request.
-const result = await tlsn.attest(
-    {
-        url: "https://api.bank.com/v1/accounts/balance",
-        headers: {
-            "Authorization": `Bearer ${bankToken}`
-        }
-    },
-    // Only include the balance portion in the proof
-    {
-        sent: [{ start: 0, end: 100 }],
-        recv: [{ start: 0, end: 200 }]  // Just the balance field
+```js
+// service: a TLSNotaryService on a connected Demos instance with a funded wallet
+export async function attestAndStore(service, url) {
+    const { tlsn, tokenId } = await service.createTLSNotary({ targetUrl: url, purpose: "store" })
+    try {
+        const { presentation } = await tlsn.attest({ url })
+        return await service.storeProof(tokenId, JSON.stringify(presentation), {
+            storage: "onchain",
+        })
+    } finally {
+        tlsn.destroy()
     }
-);
-
-// Store proof on-chain
-await service.storeProof(tokenId, JSON.stringify(result.presentation), { storage: 'onchain' });
-
-// The proof shows: { balance: 15000.00, currency: "USD" }
-// Hidden: Account number, routing number, transaction details
-```
-
-**Real-world applications:**
-- Proof of funds for loan applications
-- Balance verification for rental applications
-- Asset attestation for DeFi protocols
-
-### Identity Verification
-
-Prove account ownership on web services without sharing credentials:
-
-```typescript
-const service = new TLSNotaryService(demos);
-
-// Request attestation token and TLSNotary instance
-const { tlsn, tokenId } = await service.createTLSNotary({
-    targetUrl: "https://api.twitter.com/2/users/me"
-});
-
-// Perform attestation
-const result = await tlsn.attest({
-    url: "https://api.twitter.com/2/users/me",
-    headers: {
-        "Authorization": `Bearer ${twitterToken}`
-    }
-});
-
-// Proves: You control @username with id 123456
-// Verifiable: Anyone can verify the proof
-```
-
-**Real-world applications:**
-- Social media verification for Web3 profiles
-- Sybil resistance in DAOs
-- Cross-platform identity bridging
-
-### API Response Attestation
-
-Create verifiable proofs of API responses for smart contracts or off-chain verification:
-
-```typescript
-const service = new TLSNotaryService(demos);
-
-// Request token
-const { tlsn, tokenId } = await service.createTLSNotary({
-    targetUrl: "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd"
-});
-
-// Attest cryptocurrency price at a specific moment
-const result = await tlsn.attest({
-    url: "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd"
-});
-
-// Proves: BTC = $67,543.21 at timestamp 1704067200
-// Use: Oracle data, price verification, historical proof
-```
-
-**Real-world applications:**
-- Decentralized oracle data
-- Price feed verification
-- Market data attestation
-
-### Employment & Income Verification
-
-Prove employment status or income without revealing full details:
-
-```typescript
-const service = new TLSNotaryService(demos);
-
-const { tlsn, tokenId } = await service.createTLSNotary({
-    targetUrl: "https://api.hr-platform.com/v1/employee/status"
-});
-
-// Prove employment at a company.
-// Commit ranges are passed as the second argument, not inside the request.
-const result = await tlsn.attest(
-    {
-        url: "https://api.hr-platform.com/v1/employee/status",
-        headers: {
-            "Authorization": `Bearer ${employeeToken}`
-        }
-    },
-    // Only commit the employment status portion, not salary or SSN
-    {
-        sent: [{ start: 0, end: 100 }],
-        recv: [{ start: 0, end: 150 }]  // Just employment status fields
-    }
-);
-
-// Proves: Employed at Company X, Role: Engineer, Since: 2022
-// Hidden: Salary, SSN, performance data
-```
-
-### Gaming & Achievement Verification
-
-Prove gaming achievements or statistics:
-
-```typescript
-const service = new TLSNotaryService(demos);
-
-const { tlsn, tokenId } = await service.createTLSNotary({
-    targetUrl: "https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v1"
-});
-
-// Prove Steam achievements
-const result = await tlsn.attest({
-    url: "https://api.steampowered.com/ISteamUserStats/GetPlayerAchievements/v1",
-    headers: { "key": steamApiKey }
-});
-
-// Proves: Player has achievement X in game Y
-// Use: NFT minting, tournament eligibility, rewards
-```
-
-### Comparison: When to Use What
-
-```typescript
-// DAHR - Fast, for general use, non-sensitive data
-const dahrResult = await dahr.startProxy({
-    url: "https://api.example.com/public-data",
-    method: "GET"
-});
-// Speed: ~500ms
-// On-chain: Hash of response
-// Privacy: Full response visible to proxy
-// Cost: Gas only
-
-// TLSNotary - Cryptographic proof, sensitive data
-const service = new TLSNotaryService(demos);
-const { tlsn, tokenId } = await service.createTLSNotary({
-    targetUrl: "https://api.example.com/private-data"
-});
-const result = await tlsn.attest(
-    { url: "https://api.example.com/private-data" },
-    { sent: [], recv: [{ start: 0, end: 100 }] }  // Selective disclosure (second arg)
-);
-// Speed: 2-5s
-// On-chain: Proof metadata only
-// Privacy: Selective disclosure via commit ranges
-// Cost: 1+ DEM + gas
-```
-
-### Decision Matrix
-
-| Scenario | Recommended | Reason |
-|----------|-------------|--------|
-| Public API data | DAHR | Speed, lower cost |
-| Price feeds | DAHR | Frequent updates, speed |
-| Bank account proof | TLSNotary | Confidential data |
-| Identity verification | TLSNotary | Selective disclosure |
-| Gaming stats | Either | Depends on sensitivity |
-| OAuth token exchange | DAHR | Speed critical |
-| Proof of reserves | TLSNotary | Cryptographic verification |
-
-### Integration with Smart Contracts
-
-TLSNotary proofs can be verified on-chain:
-
-```solidity
-// Example Solidity interface (conceptual)
-interface ITlsnVerifier {
-    function verifyProof(
-        bytes calldata proof,
-        bytes32 expectedHash
-    ) external view returns (bool);
-
-    function extractClaim(
-        bytes calldata proof,
-        string calldata jsonPath
-    ) external view returns (bytes memory);
-}
-
-// Usage in contract
-function claimReward(bytes calldata tlsnProof) external {
-    require(
-        verifier.verifyProof(tlsnProof, expectedProofHash),
-        "Invalid proof"
-    );
-
-    bytes memory balance = verifier.extractClaim(
-        tlsnProof,
-        "$.balance"
-    );
-
-    // Process based on verified balance
 }
 ```
 
-### Best Practices
+The result has `txHash` and `storageFee` (a `bigint` in OS). The proof is bound to your account and to this request: nobody else can store it, and it is stored once.
 
-1. **Minimize proof size**: Only request the data you need
-2. **Use redactions**: Hide sensitive fields you don't need to prove
-3. **Cache results**: TLSNotary proofs are reusable once created
-4. **Handle timeouts**: Large responses may take longer to notarize
-5. **Check costs**: Estimate storage costs before requesting large proofs
+## Prove an authenticated response without revealing its body
+
+Call an API with your own credential and prove the status line and headers of its answer, while the body and the credential value stay hidden.
+
+```js
+// apiToken: a credential for the API at url; its value is never revealed
+export async function attestPrivate(service, url, apiToken) {
+    const { tlsn, tokenId } = await service.createTLSNotary({ targetUrl: url, purpose: "store" })
+    try {
+        const { presentation } = await tlsn.attest({
+            url,
+            headers: { Authorization: `Bearer ${apiToken}` },
+            revealResponseBody: false,
+        })
+        return await service.storeProof(tokenId, JSON.stringify(presentation), {
+            storage: "onchain",
+        })
+    } finally {
+        tlsn.destroy()
+    }
+}
+```
+
+`Authorization`, `Proxy-Authorization` and `Cookie` are revealed by name only, and `Set-Cookie` in the response by name only. Other request headers that the SDK does not list as public are revealed by name only too.
+
+## Link a GitHub, Discord or X account
+
+To link an account, attest the platform's own "current user" endpoint with `purpose` set to the identity context. The node reads the account from the JSON body, so keep the default rules (body revealed).
+
+| Context | Host | Request | Active on mainnet |
+|---|---|---|---|
+| `github` | `api.github.com` | `GET /user` | from block 0 (fork `tlsnVerified`) |
+| `discord` | `discord.com` | `GET /api/users/@me` | from block 0 (fork `tlsnVerified`) |
+| `twitter` | `api.x.com` | `GET /2/users/me` | from block 0 (fork `keylessWeb2Identity`) |
+
+- From block 0 on mainnet (fork `keylessWeb2Identity`), GitHub, Discord and X accounts link only through TLSNotary.
+- The response must be status 200 with a JSON object that holds the account.
+- A proof made with `purpose: "store"` cannot be linked, and a proof for one context cannot be linked under another.
+- Telegram does not link through TLSNotary on these networks: the SDK throws and points to `addTelegramIdentity`.
+
+```js
+// githubToken: a GitHub token for the account; its value is never revealed
+export async function attestGithubAccount(service, githubToken) {
+    const url = "https://api.github.com/user"
+    const { tlsn, tokenId } = await service.createTLSNotary({ targetUrl: url, purpose: "github" })
+    try {
+        const result = await tlsn.attest({
+            url,
+            headers: { Authorization: `Bearer ${githubToken}`, "User-Agent": "demos-tlsn" },
+        })
+        return { tokenId, result }
+    } finally {
+        tlsn.destroy()
+    }
+}
+```
+
+Then link `result.presentation` within 3600 s with `addWeb2IdentityViaTLSN`; see [Link GitHub, Discord and X accounts](/sdk/identities/web2-accounts).
+
+## Choose what to reveal
+
+- **Default rules** fit most cases. Turn off the body with `revealResponseBody: false`. The full list is in [Reveal rules](/sdk/web2/tlsnotary/api-reference#reveal-rules).
+- **Custom ranges** (`attest(request, { sent, recv })`) are byte offsets into the raw transcript, not into the response body. The first received bytes are the status line and headers, so `recv: [{ start: 0, end: 200 }]` reveals the start of the headers, not a field of the body.
+  - The SDK always adds the request line, `Host` and `X-Demos-Bind` to `sent`.
+  - A range over a credential value throws before notarisation, for example `TLSNotary reveal ranges expose the value of the authorization request header; reveal its name only`. You have paid only the request.
+  - Reveal the header names and line endings. On the response side, hide only `Set-Cookie` values in the headers. You can still hide the body for a store.
+  - The SDK sets `Connection: close`. Header order can change between runs. If the SDK says the ranges could cover two exchanges, request a fresh session. See [Reveal rules](/sdk/web2/tlsnotary/api-reference#reveal-rules).
+- **To see the layout**, read a transcript with `getTranscript`. It uses the instance's proxy session, and a session serves one connection, so do it on a separate request (1 DEM) from the one you attest with:
+
+```js
+// Returns the raw request and response of one run as text. It holds your credential values: do not log or share it.
+export async function readTranscript(service, url, headers = {}) {
+    const { tlsn } = await service.createTLSNotary({ targetUrl: url, purpose: "store" })
+    try {
+        const { sent, recv } = await tlsn.getTranscript({ url, headers })
+        const text = bytes => new TextDecoder().decode(Uint8Array.from(bytes))
+        return { sent: text(sent), recv: text(recv) }
+    } finally {
+        tlsn.destroy()
+    }
+}
+```
+
+## What TLSNotary on Demos does not do
+
+- **No contract verifier.** Demos nodes verify a presentation when it is stored or linked. There is no smart contract that verifies it.
+- **No reusable proofs.** A proof is bound to one sender, one `tlsn_request` and one purpose, must be stored or linked within 3600 s, and is stored once.
+- **No proofs over 65 536 bytes.** The SDK refuses to sign a store of a larger presentation, and nodes refuse it.
+
+To have a node fetch a URL for you instead of proving it in the browser, see [Web2 data: DAHR and TLSNotary](/sdk/web2/overview).
+
+## Related pages
+
+- [TLSNotary API](/sdk/web2/tlsnotary/api-reference)
+- [Build a TLSNotary web app](/sdk/web2/tlsnotary/build-tlsnotary-webapp)
+- [Link GitHub, Discord and X accounts](/sdk/identities/web2-accounts)

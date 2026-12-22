@@ -1,0 +1,265 @@
+---
+title: "wallet module"
+description: "Reference for `@kynesyslabs/demosdk/wallet`: the `Wallet` class, which keeps an ed25519 key pair under a name, and `PasskeyUnsupportedError`."
+icon: "wallet"
+---
+
+Written from `src/wallet/` in `@kynesyslabs/demosdk` 4.0.34. Node behaviour is that of `v1.0.0-rc.33`.
+
+The wallet module keeps an ed25519 key pair under a name. It does not sign transactions. `transfer` signs with the wallet connected to the `Demos` instance you pass in. To create the wallet that signs your transactions, use `demos.connectWallet` with a recovery phrase: see [Wallets and keys](/sdk/wallets-and-keys).
+
+```bash
+npm install @kynesyslabs/demosdk@4.0.34
+```
+
+## Import
+
+```js
+import { Wallet } from "@kynesyslabs/demosdk/wallet"
+```
+
+`Wallet` is a namespace with two members:
+
+| Member | Kind |
+|---|---|
+| `Wallet.default` | the `Wallet` class |
+| `Wallet.PasskeyUnsupportedError` | error class thrown by `generatePasskey` |
+
+The package root exports the same namespace as `wallet.Wallet`:
+
+```js
+import { wallet } from "@kynesyslabs/demosdk"
+// wallet.Wallet.default is the Wallet class
+```
+
+The package does not export `PasskeyGenerator`. `@kynesyslabs/demosdk/wallet/passkeys` is not in the exports map: importing it fails with `ERR_PACKAGE_PATH_NOT_EXPORTED`.
+
+## `Wallet.default.getInstance(name)`
+
+```ts
+static getInstance(name: string): Wallet
+```
+
+Returns the wallet stored under `name` in this process. The first call for a name creates an empty wallet; later calls return the same object. The class constructor is private in the type declarations: use `getInstance`.
+
+An empty wallet holds no keys. `JSON.stringify` gives `{"publicKey":null}`.
+
+## Fields
+
+| Field | Type | Set by |
+|---|---|---|
+| `ed25519` | node-forge ed25519 key pair | `create`, `load`, `loadFromKey` |
+| `ed25519_hex.publicKey` | `string`: `0x` and 64 hex digits | `create`, `load`, `loadFromKey` |
+| `ed25519_hex.privateKey` | `string`: `0x` and 128 hex digits (64 bytes) | `create`, `load`, `loadFromKey` |
+| `rsa`, `rsa_hex` | declared | no method of the class sets them |
+
+These fields are not enumerable. `JSON.stringify(wallet)` returns only `{"publicKey":"0x…"}`, and `console.log(wallet)` in Node.js prints `Wallet {"publicKey":"0x…"}`. Read a key by its field name.
+
+## `create()`
+
+```ts
+create(): Promise<void>
+```
+
+Creates a new key pair from 32 random bytes. The key pair does not come from a recovery phrase. `demos.connectWalletFromPrivateKey` does not load it either: it treats a 32-byte key as a seed and derives a different address from it.
+
+```js create.mjs
+import { Wallet } from "@kynesyslabs/demosdk/wallet"
+
+const wallet = Wallet.default.getInstance("main")
+await wallet.create()
+
+console.log("public key:", wallet.ed25519_hex.publicKey)
+console.log(JSON.stringify(wallet))
+console.log(wallet)
+```
+
+```text
+public key: 0x<64 hex digits>
+{"publicKey":"0x<64 hex digits>"}
+Wallet {"publicKey":"0x<64 hex digits>"}
+```
+
+## `save(filename)`
+
+```ts
+save(filename: string): Promise<void>
+```
+
+Writes `ed25519_hex.privateKey` to `filename` as plain text: `0x` and 128 hex digits. The file is not encrypted. Anyone who can read it holds the key. It uses the Node.js `fs` module.
+
+## `load(filename)`
+
+```ts
+load(filename: string): Promise<void>
+```
+
+Reads a key file written by `save` and sets the fields. `filename` is resolved from the current working directory and must stay inside it.
+
+| Cause | Error text |
+|---|---|
+| The path resolves outside the working directory | `Path traversal attempt detected. Access is restricted.` |
+| The path contains a null byte | `Invalid file path: null byte detected` |
+
+## `loadFromKey(privateKey)`
+
+```ts
+loadFromKey(privateKey: string): Promise<void>
+```
+
+Sets the fields from a private key. Pass the key in the form of `ed25519_hex.privateKey`: `0x` and 128 hex digits. After loading, compare `ed25519_hex.publicKey` with the address you expect.
+
+Example for `save`, `load` and `loadFromKey`. It writes `wallet.key` in the working directory.
+
+```js keys.mjs
+import { Wallet } from "@kynesyslabs/demosdk/wallet"
+
+const original = Wallet.default.getInstance("original")
+await original.create()
+await original.save("wallet.key") // plain hex private key: keep this file secret
+
+const fromFile = Wallet.default.getInstance("from-file")
+await fromFile.load("wallet.key")
+
+const fromKey = Wallet.default.getInstance("from-key")
+await fromKey.loadFromKey(original.ed25519_hex.privateKey)
+
+console.log(fromFile.ed25519_hex.publicKey === original.ed25519_hex.publicKey)
+console.log(fromKey.ed25519_hex.publicKey === original.ed25519_hex.publicKey)
+```
+
+```text
+true
+true
+```
+
+## `getBalance()`
+
+```ts
+getBalance(): Promise<bigint | null>
+```
+
+Returns the balance of `ed25519_hex.publicKey` in OS. It reads through the shared `demos` instance exported by `@kynesyslabs/demosdk/websdk`, not through a `Demos` you created with `new Demos()`. Connect the shared instance first.
+
+When the shared instance is not connected, or the node does not answer, `getBalance` returns `0n`. A `0n` result does not prove the balance is zero. See [Read the chain](/sdk/read-the-chain).
+
+For units, see [Fees and units](/concepts/fees-and-units). For `DEMOS_RPC`, see [Networks and endpoints](/concepts/networks-and-endpoints).
+
+```js balance.mjs
+import { demos } from "@kynesyslabs/demosdk/websdk"
+import { Wallet } from "@kynesyslabs/demosdk/wallet"
+import { formatDem } from "@kynesyslabs/demosdk/utils"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+
+// getBalance() reads through this shared instance, so connect it first.
+await demos.connect(rpc)
+
+const wallet = Wallet.default.getInstance("main")
+await wallet.load("wallet.key")
+
+const balance = await wallet.getBalance()
+console.log("balance:", balance, "OS =", formatDem(balance))
+```
+
+## `transfer(to, amount, demos)`
+
+```ts
+transfer(to: string, amount: number | bigint, demos: Demos): Promise<RPCResponseWithValidityData>
+```
+
+Calls `demos.pay(to, amount)`, then `demos.confirm` on the signed transaction, and returns the confirm result. It sends nothing. Broadcast the result with `broadcast`.
+
+- The transaction is signed by the wallet connected to `demos`, not by this `Wallet`'s key.
+- `amount` is a `bigint` in OS, or a `number` in DEM.
+
+| Cause | Error text |
+|---|---|
+| `demos` has no wallet connected | `[REQUIRED] Wallet not connected` |
+| The node refuses the transaction | `[Confirm] Transaction is not valid: <message>` |
+
+For other errors, see [SDK errors](/sdk/errors). For the full send flow, see [Send DEM](/sdk/transactions/send).
+
+## `broadcast(validityData, demos)`
+
+```ts
+broadcast(validityData: RPCResponseWithValidityData, demos: Demos): Promise<any>
+```
+
+Returns `demos.broadcast(validityData)`. The broadcast is accepted only when `result` is `200`. Check it.
+
+Set `DEMOS_RPC` to a [validator RPC URL](/concepts/networks-and-endpoints) for this example. Set `DEMOS_MNEMONIC` to a throwaway wallet’s recovery phrase and `DEMOS_TO` to the recipient’s address. This transfer spends 1 testnet DEM plus the fee. The example prints the node’s native send quote before broadcasting.
+
+```js transfer.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { Wallet } from "@kynesyslabs/demosdk/wallet"
+import { formatDem } from "@kynesyslabs/demosdk/utils"
+
+const rpc = process.env.DEMOS_RPC
+if (!rpc) throw new Error("Set DEMOS_RPC to a validator RPC URL")
+const to = process.env.DEMOS_TO // recipient: 0x and 64 hex digits
+const amountOs = 1_000_000_000n // 1 DEM
+
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC) // this key signs
+
+const wallet = Wallet.default.getInstance("main")
+const validity = await wallet.transfer(to, amountOs, demos) // signs and quotes
+
+const quote = validity.response.data.transaction.attrs?.total_fee
+if (quote === undefined) throw new Error("Missing native fee quote")
+const feeOs = BigInt(quote)
+console.log("amount:", amountOs, "OS =", formatDem(amountOs))
+console.log("fee:", feeOs, "OS =", formatDem(feeOs))
+
+const sent = await wallet.broadcast(validity, demos)
+if (sent.result !== 200) throw new Error(`broadcast refused: ${JSON.stringify(sent.response)}`)
+console.log("hash:", validity.response.data.transaction.hash)
+```
+
+## `generatePasskey()`
+
+```ts
+generatePasskey(): Promise<string>
+```
+
+Always rejects with `PasskeyUnsupportedError`. It starts no process and reads no file. The SDK has no other passkey method.
+
+## `PasskeyUnsupportedError`
+
+| Property | Value |
+|---|---|
+| `name` | `PasskeyUnsupportedError` |
+| `code` | `PASSKEY_UNSUPPORTED` |
+| `message` | `Passkey generation is unsupported in this runtime. This package does not ship hmywallet/generate.sh, and a WebAuthn passkey must be created by the platform authenticator. No shell command was run and no key file was read.` |
+
+```js passkey.mjs
+import { Wallet } from "@kynesyslabs/demosdk/wallet"
+
+const wallet = Wallet.default.getInstance("main")
+try {
+    await wallet.generatePasskey()
+} catch (error) {
+    if (error instanceof Wallet.PasskeyUnsupportedError) {
+        console.log(error.code)
+    } else {
+        throw error
+    }
+}
+```
+
+```text
+PASSKEY_UNSUPPORTED
+```
+
+The `create`, `keys` and `passkey` examples were tested with `@kynesyslabs/demosdk` 4.0.34 on Node.js 22.23.3, without a network, 2026-12-19. Save each example as a `.mjs` file: they use top-level `await`.
+
+## Related pages
+
+- [Wallets and keys](/sdk/wallets-and-keys)
+- [Send DEM](/sdk/transactions/send)
+- [Read the chain](/sdk/read-the-chain)
+- [Fees and units](/concepts/fees-and-units)
+- [WebSDK reference](/sdk/reference/websdk)
+- [SDK errors](/sdk/errors)

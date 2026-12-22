@@ -1,105 +1,162 @@
 ---
-title: "Crosschain Swap"
-description: "Swap tokens between chains using the SDK's RubicBridge integration."
+title: "Get swap data for a cross-chain swap"
+description: "Quote a Rubic swap through a Demos node, then fetch the swap transaction that you sign and send on the source chain."
 icon: "arrows-turn-to-dots"
 ---
 
-# Crosschain SWAP
+`RubicBridge` asks a Demos node for a [Rubic](https://rubic.exchange) quote and for the swap transaction that goes with it. The node does not sign or send the swap. You sign it and send it on the source chain.
 
-`RubicBridge` is a thin SDK client for the node-side Rubic bridge integration. It exposes two methods — `getTrade` for quoting a swap, and `executeTrade` for committing it — both of which proxy through the connected DEMOS RPC.
+## Before you start
 
-## How to SWAP from one chain to another
+- SDK: `@kynesyslabs/demosdk@4.0.34`. Install it with `npm install @kynesyslabs/demosdk@4.0.34`.
+- Runtime: Node.js 22, as an ES module (`"type": "module"` in `package.json`) because the samples use top-level `await`.
+- The samples use `bridge` on a Demos node. The samples read `DEMOS_RPC` and default to `https://omnipoint.demos.network/rpc`. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- Wallet: the samples create a new wallet with `demos.newMnemonic()` and never print it. The node's bridge handler does not read the sender identity.
+- A source-chain wallet that holds the token you swap, and a library for that chain to sign and send the transaction.
 
-### 1. Connect to the network
+## How the flow works
 
-```ts
-import { Demos, RubicBridge } from "@kynesyslabs/demosdk/websdk"
-import {
-    BridgeTradePayload,
-    SupportedChains,
-} from "@kynesyslabs/demosdk/bridge"
+1. `getTrade` sends `get_trade` to the node. The node asks the Rubic API for a quote and returns Rubic's JSON unchanged in `response`.
+2. `executeTrade` sends `execute_trade` with `fromAddress` and `quoteId`. The node asks the Rubic API for the swap transaction and returns Rubic's JSON unchanged in `response`.
+3. You sign that transaction and send it on the source chain.
 
-const rpc = "https://node2.demos.sh"
-const demos = new Demos()
-await demos.connect(rpc)
-await demos.connectWallet(mnemonic)
-```
+The node adds the referrer and integrator addresses set by its operator to each Rubic request.
 
-### 2. Create a `RubicBridge` instance
+## Steps
 
-`RubicBridge` is stateless — there are no constructor arguments. The chain and payload are passed per call.
+<Steps>
+  <Step title="Build the payload">
+    `BridgeTradePayload` has five fields:
 
-```ts
-const bridge = new RubicBridge()
-```
+    | Field | Value |
+    |---|---|
+    | `fromToken`, `toToken` | `"NATIVE"`, `"USDC"` or `"USDT"`. `"NATIVE"` is the native token of that chain (ETH on Ethereum), not DEM. |
+    | `amount` | The amount of the source token in token units, as a number or a string. For 10 USDT write `10` or `"10"`. The SDK applies no DEM or OS conversion. |
+    | `fromChainId`, `toChainId` | Chain ids from the table on [Get Rubic bridge quotes and swap data](/sdk/bridges/overview#chains-and-tokens). |
 
-### 3. Build the trade payload
+    The node accepts the nine chain ids in that table and no others. It handles mainnet chains only. Any other id makes the node throw `Unsupported chain ID: <id>`.
+  </Step>
 
-`BridgeTradePayload.amount` and the chain IDs refer to the **source chain's** native units, **not** Demos OS. For example, an EVM swap of 10 USDT uses `amount: 10` because Rubic itself handles the on-chain decimal conversion.
+  <Step title="Get the quote">
+    The arguments are `demos`, the chain key, and the payload. The node ignores the chain key and reads both chains from `fromChainId` and `toChainId`. Pass the key of the source chain.
 
-```ts
-// Swap 10 USDT from Polygon (chain 137) to Ethereum (chain 1).
-const payload: BridgeTradePayload = {
-    fromToken: "USDT",
-    toToken: "USDT",
-    amount: 10,
-    fromChainId: 137,
-    toChainId: 1,
-}
-```
+    ```ts quote.ts
+    import { Demos, RubicBridge } from "@kynesyslabs/demosdk/websdk"
+    import { SupportedChains } from "@kynesyslabs/demosdk/bridge"
+    import type { BridgeTradePayload } from "@kynesyslabs/demosdk/bridge"
 
-Valid `fromToken` / `toToken` values are `"NATIVE"`, `"USDC"`, and `"USDT"`. `"NATIVE"` refers to the source chain's native token (e.g. ETH on Ethereum, MATIC on Polygon) — **not** Demos `DEM`.
+    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
 
-`SupportedChains` is exported as a string-valued object with these keys:
+    const demos = new Demos()
+    await demos.connect(rpc)
+    // A new wallet with no balance. The bridge calls only sign the request header.
+    await demos.connectWallet(demos.newMnemonic())
 
-```ts
-export const SupportedChains = {
-    ETH: "ETH",
-    POLYGON: "POLYGON",
-    BSC: "BSC",
-    AVALANCHE: "AVALANCHE",
-    OPTIMISM: "OPTIMISM",
-    ARBITRUM: "ARBITRUM",
-    LINEA: "LINEA",
-    BASE: "BASE",
-    SOLANA: "SOLANA",
-}
-```
+    // 10 USDT on Polygon (chain id 137) to USDT on Ethereum (chain id 1).
+    const payload: BridgeTradePayload = {
+        fromToken: "USDT",
+        toToken: "USDT",
+        amount: 10,
+        fromChainId: 137,
+        toChainId: 1,
+    }
 
-The first argument to `getTrade` / `executeTrade` is the **source chain key** (`SupportedChains.POLYGON` in this example).
+    const bridge = new RubicBridge()
+    const quote = await bridge.getTrade(demos, SupportedChains.POLYGON, payload)
 
-### 4. Quote the trade
+    if (quote.result !== 200) {
+        throw new Error(`get_trade failed with result ${quote.result}`)
+    }
+    console.log(JSON.stringify(quote.response, null, 2))
+    ```
 
-```ts
-const trade = await bridge.getTrade(
-    demos,
-    SupportedChains.POLYGON,
-    payload,
-)
-```
+    Read the quote in the output and find its quote id.
+  </Step>
 
-`getTrade` returns the standard `RPCResponse`. Inspect `trade.response` for the quoted route and pricing before committing.
+  <Step title="Get the swap transaction">
+    Send the same payload with two more fields:
 
-### 5. Execute the trade
+    | Field | Meaning |
+    |---|---|
+    | `fromAddress` | Your address on the source chain. |
+    | `quoteId` | The quote id from the `get_trade` reply. |
+    | `toAddress` (optional) | The receiving address. It defaults to `fromAddress`. |
 
-If the quote looks good, commit the swap with `executeTrade`. The same `payload` is passed — there is no separate "trade object" to forward.
+    ```ts swap-data.ts
+    import { Demos, RubicBridge } from "@kynesyslabs/demosdk/websdk"
+    import { SupportedChains } from "@kynesyslabs/demosdk/bridge"
+    import type { BridgeTradePayload } from "@kynesyslabs/demosdk/bridge"
 
-```ts
-const receipt = await bridge.executeTrade(
-    demos,
-    SupportedChains.POLYGON,
-    payload,
-)
-```
+    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const fromAddress = process.env.FROM_ADDRESS // your address on Polygon
+    const quoteId = process.env.QUOTE_ID // the quote id from the get_trade reply
+    if (!fromAddress || !quoteId) {
+        throw new Error("Set FROM_ADDRESS and QUOTE_ID")
+    }
 
-The result wraps the source-chain transaction hash, e.g.
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(demos.newMnemonic())
 
-```ts
-"0x2342692074a7484f3ac9713d36cd23fdc1c51810d03639e5cf651bfefb62fdc3"
-```
+    const payload: BridgeTradePayload = {
+        fromToken: "USDT",
+        toToken: "USDT",
+        amount: 10,
+        fromChainId: 137,
+        toChainId: 1,
+    }
 
-[PolygonScan](https://polygonscan.com/tx/0x2342692074a7484f3ac9713d36cd23fdc1c51810d03639e5cf651bfefb62fdc3)
+    // Same payload as the quote, plus fromAddress and quoteId. Add toAddress to
+    // receive on a different address; it defaults to fromAddress.
+    const request = { ...payload, fromAddress, quoteId }
 
-<Info>
-For local development against an unfunded source chain, `RubicBridge.executeMockTrade(demos, chain, wrappedTrade)` accepts a `WrappedCrossChainTrade` (from `rubic-sdk`) and exercises the same RPC path without broadcasting on the foreign chain.
-</Info>
+    const bridge = new RubicBridge()
+    const swap = await bridge.executeTrade(demos, SupportedChains.POLYGON, request)
+
+    if (swap.result !== 200) {
+        throw new Error(`execute_trade failed with result ${swap.result}`)
+    }
+    // Rubic's transaction for you to sign and send on the source chain.
+    console.log(JSON.stringify(swap.response, null, 2))
+    ```
+
+    Build `request` as a variable, as the sample does. The SDK types `executeTrade` with `BridgeTradePayload`, and a type-check refuses an object literal that adds fields to it.
+  </Step>
+
+  <Step title="Sign and send it on the source chain">
+    `swap.response` is the swap transaction that Rubic built. Sign it and send it with the wallet library of the source chain. The node does not broadcast it, and `RubicBridge` has no call that does.
+  </Step>
+</Steps>
+
+Written for `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33` on the beta mainnet. Type-checked with TypeScript 5.9.3 on Node.js 22.23.3, 2026-12-19. Only the request builders ran, with a local stand-in for `rpcCall`. No calls went to a node or to Rubic.
+
+Run a sample with `node --experimental-strip-types quote.ts`.
+
+## Check it worked
+
+- `quote.result` is `200` and `quote.response` is the JSON body that Rubic returned.
+- `swap.result` is `200` and `swap.response` holds the transaction to sign.
+
+The SDK sends each call as `bridge` with the inner method `get_trade` or `execute_trade`, and signs the request header with the connected wallet.
+
+## If it fails
+
+| What you see | Cause |
+|---|---|
+| `result` is `500` and the SDK logs an error with `console.error` | The node threw. It throws on an unsupported chain id and when the Rubic API answers with an error status. The node's RPC server answers HTTP 400 with `{"error":"Invalid request format"}`, and the SDK turns that into `result: 500`. The cause is in the node's log, not in the reply. See [SDK errors](/sdk/errors). |
+| `result` is `400` and `extra` is `Payload failed to execute` | The node does not know the inner method. `executeMockTrade` always gets this reply. |
+
+`rpcCall` does not throw on a failed request, so check `result` as the samples do.
+
+## What this page does not cover
+
+- `RubicBridge.executeMockTrade` is deprecated. This node does not implement `execute_mock_trade` and returns the `400` reply above.
+- `@kynesyslabs/demosdk/bridge` also exports `NativeBridgeMethods`. The node's `nativeBridge` RPC call answers `501` with `Native bridge operations are not implemented on this node`. There is no recipe for it.
+- `rubic-sdk` is an optional dependency of the SDK. The `/bridge` subpath loads without it; it supplies only the `CrossChainTrade` and `WrappedCrossChainTrade` types.
+
+## Related pages
+
+- [Get Rubic bridge quotes and swap data](/sdk/bridges/overview)
+- [Bridge reference](/sdk/reference/bridge)
+- [Networks and endpoints](/concepts/networks-and-endpoints)
+- [Recipes](/sdk/cookbook/overview)

@@ -1,0 +1,227 @@
+---
+title: "ZK identity"
+description: "Prove that you hold an enrolled identity commitment without saying which one, and earn ZK attestation points once."
+icon: "fingerprint"
+---
+
+A ZK identity lets you prove that you hold one of the identity commitments enrolled on the network, without saying which one. Today the proof has one use: an accepted attestation credits 10 points by default (`ZK_ATTESTATION_POINTS`) once per commitment.
+
+The flow has two transactions:
+
+1. **Enrol.** You send a commitment, `zk_commitmentadd`, from an account that has a linked GitHub, Discord, Twitter or Telegram identity.
+2. **Attest.** Later you send `zk_attestationadd`: a Groth16 proof that your commitment is in the commitment tree, under the context `demos-identity-attestation-v1`, against the current tree root.
+
+## What is on at launch
+
+From block 0 on mainnet: forks `zkEnrollmentBinding`, `zkProofBudget` and `zkCanonicalSignals`. See [Network rules](/protocol/network-rules) for the fork schedule.
+
+## How enrolment works
+
+You create a secret on your own device. The SDK hashes your provider id and the secret into a commitment. The transaction carries the commitment, provider and timestamp. Keep the secret on your device.
+
+The node accepts a commitment only under these rules:
+
+- The sending account has a linked identity for the provider the commitment names: `github`, `discord`, `twitter` or `telegram`. Link it first; see [Link GitHub, Discord and X accounts](/sdk/identities/web2-accounts) and [Telegram](/sdk/identities/telegram).
+- One commitment per account and provider.
+- One commitment per linked identity, whichever Demos account links it.
+
+The commitment joins the commitment tree when its block is committed. The tree has depth 20.
+
+## How attestation works
+
+The node checks each attestation in full when its block is applied:
+
+- The proof is a valid Groth16 proof for the identity circuit.
+- The context public signal is `demos-identity-attestation-v1`. No other context is accepted.
+- The Merkle root in the proof is the current root of the commitment tree. Each new commitment changes the root. If the root changes before your attestation is included, the attestation fails; build it again.
+- The nullifier has not been used. Your nullifier depends on your provider id, your secret and the fixed context, so each commitment can attest once.
+- A block checks at most 8 attestation proofs (`zkProofBudget`). When the block has 8 attestations, further attestations wait in the mempool. Check the transaction status before sending another proof.
+
+By default an accepted attestation credits 10 points to the account that **submitted** the transaction. See [Points](/protocol/incentives/points).
+
+Enrolment and attestation are `identity` transactions. At this build, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. See [Fees and units](/concepts/fees-and-units).
+
+## What is public and what is hidden
+
+| Item | Public | Where |
+| --- | --- | --- |
+| Provider type (`github`, `discord`, `twitter`, `telegram`) | Yes | Both payloads carry `provider` |
+| Enrolling account | Yes | Sender of `zk_commitmentadd` |
+| Linked identity id that backs the commitment | Yes, in node state | Stored with the commitment |
+| Attesting account | Yes | Sender of `zk_attestationadd`; it receives the points |
+| Nullifier | Yes | Payload and public signals |
+| Which commitment the attestation proves | No | Hidden by the proof |
+| Your secret | No | Never leaves your device |
+
+## What it does not do
+
+- It does not hide that you enrolled, or which provider you enrolled with.
+- It does not let you attest twice with one commitment.
+- The node does not store or recover your secret. If you lose it, you cannot attest for that commitment.
+
+## Keys and circuit files
+
+The circuit keys come from the `kynesyslabs/zk_ceremony` ceremony. The SDK downloads the circuit files it needs to prove (`identity_with_merkle.wasm`, `identity_with_merkle_final.zkey`, `verification_key_merkle.json`) from that repository at a pinned commit. It refuses any file whose SHA-256 does not match the pinned value.
+
+Node operators: the node side is covered in [Set up an L2PS subnet and the ZK keys](/operators/services/l2ps-and-zk).
+
+## Transaction form
+
+Both methods are `identity` transactions. `content.data` is `["identity", payload]`, where `payload` has `context: "zk"`, a `method`, and an array of entries:
+
+```typescript
+// @kynesyslabs/demosdk 4.0.34, src/types/abstraction/index.ts
+interface ZkCommitmentAddPayload {
+    context: "zk"
+    method: "zk_commitmentadd"
+    payload: IdentityCommitmentPayload[]
+}
+
+interface ZkAttestationAddPayload {
+    context: "zk"
+    method: "zk_attestationadd"
+    payload: IdentityAttestationPayload[]
+}
+
+interface IdentityCommitmentPayload {
+    commitment_hash: string   // decimal field element
+    provider: string          // "github" | "discord" | "twitter" | "telegram"
+    timestamp: number
+}
+
+interface IdentityAttestationPayload {
+    nullifier_hash: string
+    merkle_root: string
+    proof: Groth16Proof       // pi_a, pi_b, pi_c, protocol, curve?
+    public_signals: string[]  // [nullifier, context, merkle_root]
+    provider: string
+}
+```
+
+### Public signals
+
+`public_signals` is `[nullifier, context, merkle_root]`, each a decimal string. `context` is the field element of the text `demos-identity-attestation-v1`.
+
+### Circuit inputs
+
+The circuit is `IdentityProofWithMerkle(20)`.
+
+| Input | Kind | Meaning |
+| --- | --- | --- |
+| `provider_id` | private | Your provider id as a field element |
+| `secret` | private | Your secret as a field element |
+| `pathElements[20]` | private | Merkle path siblings |
+| `pathIndices[20]` | private | Merkle path directions |
+| `context` | public | `demos-identity-attestation-v1` as a field element |
+| `merkle_root` | public | Current tree root |
+| `nullifier` | output | Hash of provider id, secret and context |
+
+## Node endpoints
+
+Three HTTP `GET` routes on a node's RPC port serve the data a prover needs. Each answers JSON. On HTTP 503 with `error: "busy"`, wait the number of seconds in `retryAfterSeconds` before retrying. The accepted formats of `:commitment` and `:hash` are on [HTTP endpoints](/reference/http-endpoints).
+
+### `GET /zk/merkle-root`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `rootHash` | string | Current root of the commitment tree |
+| `blockNumber` | number | Block of that root |
+| `leafCount` | number | Commitments in the tree |
+
+### `GET /zk/merkle/proof/:commitment`
+
+`:commitment` is 64 hex digits or a canonical decimal.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `commitment` | string | The commitment as you sent it |
+| `proof.siblings` | array of arrays | Merkle path siblings, one array per level |
+| `proof.pathIndices` | number[] | Merkle path directions |
+| `proof.root` | string | Root the path leads to |
+| `proof.leafIndex` | number | Position of the commitment in the tree |
+
+Errors:
+
+- `400` `{ "error": "Invalid commitment format: 64 hex digits or canonical decimal" }`
+- `404` `{ "error": "Commitment not found in Merkle tree" }`
+
+### `GET /zk/nullifier/:hash`
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `used` | boolean | Whether an accepted attestation carried this nullifier |
+| `nullifierHash` | string | The nullifier as the node stores it |
+| `blockNumber` | number | Only when `used` is `true` |
+| `transactionHash` | string | Only when `used` is `true` |
+
+A malformed hash answers `400` `{ "error": "Invalid nullifier hash format: 64 hex digits or canonical decimal" }`.
+
+### RPC method `verifyProof`
+
+Use `verifyProof` to check a proof. Send it as an RPC call with `method: "verifyProof"` and `params: [{ proof, publicSignals }]`, where `proof` is the Groth16 proof and `publicSignals` is `[nullifier, context, merkle_root]`, each a canonical decimal string (digits only, no sign, no leading zero). A malformed proof or signal list answers `400`. For the other error answers, see [RPC methods](/reference/rpc-methods#verifyproof).
+
+| Result | `response` |
+| --- | --- |
+| `200` | `{ valid: true, reason: "Valid proof", nullifier, merkleRoot }` |
+| `200` | `{ valid: false, reason: "Nullifier already used", nullifier, merkleRoot }` |
+| `400` | `{ valid: false, reason: "Invalid cryptographic proof", nullifier, merkleRoot }` |
+
+A result of `429` means the caller has reached the proof check limit. A result of `503` means the node is busy. Wait before retrying. Use `extra.retryAfterMs` when present.
+
+An attestation transaction is checked again in full when its block is applied.
+
+## SDK entry points
+
+The ZK identity API is `zK.identity` in `@kynesyslabs/demosdk/encryption`:
+
+| Member | What it does |
+| --- | --- |
+| `ZKIdentity.generate(providerId)` | New identity with a random secret. `providerId` is `"<provider>:<user id>"`, for example `"github:12345"`. |
+| `identity.export()` / `ZKIdentity.import(data)` | Back up and restore `{ providerId, secret }`. |
+| `identity.getCommitment()` | The commitment, a decimal string. |
+| `identity.createCommitmentTransaction(rpcUrl)` | Builds the `zk_commitmentadd` entry. It makes no network call. |
+| `identity.createAttestationTransaction(rpcUrl)` | Reads the three `GET` routes from `rpcUrl`, downloads the circuit files and builds the `zk_attestationadd` entry. |
+| `ZKIdentity.verifyAttestation(attestation)` | Verifies a proof locally. |
+| `CommitmentService.generateAttestationNullifier(providerId, secret, context)` | The nullifier your attestation will carry. |
+| `ZK_ATTESTATION_CONTEXT` | `"demos-identity-attestation-v1"` |
+
+The SDK has no helper that sends these two methods. Put the entry in an `identity` transaction as shown in [Transaction form](#transaction-form), then sign, confirm and broadcast it through a validator RPC. See [Networks and endpoints](/concepts/networks-and-endpoints).
+
+`ZKIdentity.generate()` works in Node.js ESM and in browsers: it uses Web Crypto from `globalThis.crypto`.
+
+Create an identity and its commitment entry (offline):
+
+```javascript
+// zk-commitment.mjs: run with `node zk-commitment.mjs` (ESM, top-level await)
+import { zK } from "@kynesyslabs/demosdk/encryption"
+
+const { ZKIdentity, ZK_ATTESTATION_CONTEXT } = zK.identity
+
+// "<provider>:<your user id on that platform>"
+const identity = ZKIdentity.generate("github:12345")
+
+// Store this backup safely. It holds your secret; do not log or send it.
+const backup = identity.export()
+
+const entry = await identity.createCommitmentTransaction("https://omnipoint.demos.network/rpc")
+console.log(entry.provider, entry.commitment_hash.length > 0, typeof entry.timestamp)
+console.log(ZK_ATTESTATION_CONTEXT)
+console.log(JSON.stringify(identity)) // {"providerId":"github:12345"}: the secret is left out
+```
+
+Expected output:
+
+```text
+github true number
+demos-identity-attestation-v1
+{"providerId":"github:12345"}
+```
+
+Tested the commitment example offline with `@kynesyslabs/demosdk@4.0.34` on Node.js 22.23.3, 2026-12-19. Node reference: `v1.0.0-rc.33`.
+
+## Related pages
+
+- [Identities overview](/sdk/identities/overview)
+- [Points](/protocol/incentives/points)
+- [RPC methods](/reference/rpc-methods)
+- [Fees and units](/concepts/fees-and-units)

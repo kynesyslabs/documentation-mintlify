@@ -1,0 +1,96 @@
+---
+title: "Ports and exposure"
+description: "Every port a Demos node and its Docker Compose stack use, where each one is published by default, the variable that moves it, and which ports a validator opens to the internet."
+icon: "server"
+---
+
+Read from the node source, `docker-compose.yml` and `INSTALL.md` of node `v1.0.0-rc.33`.
+
+## Docker Compose
+
+The table shows the base Compose file. For most ports the **port variable** moves both sides. The metrics, Prometheus and Neo4j host ports map to fixed container ports. The **bind variable** sets the host interface the port is published on; a port without one is published on every interface.
+
+| Port | Protocol | Service | Port variable | Published on (default) | Bind variable | Open to the internet |
+|---|---|---|---|---|---|---|
+| 53550 | TCP | Node RPC (HTTP); the port in `EXPOSED_URL` | `RPC_PORT` | every interface | none | Yes |
+| 53551 | TCP | OmniProtocol (peer-to-peer) | `OMNI_PORT` | every interface | none | Yes |
+| 9095 | TCP | Gossip; peers dial the host of `EXPOSED_URL` on this port | `GOSSIP_PORT` | every interface | none | Yes |
+| 3005 | TCP | Signaling server for instant-messaging clients; consensus does not use it. On a chain id other than `1` or `1337` it starts only with `SIGNALING_REGISTER_MODE=strict` | `RPC_SIGNALING_PORT` | `127.0.0.1` | `RPC_SIGNALING_BIND` | No; only to serve messaging clients directly |
+| 3006 | TCP | L2PS messaging; nothing listens while `L2PS_MESSAGING_ENABLED=false` (default) | `L2PS_MESSAGING_PORT` | `127.0.0.1` | `L2PS_MESSAGING_BIND` | No |
+| 3001 | TCP | MCP server; off by default (`MCP_ENABLED=false`) | `RPC_MCP_PORT` | not published | none | No |
+| 9090 | TCP | Node metrics | `METRICS_HOST_PORT` (host side; the container side stays 9090) | `127.0.0.1` | `METRICS_BIND` | No |
+| 7047 | TCP | TLSNotary notary (`tlsnotary` profile) | `TLSNOTARY_PORT` | every interface | `TLSNOTARY_BIND` | Only for a node whose notary others use |
+| 55688 | TCP | Static TLSNotary proxy port that `tlsnotary.getInfo` still advertises; nothing listens on it | `TLSNOTARY_PROXY_PORT` | `127.0.0.1` | none | No |
+| 55000-55063 | TCP | TLSNotary per-session proxies, for a reverse proxy on this host (`/tlsn/<port>/`) | `TLSNOTARY_PROXY_PORT_MIN`, `TLSNOTARY_PROXY_PORT_MAX` | `127.0.0.1` | none | No |
+| 5432 | TCP | Postgres | none | not published (compose network only) | none | No |
+| 7474, 7687 | TCP | Neo4j HTTP and Bolt (`neo4j` profile) | `NEO4J_HTTP_PORT`, `NEO4J_BOLT_PORT` | every interface | none | No |
+| 9091 | TCP | Prometheus (`monitoring` profile) | `PROMETHEUS_PORT` | `127.0.0.1` | `MONITORING_BIND` | No |
+| 3000 | TCP | Grafana (`monitoring` profile) | `GRAFANA_PORT` | `127.0.0.1` | `MONITORING_BIND` | No |
+| 9100 | TCP | node-exporter (`full` profile) | `NODE_EXPORTER_PORT` | `127.0.0.1` | `MONITORING_BIND` | No |
+| 80, 443 | TCP, UDP (443) | Caddy (`proxy` profile) | none (fixed) | every interface | none | Only with the `proxy` profile |
+| 123 | UDP, outbound | NTP: the host's time service and the node's clock check | none | not applicable | none | Outbound only |
+
+With `docker-compose.proxy.yml`, the node service publishes only OmniProtocol and gossip. Caddy serves the public HTTP routes. The override also removes host mappings for the notary, Prometheus, Grafana, node-exporter and Neo4j.
+
+In direct mode the node service publishes the TLSNotary proxy ports (`55688` and `55000-55063`) whatever the profiles, so they must be free on the host even with TLSNotary off.
+
+A validator leaves the `neo4j` and `reaper` profiles off.
+
+## Open these ports on a validator
+
+| Port | Protocol | Direction | Service |
+|---|---|---|---|
+| 53550 | TCP | inbound | Node RPC |
+| 53551 | TCP | inbound | OmniProtocol |
+| 9095 | TCP | inbound | Gossip |
+| 123 | UDP | outbound | NTP |
+
+Use your own values if you changed `RPC_PORT`, `OMNI_PORT` or `GOSSIP_PORT`. Behind NAT, forward the same three inbound ports to the host.
+
+A mainnet validator runs no TLSNotary notary, so it does not open `7047`. Open it only on a node whose notary other clients use.
+
+Example with `ufw` on Ubuntu and the default ports. Allow SSH first, or `ufw enable` locks you out of a remote host:
+
+```bash
+sudo ufw allow OpenSSH
+sudo ufw allow 53550/tcp comment "Demos RPC"
+sudo ufw allow 53551/tcp comment "Demos OmniProtocol"
+sudo ufw allow 9095/tcp comment "Demos gossip"
+sudo ufw enable
+```
+
+`ufw` allows outbound traffic by default, so NTP needs no rule unless your provider's firewall blocks it.
+
+<Warning>
+Docker publishes container ports through its own firewall rules, ahead of `ufw`. A port that Compose publishes on every interface is reachable whatever `ufw` says. What keeps a port private on Docker is its loopback bind in `docker-compose.yml` and the profiles you leave off, not `ufw`.
+</Warning>
+
+## Code defaults that differ from Compose
+
+| Setting | Code default | `.env.example` | Compose |
+|---|---|---|---|
+| `RPC_PORT` | `0` | `53550` | `53550` |
+| `OMNI_PORT` | `0`: the RPC port + 1 | `53551` | `53551` |
+| `SERVER_PORT` | `53550`; used only to build the fallback `EXPOSED_URL` `http://localhost:<SERVER_PORT>` | not set | not set |
+| `METRICS_HOST` | `127.0.0.1` | `127.0.0.1` | `0.0.0.0` inside the container; host exposure follows `METRICS_BIND` |
+| `RPC_SIGNALING_PORT` | `0`: use `SIGNALING_SERVER_PORT` (3005) | `3005` | `3005` |
+| `RPC_MCP_PORT` | `0`: use `MCP_SERVER_PORT` (3001) | `3001` | `3001` |
+
+`OMNI_PORT` is the RPC port + 1 only when it is unset or `0`. `.env.example` and Compose set it to `53551`, so when you change the RPC port, set `OMNI_PORT` too.
+
+## When a port is taken
+
+- **RPC port.** Move it with `RPC_PORT` in `.env`, and change the port in `EXPOSED_URL` to match.
+- **Signaling, OmniProtocol and MCP.** The node takes the next free port and logs `[PORT] <server> drifted from <requested> to <actual>`. Peers and clients keep using the configured port, so free it and restart.
+- **More than one install on a host.** Each install needs its own value for every published port, the TLSNotary proxy ports included, and its own `INSTANCE_SUFFIX` and `COMPOSE_PROJECT_NAME`. Only one install can run the `proxy` profile.
+
+Check which ports are taken before the first start:
+
+```bash
+ss -ltn
+```
+
+## Related pages
+
+- [Troubleshoot a node](/operators/troubleshooting)
+- [Boot refusals](/reference/boot-refusals)

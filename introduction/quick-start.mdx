@@ -1,156 +1,212 @@
 ---
-title: "Quick Start"
-description: "Get up and running with the DEMOS SDK in under 5 minutes. This tutorial walks you through installation, wallet setup, and your first blockchain queries."
+title: "Quickstart: send your first transaction"
+description: "Install the Demos SDK, create a throwaway wallet, connect to the network, sign a message and send DEM."
 icon: "bolt"
 ---
 
-# Quick Start
+By the end of this page you have a funded throwaway wallet, a signed and checked message, and a DEM transfer sent with the SDK.
 
-This guide will have you connected to the DEMOS Network and querying the blockchain in just a few minutes.
+## What you need
+
+- **Node.js 20.19.0 or later, and npm.** The samples are ES modules (`.mjs` files) that use top-level `await`.
+- **The network.** The connection and transfer scripts read the RPC URL from the `DEMOS_RPC` environment variable. If it is not set, they use `https://omnipoint.demos.network/rpc`. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- **The SDK.** `@kynesyslabs/demosdk` 4.0.34 from npm.
+- **A throwaway wallet.** Step 2 creates one. You fund it from the [faucet](https://faucet.demos.network) with testnet DEM.
+- **Cost.** Steps 1 to 4 send no transaction and pay no fee. Step 5 sends 1 DEM and pays the transaction fee that the node quotes before you broadcast. Fees are paid in testnet DEM. See [Fees and units](/concepts/fees-and-units).
+
+<Info>
+In a browser, a bundler such as Vite loads the SDK's pre-bundled `browser` build, which needs no polyfills. See [SDK getting started](/sdk/getting-started).
+</Info>
 
 <Steps>
   <Step title="Install the SDK">
-    Add the DEMOS SDK to your project using bun (recommended):
+    Create a project folder and install the SDK:
 
     ```bash
-    bun add @kynesyslabs/demosdk@latest
+    mkdir demos-quickstart
+    cd demos-quickstart
+    npm init -y
+    npm install @kynesyslabs/demosdk@4.0.34
     ```
-
-    <Info>
-    For browser environments, you'll need Buffer polyfills. See [Getting Started](/sdk/getting-started) for Vite configuration.
-    </Info>
   </Step>
 
-  <Step title="Create a Wallet">
-    Generate a new wallet with a mnemonic seed phrase:
+  <Step title="Create a throwaway wallet">
+    Save this as `create-wallet.mjs`:
 
-    ```typescript
+    ```javascript create-wallet.mjs
+    import { writeFileSync } from "node:fs"
     import { Demos } from "@kynesyslabs/demosdk/websdk"
 
     const demos = new Demos()
-
-    // Generate a new mnemonic (save this securely!)
     const mnemonic = demos.newMnemonic()
-    console.log("Your mnemonic:", mnemonic)
 
-    // Connect using the mnemonic
-    const publicKey = await demos.connectWallet(mnemonic, {
-        algorithm: "ed25519",
-    })
-    console.log("Your public key:", publicKey)
+    // Write the recovery phrase to a file only you can read. Never print it.
+    writeFileSync("wallet.txt", mnemonic + "\n", { mode: 0o600, flag: "wx" })
+
+    const address = await demos.connectWallet(mnemonic)
+    console.log("Address:", address)
+    ```
+
+    Run it:
+
+    ```bash
+    node create-wallet.mjs
+    ```
+
+    It prints one line: `Address: ` followed by `0x` and 64 hex characters.
+
+    Wallet creation tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19.
+
+    `newMnemonic()` returns a new 12-word recovery phrase. `connectWallet()` derives the wallet from it and returns its ed25519 public key with a `0x` prefix. That key is the account address.
+
+    The script writes the recovery phrase to `wallet.txt` and stops with `EEXIST` if the file already exists, so it never replaces a wallet you made before.
+
+    Request testnet DEM for the address at the [faucet](https://faucet.demos.network). Then put the recovery phrase in the environment of your shell:
+
+    ```bash
+    export DEMOS_MNEMONIC="$(cat wallet.txt)"
     ```
 
     <Warning>
-    **Security**: Never share your mnemonic. Store it securely - it controls access to all your keys.
+    Anyone who has the recovery phrase controls the wallet. Use this wallet for tests only, and keep `wallet.txt` out of version control.
     </Warning>
   </Step>
 
-  <Step title="Connect to the Network">
-    Connect to a DEMOS RPC node:
+  <Step title="Connect to the network">
+    Save this as `quickstart.mjs`:
 
-    ```typescript
-    await demos.connect("https://node2.demos.sh")
+    ```javascript quickstart.mjs
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
 
-    if (demos.connected) {
-        console.log("Connected to DEMOS Network!")
-    }
+    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    if (!mnemonic) throw new Error("Set DEMOS_MNEMONIC to your throwaway recovery phrase")
+
+    const demos = new Demos()
+    await demos.connect(rpc)
+    console.log("Connected:", demos.connected)
+
+    const address = await demos.connectWallet(mnemonic)
+    console.log("Address:", address)
     ```
+
+    `connect()` sends an HTTP GET to the URL. On HTTP 200 it sets `demos.connected` to `true` and keeps the URL for later calls. If the request fails, `connect()` throws.
+
+    Call `connect()` before you sign a transaction. Signing reads the network rules from the node first. Without a connection it throws `NetworkInfoUnavailableError`.
   </Step>
 
-  <Step title="Query the Blockchain">
-    Now you can read data from the blockchain:
+  <Step title="Sign and check a message">
+    Add these lines to the end of `quickstart.mjs`:
 
-    ```typescript
-    // Get the latest block number
-    const blockNumber = await demos.getLastBlockNumber()
-    console.log("Latest block:", blockNumber)
-
-    // Get the latest block hash
-    const blockHash = await demos.getLastBlockHash()
-    console.log("Latest block hash:", blockHash)
-
-    // Get your wallet info
-    const address = demos.getAddress()
-    const addressInfo = await demos.getAddressInfo(address)
-    console.log("Your wallet info:", addressInfo)
+    ```javascript
+    const message = "Hello Demos"
+    const signature = await demos.signMessage(message, { personal: true })
+    const valid = await demos.verifyMessage(message, signature.data, address, {
+        algorithm: signature.type,
+        personal: true,
+    })
+    console.log("Signature type:", signature.type)
+    console.log("Signature valid:", valid)
     ```
+
+    Run the file:
+
+    ```bash
+    node quickstart.mjs
+    ```
+
+    It prints `Connected: true`, the address from step 2, `Signature type: ed25519` and `Signature valid: true`.
+
+    With `personal: true`, the SDK signs the message with a Demos message prefix, so the signature counts only as a message signature. Use it for any message that someone else asks you to sign. The verifier must pass `personal: true` as well: a prefixed signature does not verify without it.
+
+    These examples target `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33` on the beta mainnet.
   </Step>
 
-  <Step title="Sign a Message">
-    Test your wallet by signing and verifying a message:
+  <Step title="Send DEM">
+    Set `DEMOS_TO` to the recipient’s address, for example the address of a second throwaway wallet. For this step, use one validator for confirmation and broadcast. Set `DEMOS_RPC` to its URL to select it directly. See [Networks and endpoints](/concepts/networks-and-endpoints).
 
-    ```typescript
-    const message = "Hello DEMOS Network!"
-
-    // Sign the message
-    const signature = await demos.signMessage(message)
-    console.log("Signature:", signature)
-
-    // Verify the signature
-    const publicKey = demos.getAddress()
-    const isValid = await demos.verifyMessage(
-        message,
-        signature.data,
-        publicKey,
-        { algorithm: signature.type }
-    )
-    console.log("Signature valid:", isValid)
+    ```bash
+    export DEMOS_TO="<recipient address>"
     ```
+
+    Save this as `send.mjs`:
+
+    ```javascript send.mjs
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+    import { denomination } from "@kynesyslabs/demosdk"
+
+    const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    const to = process.env.DEMOS_TO
+    if (!mnemonic || !to) throw new Error("Set DEMOS_MNEMONIC and DEMOS_TO")
+
+    const demos = new Demos()
+    await demos.connect(rpc, { expectedChainId: 8587492 })
+    await demos.connectWallet(mnemonic)
+
+    const amount = denomination.demToOs(1) // 1 DEM, as OS
+    const signed = await demos.pay(to, amount) // signs only
+    const validity = await demos.confirm(signed) // the node checks it and quotes the fee
+
+    const fee = validity.response.data.transaction.content.transaction_fee
+    const feeOs =
+        BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+    console.log(`Amount: ${amount} OS (${denomination.osToDem(amount)} DEM)`)
+    console.log(`Fee:    ${feeOs} OS (${denomination.osToDem(feeOs)} DEM)`)
+
+    const result = await demos.broadcastAndWait(validity)
+    console.log("Hash:", result.hash)
+    console.log("State:", result.status.state)
+    ```
+
+    Run it:
+
+    ```bash
+    node send.mjs
+    ```
+
+    What each call does:
+
+    - `pay()` builds and signs the transfer. It sends nothing.
+    - `confirm()` sends the signed transfer to the node for a check and returns the fee in `content.transaction_fee`. It does not broadcast the transfer.
+    - `broadcastAndWait()` submits the transfer and polls for `included` or `failed`. The default polling timeout is 60 seconds.
+
+    Amounts on the wire are in OS: 1 DEM = 1 000 000 000 OS. The script prints `Amount: 1000000000 OS (1.0 DEM)`, then the fee from the node's answer, then the hash and the final state. Where the forks `gasFeeSeparation` and `feeBinding` are active (the mainnet genesis turns both on at block 0), a transfer costs the amount plus that fee.
+
+    The script pins the beta mainnet chain id. For another network, replace `8587492` with its chain id. See [Networks and endpoints](/concepts/networks-and-endpoints).
+
+    Importing `denomination` from the package root can print `bigint: Failed to load bindings, pure JS will be used (try npm run rebuild?)` to stderr. The dependency that prints it falls back to plain JavaScript, and the conversions give the values shown here.
+
+    `payAndWait(to, amount)` runs `pay`, `confirm` and `broadcastAndWait` in one call. Use the three calls when you want to see the fee before you send.
   </Step>
 </Steps>
 
-## Complete Example
+## If it fails
 
-Here's the full code to copy and run:
+- **`NetworkInfoUnavailableError`**: the SDK could not read the network rules from the node. Check that `connect()` ran and that the RPC URL answers.
+- **`NetworkFeeUnavailableError`**: the SDK could not read the network fee from the node. Where `gasFeeSeparation` is active, the node accepts only its own fee, so the SDK signs nothing. Try again, or connect to another node.
+- **`[Confirm] Transaction is not valid:`** The node refused the transfer. The message ends with the reason.
+- **`broadcastAndWait()` throws `[Broadcast] node refused the transaction`**: the node refused the transfer, so it will not be included. The message ends with the node's reason.
+- **`BroadcastTimeoutError`**: the node did not report the transfer as included or failed within the wait. The error carries the transaction hash. Look the hash up in the [explorer](https://explorer.demos.network) before you send again.
+- **`NOT_A_VALIDATOR`** The node is not a staked validator. Confirm and broadcast through the same validator RPC. See [Networks and endpoints](/concepts/networks-and-endpoints).
 
-```typescript
-import { Demos } from "@kynesyslabs/demosdk/websdk"
+## What you did
 
-async function main() {
-    // Initialize
-    const demos = new Demos()
+You created a throwaway wallet, connected to the network and signed a message offline. Then you had the node quote a DEM transfer and broadcast it.
 
-    // Create wallet
-    const mnemonic = demos.newMnemonic()
-    console.log("Mnemonic:", mnemonic)
-
-    const publicKey = await demos.connectWallet(mnemonic, {
-        algorithm: "ed25519",
-    })
-    console.log("Public key:", publicKey)
-
-    // Connect to network
-    await demos.connect("https://node2.demos.sh")
-    console.log("Connected:", demos.connected)
-
-    // Query blockchain
-    const blockNumber = await demos.getLastBlockNumber()
-    console.log("Latest block:", blockNumber)
-
-    // Sign message
-    const signature = await demos.signMessage("Hello DEMOS!")
-    console.log("Signed message successfully!")
-
-    // Clean up
-    demos.disconnect()
-}
-
-main().catch(console.error)
-```
-
-## Next Steps
+## Next pages
 
 <CardGroup cols={2}>
-  <Card title="Create Transactions" icon="paper-plane" href="/sdk/websdk/transactions/overview">
-    Learn how to create and broadcast transactions
+  <Card title="Send DEM" icon="paper-plane" href="/sdk/transactions/send">
+    Transfers, nonces and fee quotes in detail
   </Card>
-  <Card title="Cross-Chain Operations" icon="link" href="/sdk/cross-chain/overview">
-    Execute transactions on other blockchains via DEMOS
+  <Card title="Fees and units" icon="coins" href="/concepts/fees-and-units">
+    DEM, OS and what each transaction pays
   </Card>
-  <Card title="Node Calls Reference" icon="server" href="/sdk/websdk/nodecalls">
-    Explore all available blockchain queries
+  <Card title="Networks and endpoints" icon="globe" href="/concepts/networks-and-endpoints">
+    RPC URL, explorer, faucet and status page
   </Card>
-  <Card title="Authentication Deep Dive" icon="key" href="/sdk/websdk/authentication/overview">
-    Learn about PQC algorithms and advanced key management
+  <Card title="SDK errors" icon="triangle-exclamation" href="/sdk/errors">
+    Errors the SDK throws and what to do
   </Card>
 </CardGroup>

@@ -1,0 +1,149 @@
+---
+title: "Back up and restore a node"
+description: "Back up a Demos node's key and signing state as one encrypted copy taken while the node is stopped, and restore it without signing twice."
+icon: "floppy-disk"
+---
+
+A node's key and its signing state must be backed up and restored together, as one copy taken while the node is stopped. A copy of the key alone, or a copy taken while the node runs, can make the key vote against a vote it already cast.
+
+## Before you start
+
+- **Install.** The steps cover the signed release image run with Docker Compose. Run every command from the root of your node checkout, where `docker-compose.yml` and `.env` are.
+- **Downtime.** The node is stopped while the copy is taken.
+- **Tools.** `gpg` to encrypt the copy, and `python3` to read the volume name.
+- **Never run `docker compose down -v`.** It deletes every volume of the install, including the key and the signing state.
+
+## What to back up
+
+| Item | Where it is |
+|---|---|
+| Key (`.demos_identity`) | volume `demos_node_state` |
+| Signing state: `.demos_identity.signed.json`, `.demos_identity.commitlock.json`, `.demos_identity.prevote.json`, and `.demos_identity.signed.json.halted` when present | volume `demos_node_state` |
+| Public key file `publickey_<algorithm>_<hex>` | not needed: it holds only the public key, and the node writes it again at every start |
+| Peer list `demos_peerlist.json` | volume `demos_node_state` |
+| TLSNotary signing key `.tlsnotary-key` | volume `demos_node_state` |
+| `output/` | volume `demos_node_state` |
+| Genesis snapshot | not in any volume: keep it on every validator for the life of the chain |
+| Database | volume `demos_pgdata` (optional, see below) |
+
+With `INSTANCE_SUFFIX` set in `.env`, every volume name ends in that suffix, for example `demos_node_state_b`.
+
+## Back up the key and signing state
+
+<Steps>
+  <Step title="Read this install's volume names">
+    Compose sets the names. Read them back in the shell you will use for the backup:
+
+    ```bash
+    STATE_VOLUME=$(docker compose config --format json |
+      python3 -c 'import json,sys; print(json.load(sys.stdin)["volumes"]["node_state"]["name"])')
+    SUFFIX=${STATE_VOLUME#demos_node_state}                         # INSTANCE_SUFFIX, empty by default
+    HELPER_IMAGE=$(docker compose config --images | grep '^postgres:')  # pinned by digest in docker-compose.yml
+    echo "state volume $STATE_VOLUME, helper image $HELPER_IMAGE"
+    ```
+
+    `HELPER_IMAGE` is the Postgres image that `docker-compose.yml` already pins. The backup uses its `tar`.
+  </Step>
+  <Step title="Stop the node, copy the state volume, encrypt it, check it, start the node">
+    Paste this block as it is. It stops only the `node` service. It takes the copy only if the stop succeeded, checks that the encrypted file decrypts, and starts the node again. If any step fails, it deletes the file, so no broken copy is left that could pass for a backup.
+
+    ```bash
+    export GPG_TTY=$(tty)
+    out="node-state$SUFFIX-$(date +%F-%H%M%S).tar.gz.gpg"
+    if docker compose stop node; then
+      if ( set -o pipefail
+        docker run --rm --entrypoint tar -v "$STATE_VOLUME":/src:ro "$HELPER_IMAGE" czf - -C /src . \
+          | gpg --symmetric --no-symkey-cache --cipher-algo AES256 -o "$out"
+      ) && gpg --decrypt --no-symkey-cache "$out" > /dev/null; then
+        docker compose up -d --no-build
+      else
+        echo "backup FAILED; removing $out" >&2
+        rm -f "$out"
+        docker compose up -d --no-build
+        false
+      fi
+    else
+      echo "the node did not stop; no backup taken" >&2
+      false
+    fi
+    ```
+
+    `gpg` asks for a passphrase, then asks again for the check. `tty` must print a terminal path, so use an interactive SSH session (`ssh -t`). Never pass the passphrase on the command line or in a file.
+  </Step>
+  <Step title="Move the copy off the host">
+    Move the `.gpg` file to another machine and delete the local copy. Store the passphrase apart from the file. Never keep an unencrypted copy of this volume. Write down which host runs this key, next to the backup.
+  </Step>
+</Steps>
+
+### If it fails
+
+- `the node did not stop; no backup taken`: the stop failed. No copy was taken and nothing else changed. Fix the cause and run the block again.
+- `backup FAILED; removing node-state…`: `tar` or `gpg` failed. The block deleted the file and started the node.
+- GnuPG older than 2.2.7 rejects `--no-symkey-cache`, so the block fails this way. On such a host, delete `--no-symkey-cache` from both `gpg` commands and run the block again. Its check then reads the passphrase from the agent's cache, so check the file once more with the passphrase typed again:
+
+  ```bash
+  gpgconf --reload gpg-agent &&
+  gpg --decrypt "$out" > /dev/null &&
+  gpgconf --reload gpg-agent ||
+  { echo "backup FAILED; removing $out" >&2; rm -f "$out"; false; }
+  ```
+
+- If you press Ctrl-C at a passphrase prompt, or the SSH session drops, the block stops where it is and can leave the node stopped. Start it with `docker compose up -d --no-build`, and delete this run's `.gpg` file. The block did not finish checking it.
+
+## Back up the database (optional)
+
+The database holds the chain data. The key and signing state are the part you cannot replace. To keep a copy of the database too, dump it while Postgres runs:
+
+```bash
+docker exec "demos-postgres$SUFFIX" pg_dump -U demosuser demos > "demos-db$SUFFIX-$(date +%F).sql"
+```
+
+The container is `demos-postgres` plus `INSTANCE_SUFFIX`. The user and database are `PG_USER` and `PG_DATABASE` from `.env`; `demosuser` and `demos` are the defaults in `docker-compose.yml`.
+
+Instead of a dump, you can copy the `demos_pgdata` volume the same way as the state volume, with both `node` and `postgres` stopped.
+
+The node does not migrate the database at start. If you load a dump into a node release newer than the one that wrote it, run the migrations before you start the node:
+
+```bash
+docker compose run --rm --no-deps --name demos-migrate node bun run migration:run
+```
+
+## Restore
+
+Restoring is not the reverse of a backup. An old copy of the signing state has no record of the votes the key cast after the copy was made.
+
+<Steps>
+  <Step title="Make sure the key runs nowhere else">
+    One host signs for each key. Stop and remove any other node that runs this key, including a stopped or halted copy.
+  </Step>
+  <Step title="Stop the node">
+    Run `docker compose stop node`. Do not run `docker compose down -v`.
+  </Step>
+  <Step title="Restore from the newest complete copy">
+    Put back all files from one copy: the key and every signing state file together. Never mix files from different copies. Remove signing state files that are not in the copy, so no newer file stays next to older ones.
+  </Step>
+  <Step title="Wait until the network is past the key's last possible vote">
+    Find the highest height at which the key can have voted after the copy was made: the last height the old host reached, from its logs or from the blocks the key signed. Comparing the network head with the height in the restored `.signed.json` is not enough. Start the restored node only when the network head is above that height.
+  </Step>
+  <Step title="Start the node and let it sync">
+    Run `docker compose up -d --no-build`. The node votes only at heights after its own head, so let it sync to the network head.
+  </Step>
+</Steps>
+
+## Check it worked
+
+After a backup, the `.gpg` file exists and the decrypt check in the block printed no error. After a restart, the node answers its liveness check:
+
+```bash
+curl -fsS -o /dev/null -w '%{http_code}\n' http://localhost:53550/health/live
+```
+
+Expected output: `200`. Use your `RPC_PORT` if you changed it. See [Health and readiness](/operators/health-and-readiness).
+
+## Related pages
+
+- [Node operator overview](/operators/overview)
+- [Configure the node](/operators/configure)
+- [Upgrade a node](/operators/upgrade)
+- [Validator seats](/operators/validator-seats)
+- [Boot refusals](/reference/boot-refusals)

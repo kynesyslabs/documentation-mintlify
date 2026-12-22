@@ -1,0 +1,236 @@
+---
+title: "Set up an L2PS subnet and the ZK keys"
+description: "Create or join an L2PS subnet on a Docker node, what a subnet member needs to start, and why operators do not run ZK setup."
+icon: "shield-halved"
+---
+
+An L2PS subnet is a set of nodes that share one encryption key. A node that holds a subnet's files is a **member** of that subnet. Members accept encrypted transfers and prove them in batches. To submit a batch for settlement on L1, the member must sign it with the key of a validator staked at the chain tip. A validator that is not a member of any subnet needs no L2PS setup. It checks settlement batches with the verification key that ships in the release image.
+
+This page covers the three things an operator may need: creating a subnet, joining one, and the ZK keys. For how settlement works, see [L2PS subnets and settlement](/protocol/l2ps).
+
+Applies to: node `v1.0.0-rc.33` (commit `62376ee0f`) and `@kynesyslabs/demosdk@4.0.34`.
+
+## Before you start
+
+- **Install path.** The signed release image with Docker Compose, installed as in [Install with Docker](/operators/install-docker). Other install paths are not covered here.
+- **Where you run the commands.** In the checkout of the release tag, where `docker-compose.yml` and `scripts/` come from the same commit as the image. The compose service is `node`, and its container is `demos-node` (with `INSTANCE_SUFFIX` set, `demos-node<suffix>`).
+- **Subnet files live in the data volume.** Compose mounts the named volume `demos_node_data` at `/app/data`, and the node reads subnets from `data/l2ps/<uid>/` inside the container. A directory you create on the host does not reach the container. Use the script or the setup command below.
+- **Host tools.** `openssl` for the create script.
+- **Spare capacity on a member.** Each settlement prover is a separate process that takes one core and about 1 GB of memory while it proves. `L2PS_SETTLEMENT_PROVERS` (default 1) sets how many run at once, so plan that many cores and GB on top of the node.
+- **Fees.** The sender of each private transfer pays a fee of at least the native transfer fee: 2 testnet DEM with the beta mainnet parameter values (`NETWORK_FEE=1`, `RPC_FEE=1`). The validator that submits the batch pays a separate L1 transaction fee for `l2psBatch`. Keep enough testnet DEM in the node's account to cover that fee. See [Fees and units](/concepts/fees-and-units).
+
+## What a member needs to start
+
+On mainnet the `l2psSettlement` fork is active from block 0 (see [Network rules](/protocol/network-rules)). While that fork is scheduled, the node checks at start:
+
+- Every node must load the settlement verification key. A node that cannot load it refuses to start.
+- A subnet member must also have the settlement proving key and circuit, and one prover process must start. If not, the node logs one of these lines and exits:
+
+```text
+[BOOT] Refusing to start: this node is an L2PS subnet member but its settlement proving key or circuit is missing; use an image built with the settlement keys or run the setup
+[BOOT] Refusing to start: this node is an L2PS subnet member but its settlement prover does not start: <reason>
+```
+
+The release image builds the settlement proving key and circuit in, so a member that runs the release image has them. You do not build or download any key.
+
+## Create a subnet
+
+A subnet is three files in `data/l2ps/<uid>/`: `config.json`, `private_key.txt` (a 32-byte key, hex) and `iv.txt` (a 16-byte IV, hex). There is no on-chain registration. The uid is 1 to 128 characters of `A-Z`, `a-z`, `0-9`, `_` and `-`.
+
+Use one of the two ways below. Both generate a fresh key and IV and give the key and IV files mode 600.
+
+<Tabs>
+  <Tab title="Create script">
+    <Steps>
+      <Step title="Run the script on the host">
+        ```bash
+        ./scripts/l2ps-create-subnet.sh my_subnet --container demos-node
+        ```
+        The script asks you to type `create`. It then writes the three files into the running container and restarts it so the node loads the subnet.
+
+        Options: `--rpc <url>` (repeat for more; written into `config.json` as `known_rpcs`, default `http://127.0.0.1:53550`), `--no-restart`, `--yes` (no prompt), `--force` (replaces an existing subnet directory and destroys its key). Without `--container` the script uses `demos-node-devnet`, the local devnet name.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Setup command">
+    <Steps>
+      <Step title="Run the setup inside the container">
+        ```bash
+        docker compose exec node bun run setup --yes --l2ps-uid my_subnet
+        ```
+        With a uid and no key files, the role is `create`.
+      </Step>
+      <Step title="Copy the printed lines into the host .env">
+        Inside the image the setup does not write `/app/.env`. It prints the lines to put in your host `.env` (or the compose environment) instead.
+      </Step>
+      <Step title="Restart the node so it loads the subnet">
+        ```bash
+        docker compose up -d node
+        ```
+        This recreates the container when `.env` changed. If the setup printed no lines, run `docker compose restart node`.
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
+
+To let another node join, give its operator the key and IV through a channel you trust. You can copy them out of the container with `docker compose cp node:/app/data/l2ps/my_subnet/private_key.txt ./subnet.key` and `docker compose cp node:/app/data/l2ps/my_subnet/iv.txt ./subnet.iv`. Anyone with the key can decrypt the subnet's transfers.
+
+## Join an existing subnet
+
+You need the subnet's uid and the key and IV files from the subnet owner. The setup in the container runs as uid 1000 (the image's `demos` user), so it cannot read a host file that another user owns with mode 600.
+
+<Steps>
+  <Step title="Hand the files to uid 1000">
+    ```bash
+    sudo chown 1000:1000 seed/subnet.key seed/subnet.iv
+    sudo chmod 600 seed/subnet.key seed/subnet.iv
+    ```
+  </Step>
+  <Step title="Run the setup in a one-off container with the files mounted read-only">
+    ```bash
+    docker compose run --rm --no-deps -v "$PWD/seed:/seed:ro" node \
+        bun run setup --yes --l2ps-uid shared_subnet --l2ps-role join \
+        --l2ps-key-file /seed/subnet.key --l2ps-iv-file /seed/subnet.iv
+    ```
+    The subnet files land in the `demos_node_data` volume. The key and IV are never printed.
+  </Step>
+  <Step title="Delete the host copies">
+    ```bash
+    sudo shred -u seed/subnet.key seed/subnet.iv
+    ```
+  </Step>
+  <Step title="Put the printed lines in the host .env and restart the node">
+    ```bash
+    docker compose up -d node
+    ```
+    If the setup printed no lines, run `docker compose restart node`.
+  </Step>
+</Steps>
+
+Instead of files, you can pass the key and IV by name from the shell environment, so the values stay off the command line:
+
+```bash
+read -rs -p "Subnet key: " DEMOS_SETUP_L2PS_KEY; echo
+read -rs -p "Subnet IV: " DEMOS_SETUP_L2PS_IV; echo
+export DEMOS_SETUP_L2PS_KEY DEMOS_SETUP_L2PS_IV
+docker compose run --rm --no-deps -e DEMOS_SETUP_L2PS_KEY -e DEMOS_SETUP_L2PS_IV node \
+    bun run setup --yes --l2ps-uid shared_subnet --l2ps-role join
+unset DEMOS_SETUP_L2PS_KEY DEMOS_SETUP_L2PS_IV
+```
+
+## Setup flags
+
+Run `docker compose exec node bun run setup --help` for the full list. Each value flag also reads a `DEMOS_SETUP_*` variable, for example `DEMOS_SETUP_L2PS_UID` for `--l2ps-uid`.
+
+| Flag | What it does |
+|---|---|
+| `--check` | Reports what is configured, missing or invalid. Writes nothing. Add `--json` for one JSON document. |
+| `--yes` | Asks nothing; answers come from flags and `DEMOS_SETUP_*` variables. |
+| `--dry-run` | Shows what would be written. Changes nothing. |
+| `--force` | Replaces existing files and differing `.env` values. The old file is kept as `<name>.bak-<time>`. |
+| `--only l2ps` | Runs only the L2PS part. |
+| `--l2ps-uid <id>` | The subnet uid. |
+| `--l2ps-role create\|join` | `create` makes a new key. `join` imports the owner's key and IV. |
+| `--l2ps-key-file <path>`, `--l2ps-iv-file <path>` | Files that hold the subnet key and IV (hex) for `join`. Or set `DEMOS_SETUP_L2PS_KEY` and `DEMOS_SETUP_L2PS_IV`. |
+| `--l2ps-rpc <url>` | RPC of a subnet member, written into `config.json`. Repeat or comma-separate. |
+| `--history-retention-days <n>`, `--history-store-plaintext`, `--history-require-v2` | Write the history settings below. |
+
+Exit codes: `0` done (or `--check` found nothing wrong), `1` something is missing or could not be written, `2` invalid command line or `DEMOS_SETUP_*` value, `130` cancelled.
+
+## Settings
+
+The compose file passes these keys from the host `.env` into the container. Recreate the container after a change (`docker compose up -d node`).
+
+| Key | Default | What it does |
+|---|---|---|
+| `L2PS_SETTLEMENT_PROVERS` | `1` | Prover processes a member runs at once, 1 to 16. A value above 16 stops the node at start: `L2PS_SETTLEMENT_PROVERS must be at most 16`. |
+| `L2PS_HISTORY_RETENTION_DAYS` | `0` | Days to keep subnet history. `0` keeps it forever. |
+| `L2PS_HISTORY_STORE_PLAINTEXT` | `false` | `true` also keeps the decrypted payload of every transaction in the history table. With `false` the node stores the ciphertext and decrypts it only to answer an authenticated history read from the account it belongs to. |
+| `L2PS_HISTORY_REQUIRE_V2` | `false` | `true` refuses history requests that use the unversioned signature. `getL2PSHistory` in SDK 4.0.34 sends the unversioned form, so a node with `true` answers those requests with 401. |
+
+The compose file does not pass `L2PS_AGGREGATION_INTERVAL_MS`, `L2PS_MIN_BATCH_SIZE` or `L2PS_CLEANUP_AGE_MS`, so a Docker node runs their defaults: the aggregator runs every 10 000 ms, a batch needs at least 1 transfer, and the aggregation queue is cleaned after 300 000 ms. `L2PS_MAX_BATCH_SIZE` does not reach settlement: a settlement batch holds at most 9 transfers. `L2PS_ZK_ENABLED` is obsolete under `l2psSettlement`; the node ignores it and logs that at start.
+
+For the messaging server that runs on top of a subnet, see [Messaging server](/operators/services/messaging-server).
+
+## Check it worked
+
+1. Check the setup:
+
+   ```bash
+   docker compose exec node bun run setup --check
+   ```
+
+   Exit code `0` means nothing is missing.
+
+2. Check that the node loaded the subnet:
+
+   ```bash
+   docker compose logs node | grep "joined L2PS network"
+   ```
+
+   Expected: `[CORE] [L2PS] Loaded 1 joined L2PS network(s)` (the count is the number of subnets this node joined).
+
+3. Send a test transfer through your member with the SDK, as in [Send a private transfer](/protocol/l2ps#send-a-private-transfer). The scripts in the node repository (`scripts/send-l2-batch.ts`, `scripts/l2ps-load-test.ts`) build the pre-settlement format, which members refuse.
+
+4. Check that it settled:
+
+   - The block that settles it carries an `l2psBatch` transaction. A batch holds up to 9 transfers, so 18 transfers settle in at least 2 batches.
+   - The sender's L2PS nonce in the subnet rises by one per settled transfer. Ask any node with the `getL2PSNonce` nodeCall (`{ l2psUid, address }`) or `demos.getL2PSNonce(address, uid)`.
+   - The sender's L1 balance falls by the amount plus the fee, and the receiver's rises by the amount.
+
+## If it fails
+
+| What you see | Fix |
+|---|---|
+| `[BOOT] Refusing to start: this node is an L2PS subnet member but its settlement proving key or circuit is missing; ...` | The image has no settlement keys. Run the release image (`IMAGE_NAME` and `IMAGE_TAG` from the release), not a local build without them. |
+| `[BOOT] Refusing to start: this node is an L2PS subnet member but its settlement prover does not start: <reason>` | Read the reason. Check that the host has a free core and about 1 GB of memory for each prover. |
+| `L2PS key files not found for <uid>` | `config.json` points to key or IV files that do not exist. Run the setup again for that uid. |
+| `old-format L2PS transfer: the l2psSettlement fork requires data[1].settlement { fee, salt, commitment, signature }; update the SDK` | The client built a pre-settlement transfer. Build it with `buildSettledL2PSTransfer` from SDK 4.0.34. |
+| A transfer stays queued, then fails | A transfer that no batch can place (balance or nonce order) fails 300 blocks after admission. Check the sender's L1 balance and L2PS nonce. |
+
+More start-up refusals: [Boot refusals](/reference/boot-refusals).
+
+## ZK keys: operators do not run ZK setup
+
+The node verifies ZK identity proofs with one key, `src/features/zk/keys/verification_key_merkle.json`. It ships in the repository and in the release image. The node pins it by digest: at start it compares the key's canonical SHA-256 with `34e842bb8aa62c57022ba3ee4e5e6836c1ea853239ceef7e8d7f1555af707737`.
+
+<Warning>
+Do not run `bun run zk:setup` or `bun run zk:ceremony` on a node. Both rewrite the identity verification key, and the node then refuses to start.
+</Warning>
+
+A missing, corrupt or changed identity key always stops the node, and `DEMOS_SKIP_SETUP_CHECK` does not change that. The log shows:
+
+```text
+ DEMOS NODE CANNOT START: ZK identity verification key
+```
+
+followed by the reason. To fix it, recreate the container from the release image (`docker compose up -d --force-recreate node`). If you set `DEMOS_ZK_IDENTITY_KEY_DIGEST`, check its value.
+
+`ZK_ATTESTATION_POINTS=10` is a must-match parameter: every mainnet validator runs this value from `docs/mainnet/parameters.env` (see [Configure the node](/operators/configure)).
+
+### Key rotation
+
+A rotation is a network-wide change. Do it only after every validator has agreed on the new key.
+
+1. Compute the new key's digest:
+
+   ```bash
+   docker compose exec node bun -e 'import {canonicalDigest} from "./src/cli/setup/zk"; import {readFileSync} from "fs"; console.log(canonicalDigest(readFileSync("src/features/zk/keys/verification_key_merkle.json","utf8")))'
+   ```
+
+2. Put `DEMOS_ZK_IDENTITY_KEY_DIGEST=<the 64 hex characters>` in the host `.env`. The compose file passes it to the container.
+3. Recreate the container: `docker compose up -d node`.
+
+The variable replaces the pinned digest. It does not turn the check off: the node still refuses any other key. A malformed value stops the node with `DEMOS_ZK_IDENTITY_KEY_DIGEST must be a 64-character hex SHA-256 digest`. Remove the variable once the release you run carries the new key's digest.
+
+### For circuit developers
+
+Circuit work happens on a source checkout, not on a node. The node uses the `identity_with_merkle` circuit (`bun run zk:compile:merkle`); `bun run zk:compile` compiles the unused basic circuit. `bun run zk:identity:setup` downloads `powersOfTau28_hez_final_14.ptau` from `https://circom.info` and checks its SHA-256. A key you build this way differs from the ceremony key that SDK clients prove with, and nodes reject proofs made for a different key.
+
+## Related pages
+
+- [L2PS subnets and settlement](/protocol/l2ps)
+- [L2PS in the SDK](/sdk/l2ps)
+- [Messaging server](/operators/services/messaging-server)
+- [Boot refusals](/reference/boot-refusals)
+- [Environment variables](/reference/environment-variables)

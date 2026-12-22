@@ -1,0 +1,243 @@
+---
+title: "Environment variables"
+description: "Every variable a Docker Compose node install reads, with the value it gets when .env does not set it, in node v1.0.0-rc.33."
+icon: "gears"
+---
+
+This page lists the variables of a node installed with Docker Compose, the supported way to run a node. It covers `docker-compose.yml` and `.env.example` in node `v1.0.0-rc.33`. How to set up a node is in [Configure the node](/operators/configure).
+
+## How a value reaches the node
+
+- You set values in `.env` in the node checkout. Docker Compose reads that file.
+- Compose passes variables to the node through the `node` service in `docker-compose.yml` and any enabled override. A key in `.env` that these files do not pass to the node has no effect on its environment.
+- When `.env` names a key twice, the later line wins.
+- Compose fixes some values for the container and ignores `.env` for them: `PG_HOST=postgres`, `PG_PORT=5432`, `TLSNOTARY_HOST=tlsnotary`, `METRICS_PORT=9090` and `METRICS_HOST=0.0.0.0` (inside the container).
+- The image sets `NODE_ENV=production`.
+- An empty value means the node's built-in value.
+
+The tables give, for each variable, the value the node runs with when `.env` does not set it: the compose default where the compose file names one, otherwise the node's built-in value. `.env.example` sets some of them explicitly; the last column says so where its value differs.
+
+To see what the running container got:
+
+```bash
+docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose ps -q node)"
+```
+
+## Network and genesis
+
+| Variable | Unset gives | Notes |
+|---|---|---|
+| `EXPECTED_GENESIS_HASH` | empty | sha256 of the network's genesis data (64 hex). Required on a chain id other than `1` and `1337`, and in the image unless `DEMOS_ALLOW_UNPINNED_GENESIS=true`. See [Join a network](/operators/join-network). |
+| `EXPECTED_GENESIS_BLOCK_HASH` | empty | sha256 of block 0. Optional. When set, the node refuses any other block 0. |
+| `DEMOS_ALLOW_UNPINNED_GENESIS` | empty | `true` lets a node in the image start without a pin on a test network. Refused on a chain id other than `1` and `1337`. |
+| `DEMOS_GENESIS_FILE` | empty (`data/genesis.json`) | Path of the genesis file. With Docker, mount the network's file over `/app/data/genesis.json` instead. A named file that does not exist stops the node. |
+| `DEMOS_SNAPSHOT_DIR` | empty (`data/snapshot`) | Directory of the snapshot the genesis declares. |
+| `DEMOS_ACCEPT_FORK_SCHEDULE_DIGEST` | empty | One-start switch. Set it to the digest a fork schedule refusal prints, for that restart only. |
+| `DEMOS_REQUIRE_VALIDATORS` | empty | Exactly `true` on validators. A node on a chain id other than `1` and `1337` refuses to start without it. |
+| `PROD` | `false` | `true` (or `1`) on validators. A node on a chain id other than `1` and `1337` refuses to start without it. With `true` the node never creates a key by itself. |
+| `FORK_SCHEDULE_MISMATCH_POLICY` | `abstain` | `abstain` or `warn`. The node refuses `warn` together with `DEMOS_REQUIRE_VALIDATORS=true`. |
+
+## Values that are the same on every validator
+
+These values decide which blocks and transactions a node accepts. Every validator of a network runs the same value. On mainnet, copy every line of `docs/mainnet/parameters.env` from the release tag into `.env`, and do not change it. `./scripts/node-doctor --production` fails on any other value.
+
+| Variable | Unset gives | `parameters.env` | Notes |
+|---|---|---|---|
+| `CONSENSUS_TIME` | `10` | `10` | Block interval, in seconds. |
+| `BLOCK_TIMESTAMP_MIN_DELTA` | `1` | `1` | Seconds a block's timestamp must exceed its parent's. |
+| `BLOCK_TIMESTAMP_TOLERANCE` | `60` | `60` | Seconds a block's timestamp may lead the verifier's clock. |
+| `NETWORK_FEE` | `1` | `1` | Fee component, in DEM. See [Fees and units](/concepts/fees-and-units). |
+| `RPC_FEE` | `1` | `1` | Fee component, in DEM. |
+| `BURN_FEE` | `1` | `1` | Fee component, in DEM. A chain with `gasFeeSeparation` active does not charge it. |
+| `RPC_FEE_PERCENT` | `10` | `10` | |
+| `MIN_VALIDATOR_STAKE` | `1000000000000` | `1000000000000` | Stake floor in OS (1000 DEM), on networks without NFT-backed seats. |
+| `ZK_ATTESTATION_POINTS` | `10` | `10` | Points for a verified ZK identity attestation. |
+
+`parameters.env` also sets `PROD=true`, `DEMOS_REQUIRE_VALIDATORS=true`, `FORK_SCHEDULE_MISMATCH_POLICY=abstain`, `SIGNALING_ENABLED=false`, `XM_ENABLED=true` and `DEMOSWORK_ENABLED=true`.
+
+## RPC, peers and ports
+
+Which ports to open is on [Ports and exposure](/reference/ports-and-exposure).
+
+| Variable | Unset gives | Notes |
+|---|---|---|
+| `RPC_PORT` | `53550` | HTTP RPC port. Compose publishes the same port on the host. |
+| `RPC_BIND` | `0.0.0.0` | Address the RPC listens on inside the container. |
+| `EXPOSED_URL` | `http://localhost:53550` | URL peers and clients reach this node's RPC at. Use `http(s)://host[:port]` with no credentials, path, query or fragment. The URL can be up to 2048 bytes. On a validator it equals the `connection_url` the genesis lists for its key. With `PROD=true` the node refuses to start when it is missing or points at a loopback host. |
+| `RPC_MAX_BODY_BYTES` | `4194304` | General body limit in bytes. [RPC limits](/reference/rpc-methods#limits) also apply by method. |
+| `RPC_PEER_MAX_BODY_BYTES` | `67108864` | Largest body of a mempool merge request that a validator signed for this node, in bytes. |
+| `OMNI_ENABLED` | `true` | OmniProtocol server (binary peer protocol). |
+| `OMNI_PORT` | `53551` | OmniProtocol port. |
+| `OMNI_MODE` | `OMNI_PREFERRED` | `HTTP_ONLY`, `OMNI_PREFERRED` or `OMNI_ONLY`. |
+| `GOSSIP_ENABLED` | `true` | Gossip sidecar. |
+| `GOSSIP_PORT` | `9095` | Gossip port. Compose publishes the same port on the host. |
+| `GOSSIP_IPC_CONNECT_TIMEOUT_MS` | `15000` | How long one sidecar launch may take to open its socket, in ms. |
+| `PEER_LIST_FILE` | `demos_peerlist.json` | The bootstrap peer list, in the state volume. A node without a usable peer stays dormant and produces no blocks. |
+| `TRUSTED_PROXIES` | empty | Addresses of reverse proxies in front of the node. See [Reverse proxy](/operators/services/reverse-proxy). |
+| `XFF_MODE` | empty | Leave unset. A node on a chain id other than `1` and `1337` refuses `legacy`. |
+| `RATE_LIMIT_BLOCK_DURATION_MS` | `60000` | How long an address stays blocked after it exceeds a rate limit, in ms. |
+| `CORS_ALLOWED_ORIGINS` | empty | Comma-separated list of allowed origins. |
+| `PROXY_DOMAIN` | empty | Public DNS name of the host, with the `proxy` profile. |
+
+## Identity
+
+| Variable | Unset gives | Notes |
+|---|---|---|
+| `IDENTITY_FILE` | `.demos_identity` | The node's key file, kept in the state volume. The node writes its public key to a file named `publickey_<algorithm>_<hex>`. With `PROD=true` a missing key file stops the node. |
+| `DEMOS_GENERATE_IDENTITY` | empty | One-start switch. Leave unset. |
+| `DEMOS_IDENTITY_TAKEOVER` | empty | One-start switch. Leave unset. |
+| `DEMOS_SIGNING_RECORD_REBIND` | empty | One-start switch, after a deliberate network reset. See [Join a network](/operators/join-network#after-the-genesis-is-reissued). |
+
+Set a one-start switch only for the single start that needs it, then remove it from `.env`.
+
+## Database
+
+| Variable | Unset gives | Notes |
+|---|---|---|
+| `PG_HOST` | `postgres` (fixed) | The Postgres service of the compose file. |
+| `PG_PORT` | `5432` (fixed) | |
+| `PG_USER` | `demosuser` | Compose passes the same value to the Postgres service. |
+| `PG_PASSWORD` | set in `.env` | Compose passes the same value to the Postgres service. |
+| `PG_DATABASE` | `demos` | Compose passes the same value to the Postgres service. |
+
+## Monitoring and logs
+
+| Variable | Unset gives | Notes |
+|---|---|---|
+| `METRICS_ENABLED` | `true` | Prometheus metrics at `/metrics` on `METRICS_PORT`. |
+| `METRICS_PORT` | `9090` (fixed) | Port inside the container. |
+| `METRICS_HOST` | `0.0.0.0` (fixed) | Address inside the container. The host side is `METRICS_BIND`. |
+| `METRICS_BEARER_TOKEN` | empty | Token for the metrics endpoint. See [Metrics and alerts](/reference/metrics-and-alerts). |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warning`, `error` or `critical`. |
+| `MIN_DISK_SPACE` | `5` | GiB of free disk the node needs to start; `0` turns the check off. |
+| `DISK_SPACE_PATH` | `/app/data` | Path whose filesystem that check measures. |
+| `BLOCK_WATCHDOG_ENABLED` | `false` | When on, the node shuts down with exit code 42 if no block arrives within the timeout. It arms after the first block accepted after boot. |
+| `BLOCK_WATCHDOG_TIMEOUT_SECONDS` | `600` | `.env.example` sets `240`. |
+| `DEBUG_ASSERTIONS_ENABLED` | `false` | Development only. |
+
+## Features
+
+| Variable | Unset gives | Notes |
+|---|---|---|
+| `SIGNALING_ENABLED` | `true` | WebRTC signaling server for instant messaging. Consensus does not use it. `parameters.env` sets `false`. |
+| `SIGNALING_REGISTER_MODE` | `transitional` | `transitional` or `strict`. On a chain id other than `1` and `1337` the node starts signaling only in `strict`. |
+| `RPC_SIGNALING_PORT` | `3005` | Signaling port. |
+| `MCP_ENABLED` | `false` | Experimental MCP server. |
+| `RPC_MCP_PORT` | `3001` | MCP port inside the container. |
+| `XM_ENABLED` | `true` | Cross-chain (XM) operations. |
+| `DEMOSWORK_ENABLED` | `true` | Switch for DemosWork scripts. At this build the node refuses a script built with SDK 4.0.34 at broadcast; see [DemosWork](/sdk/demoswork/overview). |
+| `WEB2_ENABLED` | `true` | The web2 (DAHR) proxy. |
+| `XM_RPC_ALLOWLIST` | empty | Hosts a caller may name as its own RPC for an XM operation. Empty: the node uses its configured RPC for each chain. |
+| `WEB2_MAX_RESPONSE_BYTES` | `10485760` | Largest origin response the web2 proxy reads, in bytes. |
+| `WEB2_SESSION_TTL_MS` | `900000` | Idle lifetime of a web2 proxy session, in ms. |
+| `WEB2_INSECURE_TLS` | `false` | Development only. Leave unset. The node refuses `true` with `PROD=true`. |
+| `WEB2_MAX_INFLIGHT_PER_CALLER` | `2` | Cap on the web2 proxy's outbound fetches. Local to this node. |
+| `WEB2_MAX_FETCHES_PER_MINUTE_PER_CALLER` | `10` | Cap on the web2 proxy's outbound fetches. Local to this node. |
+| `WEB2_MAX_BYTES_PER_HOUR_PER_CALLER` | `104857600` | Cap on the web2 proxy's outbound fetches, in bytes. Local to this node. |
+| `WEB2_MAX_INFLIGHT_TOTAL` | `32` | Cap on the web2 proxy's outbound fetches. Local to this node. |
+| `WEB2_MAX_SESSIONS_PER_CALLER` | `16` | Cap on web2 proxy sessions. Local to this node. |
+| `WEB2_MAX_SESSIONS_TOTAL` | `1024` | Cap on web2 proxy sessions. Local to this node. |
+| `L2PS_ZK_ENABLED` | `false` | The batch proof of an earlier L2PS design. With fork `l2psSettlement` active (block 0 on mainnet) the node ignores it and logs `L2PS_ZK_ENABLED is obsolete under l2psSettlement and is ignored` when it is `true`. See [L2PS and ZK](/operators/services/l2ps-and-zk). |
+| `L2PS_SETTLEMENT_PROVERS` | `1` | Settlement prover processes on a subnet member, 1 to 16. |
+| `L2PS_MEMPOOL_MAX_EXECUTED_PER_SUBNET` | `50000` | Most executed transactions one subnet may have waiting for a batch on this node. |
+| `L2PS_AGGREGATOR_MAX_BATCHES_PER_CYCLE` | `5` | Batches the aggregator builds per subnet per cycle. |
+| `L2PS_HISTORY_RETENTION_DAYS` | `0` | Days a subnet transaction stays in this node's history; `0` keeps it. |
+| `L2PS_HISTORY_STORE_PLAINTEXT` | `false` | Leave off. |
+| `L2PS_HISTORY_REQUIRE_V2` | `false` | Refuse the old history signature form. |
+| `L2PS_MESSAGING_ENABLED` | `false` | L2PS messaging server. Opt-in. |
+| `L2PS_MESSAGING_TRUST_PROXY` | `false` | The Docker proxy override sets `true`. In direct mode leave unset unless only a trusted proxy that sets `X-Forwarded-For` can reach the messaging port. |
+| `L2PS_MESSAGING_PORT` | `3006` | L2PS messaging port. |
+| `L2PS_MESSAGING_SEND_RATE` | `5` | L2PS messaging relay limit. |
+| `L2PS_MESSAGING_SEND_BURST` | `30` | L2PS messaging relay limit. |
+| `L2PS_MESSAGING_BACKLOG_SHARE` | `0.5` | Share of `L2PS_MEMPOOL_MAX_EXECUTED_PER_SUBNET` messaging may hold. |
+
+## TLSNotary
+
+| Variable | Unset gives | Notes |
+|---|---|---|
+| `TLSNOTARY_ENABLED` | `true` | Keep it in step with the `tlsnotary` profile in `COMPOSE_PROFILES`. A mainnet validator sets `false`. |
+| `TLSNOTARY_HOST` | `tlsnotary` (fixed) | The notary service of the compose file. |
+| `TLSNOTARY_PORT` | `7047` | Notary port. |
+| `TLSNOTARY_MODE` | `docker` | `docker` (the notary sidecar) or `ffi` (in-process). |
+| `TLSNOTARY_FATAL` | `false` | `true` stops the node on a TLSNotary failure. |
+| `TLSNOTARY_SIGNING_KEY` | empty | Only with `TLSNOTARY_MODE=ffi`. Leave empty in `docker` mode. |
+| `TLSNOTARY_PROXY_PORT` | `55688` | Static proxy port the node advertises to older clients. |
+| `TLSNOTARY_PROXY_PORT_MIN` | `55000` | First per-session proxy port. |
+| `TLSNOTARY_PROXY_PORT_MAX` | `55063` | Last per-session proxy port. |
+| `WSTCP_BIND_HOST` | `0.0.0.0` | Address the per-session proxies listen on inside the container. |
+| `TLSNOTARY_ALLOWED_PORTS` | `443` | Target ports the TLSNotary relay allows. |
+| `TLSNOTARY_ALLOW_PRIVATE_TARGETS` | `false` | Development only. Leave unset. The node refuses `true` with `PROD=true`. |
+
+## L2PS and ZK setup
+
+`bun run setup` reads these as answers to its questions, so it can run without prompts. The node reads three of them at start.
+
+| Variable | Unset gives | Notes |
+|---|---|---|
+| `DEMOS_SETUP_STRICT` | empty | Stop the node instead of booting with an incomplete L2PS or ZK setup. |
+| `DEMOS_SKIP_SETUP_CHECK` | empty | Silence the warning about an incomplete L2PS or ZK setup. |
+| `DEMOS_ZK_IDENTITY_KEY_DIGEST` | empty | Only for a key rotation every validator agreed on. |
+| `DEMOS_SETUP_YES`, `DEMOS_SETUP_DRY_RUN`, `DEMOS_SETUP_FORCE`, `DEMOS_SETUP_ONLY`, `DEMOS_SETUP_ENV_FILE` | empty | Answers for `bun run setup`. |
+| `DEMOS_SETUP_L2PS`, `DEMOS_SETUP_L2PS_UID`, `DEMOS_SETUP_L2PS_ROLE`, `DEMOS_SETUP_L2PS_RPC`, `DEMOS_SETUP_L2PS_KEY_FILE`, `DEMOS_SETUP_L2PS_IV_FILE` | empty | Answers for `bun run setup` (L2PS subnet). |
+| `DEMOS_SETUP_HISTORY_RETENTION_DAYS`, `DEMOS_SETUP_HISTORY_STORE_PLAINTEXT`, `DEMOS_SETUP_HISTORY_REQUIRE_V2` | empty | Answers for `bun run setup` (L2PS history). |
+| `DEMOS_SETUP_MESSAGING`, `DEMOS_SETUP_MESSAGING_PORT` | empty | Answers for `bun run setup` (L2PS messaging). |
+| `DEMOS_SETUP_ZK`, `DEMOS_SETUP_ZK_GENERATE`, `DEMOS_SETUP_PTAU_URL`, `DEMOS_SETUP_ALLOW_INSECURE_PTAU` | empty | Answers for `bun run setup` (ZK). |
+
+## External services
+
+All optional.
+
+| Variable | Unset gives | Notes |
+|---|---|---|
+| `SOLANA_RPC` | empty (public mainnet RPC) | Solana RPC endpoint. |
+| `VALIDATOR_SOLANA_RPCS` | empty | Solana endpoints for validator NFT checks; list endpoints on at least three hosts. When the node's Solana endpoints span fewer than two hosts, it admits neither a stake that takes a seat nor a `validatorChallenge`; fewer than three, it warns at boot. |
+| `HELIUS_API_KEY` | empty | Helius Solana RPC. |
+| `ETHERSCAN_API_KEY` | empty | EVM block explorer queries. |
+| `NOMIS_API_KEY`, `NOMIS_CLIENT_ID` | empty | Nomis reputation scoring. |
+| `HUMAN_PASSPORT_API_KEY` | empty | Human Passport scoring. |
+| `RAPID_API_KEY` | empty | Web2 identity proofs. Not needed on a network whose genesis activates `keylessWeb2Identity`. |
+| `RAPID_API_HOST` | `twitter-api45.p.rapidapi.com` | |
+| `GITHUB_TOKEN` | empty | GitHub identity proofs. |
+| `DISCORD_BOT_TOKEN` | empty | Discord identity proofs. |
+
+## Variables Docker Compose reads
+
+These shape the stack. They do not reach the node.
+
+| Variable | Unset gives | Notes |
+|---|---|---|
+| `IMAGE_NAME` | `demos-node` | Node image. Validators set `ghcr.io/kynesyslabs/node`. |
+| `IMAGE_TAG` | `local` | Validators set `<tag>@sha256:<digest>` from the release's `checksums.txt`. |
+| `COMPOSE_PROFILES` | no profile; `.env.example` sets `monitoring,tlsnotary` | Profiles: `tlsnotary`, `monitoring`, `full`, `neo4j`, `proxy`, `reaper`. A mainnet validator sets it empty. |
+| `COMPOSE_FILE` | `docker-compose.yml`, plus `docker-compose.override.yml` when it exists | Add `docker-compose.proxy.yml` with the `proxy` profile. Once `COMPOSE_FILE` is set, compose reads `docker-compose.override.yml` only when the list names it. |
+| `COMPOSE_PROJECT_NAME`, `INSTANCE_SUFFIX` | directory name, empty | Set both on every install but one when a host runs more than one. `INSTANCE_SUFFIX` is appended to every container and volume name. |
+| `RPC_SIGNALING_BIND` | `127.0.0.1` | Host address the signaling port is published on. |
+| `L2PS_MESSAGING_BIND` | `127.0.0.1` | Host address the L2PS messaging port is published on. |
+| `METRICS_BIND` | `127.0.0.1` | Host address the metrics port is published on. |
+| `METRICS_HOST_PORT` | `9090` | Host port for metrics. |
+| `MONITORING_BIND` | `127.0.0.1` | Host address Prometheus, Grafana and node-exporter are published on. |
+| `PROMETHEUS_PORT` | `9091` | Host port for Prometheus. |
+| `PROMETHEUS_RETENTION` | `15d` | Prometheus data retention. |
+| `GRAFANA_PORT` | `3000` | Host port for Grafana. |
+| `GRAFANA_ADMIN_USER` | `admin` | Grafana admin user. |
+| `GRAFANA_ADMIN_PASSWORD` | empty | Required with the `monitoring` profile. Grafana does not start while it is empty or `demos`. |
+| `GRAFANA_ROOT_URL`, `GRAFANA_SERVE_FROM_SUB_PATH` | `http://localhost:3000`, `false` | Grafana URL settings; change both together. |
+| `NODE_EXPORTER_PORT` | `9100` | Host port for node-exporter (`full` profile). |
+| `NEO4J_AUTH`, `NEO4J_HTTP_PORT`, `NEO4J_BOLT_PORT` | | Only with the `neo4j` profile. |
+| `PROXY_DOMAIN`, `ACME_EMAIL` | `localhost`, empty | Caddy, with the `proxy` profile. |
+| `METRICS_BASIC_AUTH_HASH`, `MCP_BASIC_AUTH_HASH` | | Caddy, with the `proxy` profile. See [Reverse proxy](/operators/services/reverse-proxy). |
+| `TLSNOTARY_PROXY_MODE` | `subpath` | Caddy route for TLSNotary: `subpath`, `subdomain` or `direct`. |
+| `TLSNOTARY_MAX_SENT_DATA` | `32768` | Notary sidecar setting. |
+| `TLSNOTARY_MAX_RECV_DATA` | `65536` | Notary sidecar setting. |
+| `TLSNOTARY_CONCURRENCY` | `2` | Notary sidecar setting. |
+| `TLSNOTARY_BIND` | `0.0.0.0` | Host address the notary port is published on, with the `tlsnotary` profile. Clients in `direct` mode (`TLSNOTARY_PROXY_MODE`) connect to it there; when the `proxy` profile serves it in `subpath` or `subdomain` mode, set `127.0.0.1`. |
+| `GIT_COMMIT`, `GIT_BRANCH`, `GIT_COMMIT_MESSAGE`, `GIT_DIRTY`, `BUILT_AT` | | Build arguments for a local image build. Not used with the released image. |
+
+`.env.example` also lists `LOGS_DIR` and `DEBUG_STORAGE_ROOT_RECOMPUTE`. The compose file does not pass them, so they have no effect on a Docker node.
+
+## Related pages
+
+- [Configure the node](/operators/configure)
+- [Join a network](/operators/join-network)
+- [Ports and exposure](/reference/ports-and-exposure)
+- [Boot refusals](/reference/boot-refusals)

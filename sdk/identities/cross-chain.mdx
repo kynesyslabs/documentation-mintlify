@@ -1,0 +1,155 @@
+---
+title: "Link a cross-chain address"
+description: "Prove you control a wallet on another chain and link its address to your Demos account."
+icon: "fingerprint"
+---
+
+You link a wallet address on another chain to your Demos account by signing a short text with that wallet and sending the signature in an `identity` transaction.
+
+## Before you start
+
+- SDK: `@kynesyslabs/demosdk@4.0.34`, Node.js 22, ES modules (the samples use top-level `await`).
+- Set `DEMOS_RPC` to a validator RPC URL for your network. Signing needs the current block height, network parameters and fork rules. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- A throwaway Demos wallet with testnet DEM, its recovery phrase in `DEMOS_MNEMONIC`. At this build, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. See [Fees and units](/concepts/fees-and-units).
+- The private key of the wallet you link, in an environment variable. The samples link an EVM address and read `EVM_PRIVATE_KEY`.
+
+### Chain keys
+
+Use a `chain` and `subchain` pair configured on the node. You can link a mainnet or testnet wallet. Only eligible mainnet links earn wallet points. For `evm`, send the numeric `chainId` for that exact subchain. For example, Ethereum uses `subchain: "mainnet"` and `chainId: 1`.
+
+The `chain` field takes one of these keys:
+
+| Key | Chain |
+|---|---|
+| `evm` | EVM chains |
+| `solana` | Solana |
+| `egld` | MultiversX |
+| `ton` | TON |
+| `xrpl` | XRP Ledger |
+| `ibc` | IBC chains |
+| `atom` | IBC chains |
+| `near` | NEAR |
+| `btc` | Bitcoin |
+| `aptos` | Aptos |
+
+For `xrpl`, `ton`, `ibc`, `atom`, `near` and `aptos`, also send the wallet's public key in `publicKey`. For `atom`, use the `cosmos` address prefix. For `ibc`, use `cosmos`, `osmo` or `stars`. If you provide `displayAddress`, use the canonical form of the wallet address. For EVM, set `isEVM: true`.
+
+## What the wallet signs
+
+If you build the payload yourself, keep `chain` and `subchain` within 64 characters each. Each address and `publicKey` can take up to 256 characters. The limits for `signature` and `signedData` are 1 024 and 2 048 characters respectively.
+
+The wallet signs this text:
+
+```text
+demos-xm:v1:<chain>:<targetAddress>:<demosEd25519Address>:<issuedAtMs>
+```
+
+`issuedAtMs` is the time in epoch milliseconds. Sign and submit within 10 minutes of that time. The node refuses a timestamp more than 1 minute ahead of its clock. The message uses lowercase for the chain and Demos address. It also uses lowercase for EVM and Aptos target addresses. `Identities.createXmIdentityProof` builds the text, calls your signing function with it, and returns the payload to submit. If the wallet signs outside the SDK, `Identities.createXmProofMessage(demos, chain, targetAddress)` returns the text alone.
+
+## Link an address
+
+<Steps>
+  <Step title="Connect and build the proof">
+    ```typescript
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+    import { Identities } from "@kynesyslabs/demosdk/abstraction"
+    import { EVM } from "@kynesyslabs/demosdk/xmcore"
+
+    const rpc = process.env.DEMOS_RPC
+    if (!rpc) throw new Error("Set DEMOS_RPC to a validator RPC URL")
+
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+    // Signing a message needs no EVM RPC; the SDK prints a warning about it.
+    const evm = await EVM.create()
+    await evm.connectWallet(process.env.EVM_PRIVATE_KEY)
+
+    const identities = new Identities()
+    const payload = await identities.createXmIdentityProof(
+        demos,
+        {
+            chain: "evm",
+            subchain: "mainnet",
+            chainId: 1,
+            isEVM: true,
+            targetAddress: evm.getAddress(),
+        },
+        (message) => evm.signMessage(message),
+    )
+    ```
+  </Step>
+  <Step title="Confirm the transaction and read the fee field">
+    `inferXmIdentity` builds and signs the `identity` transaction and asks the node to confirm it. It returns the validity data and sends nothing yet. The sample prints the `transaction_fee` field the SDK puts on every transaction it signs. It says nothing about the amount the node charges.
+
+    ```typescript
+    const validity = await identities.inferXmIdentity(demos, payload)
+    console.log("transaction_fee field:", validity.response.data.transaction.content.transaction_fee)
+    ```
+  </Step>
+  <Step title="Broadcast">
+    ```typescript
+    const reply = await demos.broadcast(validity)
+    if (reply.result !== 200) {
+        throw new Error("not applied: " + JSON.stringify(reply.extra))
+    }
+    console.log(JSON.stringify(reply.extra))
+    ```
+  </Step>
+</Steps>
+
+Written for `@kynesyslabs/demosdk@4.0.34`, Node.js 22 and node `v1.0.0-rc.33`. The examples were not run.
+
+## Check it worked
+
+A successful broadcast replies with `result` 200 and `response` set to `null`. The details are in `extra`:
+
+| Field | Value |
+|---|---|
+| `extra.message` | Text that ends with `. Transaction applied.` |
+| `extra.confirmationBlock` | The estimated inclusion block |
+| `extra.lastBlockNumber` | The node's last block |
+| `extra.hash` | The transaction hash |
+
+After the transaction is included in a block, read your linked addresses back.
+
+```typescript
+const linked = await identities.getXmIdentities(demos)
+console.log(JSON.stringify(linked.response, null, 2))
+```
+
+The result is keyed by chain and then by subchain, for example `evm.mainnet`. Each entry is a list of `{ address, signature, publicKey, timestamp, signedData }`. EVM addresses are stored in lower case.
+
+## Remove a linked address
+
+`removeXmIdentity` takes the chain, subchain, address and `isEVM` flag. Like `inferXmIdentity`, it returns validity data; broadcast it to apply the removal.
+
+```typescript
+const removal = await identities.removeXmIdentity(demos, {
+    chain: "evm",
+    subchain: "mainnet",
+    isEVM: true,
+    targetAddress: evm.getAddress(),
+})
+const removed = await demos.broadcast(removal)
+console.log(removed.result, JSON.stringify(removed.extra))
+```
+
+## If it fails
+
+- `inferXmIdentity` and `removeXmIdentity` throw `[Confirm] Transaction is not valid: <message>` when the node refuses the transaction at confirm. The message says why.
+- A refused broadcast replies with `result` 400. Check `extra.message` for a proof refusal and `extra.error` for an admission error.
+- `Failed: Unsupported chain` means you need to check the chain and subchain, including letter case.
+- `Failed: ChainId does not match the given subchain` means you need the EVM chain ID for the subchain you named.
+- If the node asks for a canonical address, use the form in its message and sign a new proof.
+- A proof older than 10 minutes is refused. Build a new proof and submit it again.
+
+See [SDK errors](/sdk/errors) for errors the SDK raises.
+
+## Related pages
+
+- [Identities overview](/sdk/identities/overview)
+- [Link GitHub, Discord and X accounts](/sdk/identities/web2-accounts)
+- [Unstoppable Domains](/sdk/identities/unstoppable-domains)
+- [Cross-chain operations (XM)](/sdk/cross-chain/overview)

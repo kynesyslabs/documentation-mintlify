@@ -1,0 +1,85 @@
+---
+title: "Consensus and finality"
+description: "How a committee of validators produces each block, how many signatures a block needs, and when a block is final."
+icon: "handshake"
+---
+
+Demos targets one block every 10 seconds. For each block, a committee of validators is drawn from the active validators. One committee member releases an ordered list of transactions, and every member builds the same block from it. A block is final when 7 of the 10 committee members have signed it in one round.
+
+Committee selection uses no reputation score and no stake weight.
+
+This page describes the node at `v1.0.0-rc.33` and the rules that are on from block 0 on mainnet. Fork names and heights are listed in [Network rules](/protocol/network-rules).
+
+## Who validates
+
+- **Seats.** On mainnet, a validator seat is backed by a Node NFT from block 0 (fork `nftValidatorGating`). No DEM is bonded for a seat. See [Validator seats](/operators/validator-seats).
+- **The pool.** The network derives the eligible pool from committed chain data and active validator records.
+- **No fixed seats.** No identity has a guaranteed place in a committee (fork `unpinnedCommittee`, from block 0 on mainnet).
+- **Floor.** No unstake and no eviction takes the active set below 7 validators, the quorum of a 10-member committee.
+- **Governance.** Network upgrade proposals and votes are not active on mainnet: fork `networkGovernance` has no activation height. See [Governance](/protocol/governance).
+
+## How a block is produced
+
+1. **Committee size.** The committee size is the genesis field `shardSize`. Block 0 sets it once. It can be from 3 to 100 and is 10 on mainnet.
+2. **Seed.** The network derives committee selection from chain data.
+3. **Draw.** The eligible pool determines the committee.
+4. **Secretary.** The first committee member in the draw leads the first attempt at a height. If the attempt ends without a block, members can sign a request to pass over that leader. Once a quorum agrees, the next attempt skips that member. If the committee passes over everyone at this height, it starts again at the head of the draw.
+5. **Transaction list.** Members exchange pooled transactions within time and page limits. The secretary releases an ordered list. Members check it and report transactions they could not include. On a retry at the same height, the secretary can use reports from earlier attempts. On mainnet, the secretary leaves a transaction off the list once 4 distinct members report it. It stays in the pool.
+6. **Votes.** On a retry, the secretary selects a common candidate and each member checks it against its lock. Members exchange a prevote for the block hash. A member that holds 7 prevotes for one block in one round records a lock on that block, then signs a precommit (fork `commitLock`).
+7. **Commit.** A member that holds 7 precommits for one block in one round commits the block with those signatures as its certificate. Members also share precommits over gossip. A node can add a verified signature it missed to the stored block.
+
+A block commits after its committee reaches the required quorum.
+
+## Quorum and safety
+
+- **Quorum.** A block needs `floor(2n/3) + 1` signatures, where `n` is `shardSize`. On mainnet that is 7 of 10.
+- **Faulty members.** The rules assume at most 3 faulty members in a committee of 10 (`floor((n-1)/3)`).
+- **Who can sign.** A node that syncs a block counts only verified signatures by members of that block's committee, which it recomputes from the parent block.
+- **One block per height.** With the commit lock, a height has at most one certified block.
+- **Timestamps.** A committee member signs a block only if its timestamp is a whole number of seconds and at most 5 seconds ahead of the member's network clock. See [Network time](/protocol/network-time).
+- **No slashing.** No DEM is burned or removed for misbehaviour.
+
+## Finality
+
+A block is final when it carries its certificate: 7 precommits from its committee, all from one round. There is no waiting for later blocks.
+
+Each block also commits to its height, to the results of the transactions in the previous block, and to the hash of the validator set after the previous block (fork `finalityProofs`). A client can use these to check a transaction outcome against a signed block.
+
+To read finality from a node, use the finality read calls: `getChainIdentity`, `getFinalizedHead`, `getBlockSegment`, `getValidatorSet`, `getTransactionStatus` and `getTransactionProof`. In SDK 4.0.34 each is a method on `Demos`. See [Finality read API](/integrate/finality-read-api).
+
+## How validators leave
+
+A validator can leave the committee draw in three ways.
+
+- **Unstake.** If the unstake is in block `h`, the validator leaves the draw at `h + 2` and stops signing then. The exit lock lasts 20 blocks. The NFT stays bound until exit or eviction.
+- **Eviction.** A successful `validatorChallenge` closes the seat. Another validator can also take the seat with the same NFT.
+- **Eligibility.** The validator drops out of the eligible pool. At refresh heights the draw also uses earlier committed peerlists.
+
+## Limits
+
+| Limit | Value |
+|---|---|
+| Block interval | 10 s (`CONSENSUS_TIME`; 10 is also the default when it is unset) |
+| Committee size | 10 on mainnet (`shardSize`, set at genesis) |
+| Quorum | 7 of 10 |
+| Transactions per block | 1 000 |
+| Transaction content per block | 4 MiB (4 194 304 bytes) |
+| Parallel apply | up to 8 groups of independent transactions at a time |
+
+The block caps are on from block 0 on mainnet (fork `blockCaps`). When the pool holds more than a block can take, paying transactions get priority over identity transactions. Senders take turns, one transaction per turn in nonce order, in a sender order drawn from the block height. When a block includes multiple identity transactions, their combined content is limited to 1 MiB. A block takes at most 8 ZK attestations. What does not fit stays in the pool for a later block. The node refuses a transaction whose content alone is larger than 4 MiB, because no block can take it.
+
+Within a block, transactions that touch the same account or the same record (a storage program, a TLSNotary token, for example) go into one group and are applied in order. Groups that share nothing are applied up to 8 at a time.
+
+## What it does not do
+
+- It does not weight validators by reputation or stake.
+- It does not slash.
+- It does not hide the next committee: anyone with the chain up to the parent block can compute it.
+
+## Related pages
+
+- [Validator seats](/operators/validator-seats)
+- [Network rules](/protocol/network-rules)
+- [Global state (GCR)](/protocol/state-gcr)
+- [Finality read API](/integrate/finality-read-api)
+- [Network time](/protocol/network-time)

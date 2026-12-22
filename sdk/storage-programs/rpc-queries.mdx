@@ -1,385 +1,293 @@
 ---
-title: "Rpc Queries"
-description: "Read Storage Programs over RPC — when to use the SDK helper vs. the lower-level rpcCall, and what each of the 9 node endpoints does."
+title: "Read storage programs"
+description: "Read storage programs with the SDK: public reads, signed reads for owner and restricted programs, lists, field reads, limits and proofs."
 icon: "server"
 ---
-# RPC Queries
-
-Storage Program reads are served over plain RPC. They cost nothing, require no transaction, and typically come back in well under 100 ms. This page covers the read surface only — for write flow see [Operations](./operations).
-
-## Two read paths
-
-| You want | Use |
-| --- | --- |
-| The full program for a known address | `demos.storagePrograms.read(address)` — the SDK shortcut |
-| Anything else (list by owner, search, field-level lookup, type/exists checks) | `demos.rpcCall({ method, params })` against one of the 9 node endpoints below |
 
-The SDK does **not** wrap the granular endpoints. There is no `demos.storagePrograms.list()`, `.search()`, or `.getField()`. To call those, drop down to `demos.rpcCall(...)`.
-
-<Info>
-The SDK's `read` helper attaches the wallet's identity automatically (via `signMessage`) when a wallet is connected. ACL is enforced server-side: anonymous callers see only public programs; restricted/owner programs require the `requesterAddress` (passed implicitly by `read`, explicitly by `rpcCall`) to be in the ACL.
-</Info>
-
-## Reading a single program
-
-```typescript
-import { Demos } from "@kynesyslabs/demosdk/websdk"
-
-const demos = new Demos()
-await demos.connect("https://node2.demos.sh")
-await demos.connectWallet(process.env.MNEMONIC!)  // optional; needed for ACL-gated reads
-
-const result = await demos.storagePrograms.read("stor-7a8b9c...")
-
-if (!result.success) {
-    console.error(result.error, result.errorCode)
-} else {
-    console.log("owner:    ", result.owner)
-    console.log("name:     ", result.programName)
-    console.log("encoding: ", result.encoding)
-    console.log("data:     ", result.data)
-    console.log("metadata: ", result.metadata)
-    console.log("size:     ", result.sizeBytes, "bytes")
-    console.log("updated:  ", result.updatedAt)
-}
-```
-
-Under the hood this performs `GET <rpc>/storage-program/<address>` and, when a wallet is connected, attaches `identity: ed25519:<address>` and `signature: <ed25519-sig>` headers. The node uses those headers to resolve the requester for ACL.
-
-### `StorageProgramResponse` shape
-
-This is the actual response interface from `@kynesyslabs/demosdk/storage`:
-
-```typescript
-interface StorageProgramResponse {
-    success: boolean
-    storageAddress?: string
-    owner?: string
-    programName?: string
-    encoding?: "json" | "binary"
-    data?: Record<string, unknown> | string | null
-    metadata?: Record<string, unknown> | null
-    storageLocation?: string
-    sizeBytes?: number
-    createdAt?: string  // ISO 8601
-    updatedAt?: string  // ISO 8601
-    error?: string
-    errorCode?: string
-}
-```
-
-<Warning>
-There is no `data.variables` or `data.metadata` nesting. `data`, `metadata`, `owner`, `programName`, `encoding`, `sizeBytes`, `createdAt`, `updatedAt` all live at the top level of `StorageProgramResponse`. For binary-encoded programs `data` is a base64-encoded string; for JSON programs it is a `Record<string, unknown>`.
-</Warning>
-
-### Read-time access control
-
-`success: false` plus an `errorCode` is how access denials surface. The SDK does not throw on ACL rejection — it returns a structured response. Always branch on `result.success` before reading `result.data`.
-
-## The 9 node RPC endpoints
-
-All of these are reached via `demos.rpcCall({ method, params: [{ message, data, muid }] })`. The `message` is the endpoint name; the `data` object carries the parameters. Most endpoints accept an optional `requesterAddress` for ACL — pass `demos.getAddress()` when you have a connected wallet and want non-public programs to resolve.
-
-<Note>
-`rpcCall` returns an `RPCResponse` with shape `{ result: number, response: any, require_reply: boolean, extra: any }`. `result` is an HTTP-style status code (200 on success, 400/403/404/500 on failure). The actual payload lives on `response`. When a program is missing or soft-deleted, the node returns `200 / null` (not 404) for single-program reads.
-</Note>
-
-### 1. `getStorageProgram` — full program by address
-
-Same data the SDK's `read` helper returns, but reachable via `rpcCall` if you'd rather not go through the HTTP route.
-
-```typescript
-const res = await demos.rpcCall({
-    method: "nodeCall",
-    params: [{
-        message: "getStorageProgram",
-        data: {
-            storageAddress: "stor-7a8b9c...",
-            requesterAddress: demos.getAddress(),  // optional; required for non-public ACL
-        },
-        muid: `storage-${Date.now()}`,
-    }],
-})
-
-if (res.result === 200 && res.response) {
-    const program = res.response  // StorageProgramData
-    console.log(program.programName, program.data)
-}
-```
-
-The `response` is `StorageProgramData` (or `null`) — a slightly richer cousin of `StorageProgramResponse` that adds `createdByTx`, `lastModifiedByTx`, and `interactionTxs[]`.
-
-### 2. `getStorageProgramAll` — full program (alias)
-
-Despite the name, this is **not** a "list everything" endpoint. It takes a `storageAddress` and returns full `StorageProgramData` for that one program — kept as an alias of `getStorageProgram` for SDK back-compat. Same params, same response shape.
-
-```typescript
-const res = await demos.rpcCall({
-    method: "nodeCall",
-    params: [{
-        message: "getStorageProgramAll",
-        data: { storageAddress: "stor-7a8b9c...", requesterAddress: demos.getAddress() },
-        muid: `storage-${Date.now()}`,
-    }],
-})
-```
-
-### 3. `getStorageProgramsByOwner` — list by owner (paginated)
-
-Server-side pagination is pushed into SQL — `limit` and `offset` apply before deserialization, so very large owner sets remain cheap. ACL is filtered in the same SQL pass: callers who are not the owner see only programs they have read access to.
-
-```typescript
-const res = await demos.rpcCall({
-    method: "nodeCall",
-    params: [{
-        message: "getStorageProgramsByOwner",
-        data: {
-            owner: "demos1abc...",
-            requesterAddress: demos.getAddress(),  // optional
-            limit: 50,    // default 100, clamped to [1, 200]
-            offset: 0,    // default 0
-        },
-        muid: `storage-${Date.now()}`,
-    }],
-})
-
-const programs = res.response as Array<{
-    storageAddress: string
-    programName: string
-    encoding: "json" | "binary"
-    sizeBytes: number
-    storageLocation: string
-    createdAt: string
-    updatedAt: string
-}>  // StorageProgramListItem[]
-```
-
-The response is always an array — never `null`. Items are `StorageProgramListItem`, the lighter shape (no `data`, no `metadata`, no `owner` — `owner` is implied because you queried for it).
-
-<Warning>
-The default `limit` is 100 today and is documented to drop in a future release. Pass an explicit `limit` if you depend on a particular page size.
-</Warning>
-
-### 4. `getStorageProgramFields` — top-level field names
-
-JSON-only. Returns the keys of the top-level object.
-
-```typescript
-const res = await demos.rpcCall({
-    method: "nodeCall",
-    params: [{
-        message: "getStorageProgramFields",
-        data: { storageAddress: "stor-7a8b9c...", requesterAddress: demos.getAddress() },
-        muid: `storage-${Date.now()}`,
-    }],
-})
-
-const { fields, count } = res.response as { fields: string[]; count: number }
-// { fields: ["displayName", "stats", "posts"], count: 3 }
-```
-
-This matches the `StorageProgramFieldsResponse` interface exported from `@kynesyslabs/demosdk/storage`. Binary-encoded programs return `400 / INVALID_FIELD_TYPE`.
-
-### 5. `getStorageProgramFieldType` — JSON type of a single field
-
-JSON-only. Returns one of `"string" | "number" | "boolean" | "array" | "object" | "null" | "undefined"` (`StorageFieldType`).
-
-```typescript
-const res = await demos.rpcCall({
-    method: "nodeCall",
-    params: [{
-        message: "getStorageProgramFieldType",
-        data: {
-            storageAddress: "stor-7a8b9c...",
-            field: "posts",
-            requesterAddress: demos.getAddress(),
-        },
-        muid: `storage-${Date.now()}`,
-    }],
-})
-
-const { field, type } = res.response as { field: string; type: StorageFieldType }
-// { field: "posts", type: "array" }
-```
-
-Field-not-found returns `404 / FIELD_NOT_FOUND`.
-
-### 6. `getStorageProgramValue` — single field value
-
-JSON-only. Returns the field's value plus its inferred JSON type.
-
-```typescript
-const res = await demos.rpcCall({
-    method: "nodeCall",
-    params: [{
-        message: "getStorageProgramValue",
-        data: {
-            storageAddress: "stor-7a8b9c...",
-            field: "displayName",
-            requesterAddress: demos.getAddress(),
-        },
-        muid: `storage-${Date.now()}`,
-    }],
-})
-
-const { field, value, type } = res.response as {
-    field: string
-    value: unknown
-    type: StorageFieldType
-}
-```
-
-This is the closest equivalent to "read a single key" — but be explicit about it. There is no `demos.storagePrograms.read(address, key)` overload.
-
-### 7. `getStorageProgramItem` — array element by index
-
-JSON-only. Supports negative indexing (`-1` is the last item).
-
-```typescript
-const res = await demos.rpcCall({
-    method: "nodeCall",
-    params: [{
-        message: "getStorageProgramItem",
-        data: {
-            storageAddress: "stor-7a8b9c...",
-            field: "posts",
-            index: -1,  // negative indexing supported
-            requesterAddress: demos.getAddress(),
-        },
-        muid: `storage-${Date.now()}`,
-    }],
-})
-
-const { field, index, value, arrayLength } = res.response as {
-    field: string
-    index: number      // resolved (non-negative) index actually used
-    value: unknown
-    arrayLength: number
-}
-```
-
-Out-of-bounds returns `400 / INDEX_OUT_OF_BOUNDS`. Field exists but is not an array returns `400 / INVALID_FIELD_TYPE`.
-
-### 8. `hasStorageProgramField` — existence check
-
-JSON-only. For binary or non-object data the node returns `exists: false` rather than an error — it treats non-object data as having no fields.
-
-```typescript
-const res = await demos.rpcCall({
-    method: "nodeCall",
-    params: [{
-        message: "hasStorageProgramField",
-        data: {
-            storageAddress: "stor-7a8b9c...",
-            field: "apiKey",
-            requesterAddress: demos.getAddress(),
-        },
-        muid: `storage-${Date.now()}`,
-    }],
-})
-
-const { field, exists } = res.response as { field: string; exists: boolean }
-```
-
-Use this instead of `getStorageProgramValue` when you only need to know whether a field is present — it never throws on missing fields.
-
-### 9. `searchStoragePrograms` — name search with ACL
-
-Partial match by default. ACL is filtered at the SQL layer, so anonymous callers transparently see only public programs and paginated results are full pages (no post-fetch JS filter that would silently shorten them).
-
-```typescript
-const res = await demos.rpcCall({
-    method: "nodeCall",
-    params: [{
-        message: "searchStoragePrograms",
-        data: {
-            query: "config",
-            options: {
-                exactMatch: false,  // default false — partial match
-                limit: 25,          // default 100, clamped to [1, 200]
-                offset: 0,          // default 0
-            },
-            requesterAddress: demos.getAddress(),  // optional
-        },
-        muid: `storage-${Date.now()}`,
-    }],
-})
-
-const programs = res.response as StorageProgramListItem[]
-```
-
-Response is always an array. Items are the `StorageProgramListItem` shape.
-
-## Higher-level convenience: `StorageProgram` static helpers
-
-If you'd rather not assemble `nodeCall` envelopes yourself, the `StorageProgram` class exposes a parallel set of static `async` query methods that wrap the same RPC endpoints. They take an `rpcUrl` directly and return strongly-typed responses (or `null` on error). See [API Reference](./api-reference) for the full list — `StorageProgram.getByAddress`, `getByOwner`, `searchByName`, `getFields`, `getValue`, `getItem`, `hasField`, `getFieldType`, `getAll`.
-
-```typescript
-import { StorageProgram } from "@kynesyslabs/demosdk/storage"
-
-const programs = await StorageProgram.getByOwner(
-    "https://node2.demos.sh",
-    "demos1abc...",
-    demos.getAddress(),  // identity for ACL
-)
-```
-
-These helpers do not need a connected `Demos` instance — just an RPC URL — which makes them convenient for read-only/server-side code.
-
-## Performance & batching
-
-Reads are RPC-only: no transaction, no fee, no consensus round-trip. Typical latency is sub-100 ms against a healthy node.
-
-### Parallelize independent reads
-
-```typescript
-const [profile, settings, posts] = await Promise.all([
-    demos.storagePrograms.read(profileAddress),
-    demos.storagePrograms.read(settingsAddress),
-    demos.storagePrograms.read(postsAddress),
-])
-```
-
-### Use `updatedAt` as a staleness signal
-
-`StorageProgramResponse.updatedAt` is the canonical "did anything change?" field — it's an ISO 8601 timestamp set on every successful write. Cache aggressively against it rather than polling the full document:
-
-```typescript
-let cached: StorageProgramResponse | null = null
-
-async function readIfChanged(address: string) {
-    const head = await demos.storagePrograms.read(address)
-    if (!head.success) return cached
-    if (cached?.updatedAt === head.updatedAt) return cached
-    cached = head
-    return head
-}
-```
-
-There is no metadata-only HEAD endpoint today, so the cheapest "did it change?" probe is still `read(address)` and a comparison against your cached `updatedAt`.
-
-### Field-level reads avoid full-document transfer
-
-When you only need one key out of a 500 KB program, use `getStorageProgramValue` (or `StorageProgram.getValue`) instead of `read` — the node serializes only the requested field, not the whole document.
-
-## Error handling
-
-| Surface | How it shows up |
-| --- | --- |
-| Program not found / soft-deleted | `success: false` (or `result.response === null` over `rpcCall`) |
-| ACL denial | `success: false` with an `errorCode` |
-| Wrong encoding for a JSON-only endpoint | `400 / INVALID_FIELD_TYPE` |
-| Field missing | `404 / FIELD_NOT_FOUND` |
-| Array index out of bounds | `400 / INDEX_OUT_OF_BOUNDS` |
-| Bad params | `400` with `error` describing the missing/invalid field |
-| Server error | `500 / INTERNAL_ERROR` |
-
-The SDK helpers (`storagePrograms.read`, `StorageProgram.getByAddress`, etc.) never throw on these — they return a structured response (or `null`). For full payload details on individual error codes, see node docs.
-
-## See also
-
-- [Getting Started](./getting-started) — create / write / read flow end-to-end
-- [Operations](./operations) — write-side surface (granular updates, deletes, ACL changes)
-- [Access Control](./access-control) — how `owner` / `public` / `restricted` modes interact with read ACL
-- [API Reference](./api-reference) — every static helper, payload, and response interface
-- [Cookbook](/sdk/cookbook/storage-programs/examples) — end-to-end recipes
+You can read storage programs through node calls and HTTP GET routes. A read sends no transaction and pays no fee. This page shows how to read one program, list and search programs, read single fields, and get the node's storage limits and proofs. To create or change a program, see [Write, update and delete](/sdk/storage-programs/operations). Written for SDK 4.0.34 and node `v1.0.0-rc.33`.
+
+## Before you start
+
+- SDK: `@kynesyslabs/demosdk@4.0.34`. Install it with `npm install @kynesyslabs/demosdk@4.0.34`.
+- Runtime: Node.js 20.19.0 or later. The samples are ES modules with top-level `await`: save them as `.mjs` files.
+- Set `DEMOS_RPC` to an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints). For a signed read, use the same node for its public key and the request.
+- For signed reads: a recovery phrase in `DEMOS_MNEMONIC`. A read costs nothing, so the account needs no balance.
+
+## Who can read what
+
+The node checks program and field reads against the program's ACL and filters lists by it. Limits and proofs have no ACL check. It takes the reader's address only from a verified signature over the request.
+
+- An unsigned read is anonymous. It sees programs in `public` mode only.
+- To read an `owner` or `restricted` program, sign the request with `demos.bodyBoundNodeCall`. The node then checks the ACL against your address.
+- A `requesterAddress` field in the request body is ignored. The `identity` argument of the `StorageProgram` read helpers fills that field, so it does not change what you can read.
+- `demos.storagePrograms.read(address)` and `demos.rpcCall(request, true)` send the older timestamp-signed headers. The node treats storage reads signed that way as anonymous.
+
+The ACL modes and rules are on [Access control](/sdk/storage-programs/access-control).
+
+## Steps
+
+<Steps>
+  <Step title="Read a public program">
+    `StorageProgram.getByAddress` sends an unsigned `getStorageProgram` node call.
+
+    ```javascript read-public.mjs
+    import {
+        StorageProgram,
+        StorageProgramQueryError,
+    } from "@kynesyslabs/demosdk/storage"
+
+    const rpc = process.env.DEMOS_RPC
+    const address = process.env.STORAGE_ADDRESS // stor-...
+
+    try {
+        const program = await StorageProgram.getByAddress(rpc, address)
+        if (program === null) {
+            console.log("No program at this address, or it was deleted")
+        } else {
+            console.log(program.owner, program.programName, program.encoding)
+            console.log(program.data)
+        }
+    } catch (error) {
+        if (error instanceof StorageProgramQueryError) {
+            // The node answered with a result other than 200, for example 403
+            console.error(`Read refused: result ${error.resultCode}`)
+        } else {
+            throw error // transport failure, timeout or HTTP 429
+        }
+    }
+    ```
+
+    - `null` means the program does not exist or was deleted.
+    - `StorageProgramQueryError` means the node refused the read. `error.resultCode` holds the node's result code, for example `403` for a program you may not read.
+    - Any other error is a transport failure. The helpers give up after 120 seconds (`StorageProgram.NODE_CALL_TIMEOUT_MS`).
+  </Step>
+  <Step title="Read a program as yourself">
+    Sign the node call with your account key. `bodyBoundNodeCall` signs the exact request body and names the node at your RPC URL as its audience.
+
+    ```javascript read-signed.mjs
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const demos = new Demos()
+    await demos.connect(process.env.DEMOS_RPC)
+    await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+    const reply = await demos.bodyBoundNodeCall("getStorageProgram", {
+        storageAddress: process.env.STORAGE_ADDRESS,
+    })
+
+    if (reply.result !== 200) {
+        console.error(reply.result, reply.response, reply.extra?.retryAfterMs)
+    } else if (reply.response === null) {
+        console.log("No program at this address, or it was deleted")
+    } else {
+        console.log(reply.response.owner, reply.response.programName)
+        console.log(reply.response.data)
+    }
+    ```
+
+    - The call returns the node's reply. Check `reply.result`. A refusal can carry an error object or a busy message in `reply.response`.
+    - Each signed request is accepted once. Call `bodyBoundNodeCall` again for every read; the SDK signs each call afresh.
+    - Every read node call in the table below takes a signed request the same way. Pass the same data fields.
+    - The headers of a signed request are described on [Signed requests](/reference/signed-requests).
+  </Step>
+  <Step title="List and search programs">
+    ```javascript list-search.mjs
+    import { StorageProgram } from "@kynesyslabs/demosdk/storage"
+
+    const rpc = process.env.DEMOS_RPC
+    const owner = process.env.OWNER_ADDRESS
+
+    // Up to 100 programs (the node default); anonymous callers see public ones only
+    const owned = await StorageProgram.getByOwner(rpc, owner)
+    console.log(`${owned.length} programs`)
+
+    // Partial name match, second page of 20
+    const found = await StorageProgram.searchByName(rpc, "config", {
+        limit: 20,
+        offset: 20,
+    })
+    for (const item of found) {
+        console.log(item.storageAddress, item.programName, item.sizeBytes)
+    }
+    ```
+
+    Both helpers return an array; `[]` means no match. They throw `StorageProgramQueryError` when the node refuses. List items carry no `data`: read a program by address to get it. To list an owner's programs that are not public, send `getStorageProgramsByOwner` with `bodyBoundNodeCall`.
+  </Step>
+  <Step title="Read single fields">
+    Field reads work on programs whose `data` is a JSON object.
+
+    ```javascript fields.mjs
+    import {
+        StorageProgram,
+        StorageProgramQueryError,
+    } from "@kynesyslabs/demosdk/storage"
+
+    const rpc = process.env.DEMOS_RPC
+    const address = process.env.STORAGE_ADDRESS
+
+    try {
+        const fields = await StorageProgram.getFields(rpc, address)
+        console.log(fields?.fields) // undefined if the program is missing or deleted
+
+        const has = await StorageProgram.hasField(rpc, address, "users")
+        if (has?.exists) {
+            const last = await StorageProgram.getItem(rpc, address, "users", -1)
+            console.log(last.index, last.value, last.arrayLength)
+        }
+    } catch (error) {
+        if (!(error instanceof StorageProgramQueryError)) throw error
+        // 400 INVALID_FIELD_TYPE, 400 INDEX_OUT_OF_BOUNDS, 403, 404 FIELD_NOT_FOUND
+        console.error(`Read refused: result ${error.resultCode}`)
+    }
+    ```
+
+    `getItem` takes a negative index from the end: `-1` is the last item. The answer's `index` is the resolved, non-negative index.
+  </Step>
+  <Step title="Get limits and proofs">
+    ```javascript limits-proof.mjs
+    import { Demos, NodeCallError } from "@kynesyslabs/demosdk/websdk"
+
+    const demos = new Demos()
+    await demos.connect(process.env.DEMOS_RPC)
+
+    const limits = await demos.getStorageProgramLimits()
+    console.log(limits.maxDataBytes, limits.maxAddressesPerProof, limits.historyBlocks)
+
+    try {
+        const proof = await demos.getStorageProof([process.env.STORAGE_ADDRESS])
+        console.log(`state after block ${proof.asOfBlock}`)
+        console.log(proof.proofs[0].record) // null if the program is absent
+    } catch (error) {
+        if (!(error instanceof NodeCallError)) throw error
+        console.error(error.result, error.reason ?? error.response, error.extra?.retryAfterMs)
+    }
+    ```
+
+    Both methods throw `NodeCallError` when the node answers with a result other than 200. The SDK returns what the node sends; it does not check the proof.
+  </Step>
+</Steps>
+
+Written for SDK 4.0.34. These read examples were not run against a node.
+
+## Check it worked
+
+Run `read-public.mjs` with `STORAGE_ADDRESS` set to a public program. It prints the owner, the program name and the encoding, then the data. For an address with no program it prints `No program at this address, or it was deleted`.
+
+## Node calls
+
+Each RPC read here is a `nodeCall` with a `message` and a `data` object. For a handled node call the node answers with HTTP 200 and puts its verdict in `result`.
+
+| Message | Data | Answer on `result` 200 |
+|---|---|---|
+| `getStorageProgram` | `storageAddress` | The program: `storageAddress`, `owner`, `programName`, `encoding`, `data`, `metadata`, `storageLocation`, `sizeBytes`, `createdAt`, `updatedAt`, `createdByTx`, `lastModifiedByTx`, `interactionTxs`; `null` if missing or deleted |
+| `getStorageProgramAll` | `storageAddress` | Same as `getStorageProgram` |
+| `getStorageProgramFields` | `storageAddress` | `{ fields, count }`: the top-level field names; `null` if missing or deleted |
+| `getStorageProgramValue` | `storageAddress`, `field` | `{ field, value, type }`; `null` if missing or deleted |
+| `getStorageProgramItem` | `storageAddress`, `field`, `index` | `{ field, index, value, arrayLength }`; `null` if missing or deleted |
+| `hasStorageProgramField` | `storageAddress`, `field` | `{ field, exists }`; `exists` is `false` when `data` is not a JSON object; `null` if missing or deleted |
+| `getStorageProgramFieldType` | `storageAddress`, `field` | `{ field, type }`; `null` if missing or deleted |
+| `getStorageProgramsByOwner` | `owner`, `limit` (default 100, 1 to 200), `offset` (default 0) | An array of list items the caller may read |
+| `searchStoragePrograms` | `query`, `options.limit` (default 100, 1 to 200), `options.offset` (default 0), `options.exactMatch` (default `false`, partial match) | An array of list items the caller may read |
+| `getStorageProgramLimits` | none | The limits object below |
+| `getStorageProof` | `storageAddresses` (1 to 16 strings), `blockNumber` (default the node's latest stored block) | `{ anchor, anchorParent, asOfBlock, proofs }` |
+
+`type` is one of `string`, `number`, `boolean`, `array`, `object`, `null`, `undefined`. A list item has `storageAddress`, `programName`, `encoding`, `sizeBytes`, `storageLocation`, `createdAt` and `updatedAt`.
+
+The `StorageProgram` helpers wrap these calls: `getByAddress` (`getStorageProgram`), `getAll`, `getFields`, `getValue`, `getItem`, `hasField`, `getFieldType`, `getByOwner` and `searchByName`. `demos.getStorageProgramLimits()` and `demos.getStorageProof()` wrap the last two.
+
+### Storage limits
+
+`getStorageProgramLimits` takes no data and has no read check.
+
+| Field | Value | Meaning |
+|---|---|---|
+| `maxDataBytes` | `1048576` | Largest program `data`, in bytes |
+| `maxProgramSizeBytes` | `1048576` | Same as `maxDataBytes` |
+| `measuredOver` | text | The size measurement field |
+| `maxJsonDepth` | `64` | Deepest JSON accepted; a top-level object or array is depth 1 |
+| `maxObjectMembers` | `8192` | Object members across all levels |
+| `maxJsonValues` | `65536` | JSON values, including the root, containers and array elements |
+| `maxMetadataBytes` | `65536` | Largest `metadata`, enforced under fork `storageMetadataCap` (see [Network rules](/protocol/network-rules) for its height) |
+| `pricingChunkBytes` | `10240` | Size of one pricing chunk |
+| `feePerChunk` | `"1"` | Fee per started chunk, in DEM, as a decimal string |
+| `maxAddressesPerProof` | `16` | Addresses per `getStorageProof` call |
+| `historyBlocks` | `64` | How many recent blocks a proof can use |
+| `appliesFromBlock` | `0` | First block the size and depth limits apply at |
+
+The node checks the two counts separately for the data, metadata and a written value. On mainnet, data and metadata together must also fit 1 048 576 bytes on create and full write. The SDK's `StorageProgramLimits` type omits `maxMetadataBytes`, `maxObjectMembers` and `maxJsonValues`. The reply does not include the [ACL limits](/sdk/storage-programs/access-control).
+
+How storage fees add up is on [Fees and units](/concepts/fees-and-units).
+
+### Storage proofs
+
+`getStorageProof` returns sparse Merkle proofs for 1 to 16 programs against the storage root in block `blockNumber`. That root covers the state after the previous block, so the answer's `asOfBlock` is `blockNumber - 1`. `anchor` is the signed block header; `anchorParent` is the block before it.
+
+Each entry in `proofs` holds the program's record: owner, name, encoding, size and the hashes of its data, ACL and metadata. It never holds the data. The node serves a proof for any program, whatever its ACL. A program that does not exist has `record: null` and a non-membership path.
+
+The node serves proofs for at most the last 64 blocks.
+
+| `result` | Reason | When |
+|---|---|---|
+| 400 | `invalid_storage_addresses` | Pass 1 to 16 non-empty address strings, each at most 256 UTF-16 code units |
+| 400 | `invalid_block_number` | `blockNumber` is not a block number |
+| 404 | `not_found` | `blockNumber` is above the node's latest block |
+| 404 | `no_storage_commitment` | The block commits no storage root |
+| 410 | `history_unavailable` | The block is older than the window; the reply names `oldestBlock` |
+| 500 | `root_mismatch`, `lookup_failed` | The node could not build the proof |
+| 503 | `node_not_synced` | The node has no blocks yet |
+| 503 | `busy` | Retry after `retryAfterSeconds` |
+
+## HTTP routes
+
+The node also serves reads as `GET` routes on the RPC URL. Successful reads include `success: true`. Lists return `programs` and `count`. Errors use the HTTP status.
+
+| Route | Answer |
+|---|---|
+| `GET /storage-program/{address}` | The program, including its `acl` |
+| `GET /storage-program/{address}/all` | `data` only |
+| `GET /storage-program/{address}/fields` | Top-level field names |
+| `GET /storage-program/{address}/field/{field}` | One field's value and type |
+| `GET /storage-program/{address}/field/{field}/item/{index}` | One array item |
+| `GET /storage-program/{address}/has/{field}` | Whether the field exists |
+| `GET /storage-program/{address}/type/{field}` | The field's type |
+| `GET /storage-program/owner/{owner}?limit=&offset=` | An owner's programs; `limit` default 200, 1 to 200 |
+| `GET /storage-program/search?q=&exact=&limit=&offset=` | Name search; `limit` default 50, 1 to 200 |
+
+The defaults differ from the node calls: 200 for the owner list and 50 for search over HTTP, 100 for both as node calls. For signed reads use the node calls with `bodyBoundNodeCall`.
+
+## If it fails
+
+Storage node calls and HTTP GET routes share one limit per node. This includes proofs and excludes `getStorageProgramLimits`. The node runs up to 4 reads at once. Up to 32 more can wait for up to 2 seconds. If the queue is full or the wait expires, pause before retrying.
+
+- A node call returns `result: 503`, the message `This node is busy serving storage reads; retry shortly` in `response` and `extra.retryAfterMs: 2000`. The `StorageProgram` helpers expose the result as `error.resultCode`.
+- A GET route returns HTTP 503 with `error` and `retryAfterMs: 2000`. With `demos.storagePrograms.read`, you see only `storage program read failed (HTTP 503)`.
+- For a proof refusal with `extra.reason` set to `busy`, use `response.retryAfterSeconds` instead.
+
+For the following errors, node calls answer HTTP 200 and carry the error in `result` and in `response.errorCode`:
+
+| `result` | `errorCode` | Error text |
+|---|---|---|
+| 400 | `INVALID_REQUEST` | `Missing or invalid 'storageAddress' field`, `Invalid storage address format. Expected: stor-{hash}`, `Missing or invalid 'field' field`, `Missing or invalid 'index' field`, `Missing or invalid 'owner' field`, `Missing or invalid 'query' field` |
+| 403 | `PERMISSION_DENIED` | `Permission denied: You do not have read access to this storage program` |
+| 404 | `FIELD_NOT_FOUND` | `Field not found: {field}` |
+| 400 | `INVALID_FIELD_TYPE` | `Field operations are only available for JSON object data. Found: {type}.` or `Field is not an array: {field}` |
+| 400 | `INDEX_OUT_OF_BOUNDS` | `Index out of bounds: {index} (array length: {length})` |
+| 500 | `INTERNAL_ERROR` | The node's error message |
+
+For a single-program read, a missing or deleted program is not an error for a node call: the answer is `result` 200 with `null`. The HTTP routes answer HTTP 404 with `errorCode` `NOT_FOUND` instead.
+
+- **403 on a program you own.** Check for an unsigned or timestamp-signed read. For a public program, also check the ACL blacklist. Send it with `bodyBoundNodeCall`.
+- **`getStorageProgram failed (HTTP 401): Invalid signature: Request is for another node`.** The signature names the node that served `/publickey` at your RPC URL, and a different node received the call. Send signed reads to one node's URL.
+- **`getStorageProgram failed (HTTP 401): Invalid signature: Replayed request`.** The same signed bytes reached the node twice. Call `bodyBoundNodeCall` again; do not resend a captured request.
+- **`storage program read failed (HTTP 403)`.** This comes from `demos.storagePrograms.read`. It throws a plain `Error` for any status other than 200 and keeps no response body.
+- **HTTP 429.** The node rate-limits requests per client IP address. The reply has a `Retry-After` header in seconds. Replies to `POST` RPC requests can carry `X-RateLimit-Limit`, `X-RateLimit-Remaining` and `X-RateLimit-Reset`.
+
+More SDK errors are on [SDK errors](/sdk/errors).
+
+## Related pages
+
+- [Storage program API](/sdk/storage-programs/api-reference)
+- [Access control](/sdk/storage-programs/access-control)
+- [Write, update and delete](/sdk/storage-programs/operations)
+- [Node calls](/reference/node-calls)
+- [Signed requests](/reference/signed-requests)

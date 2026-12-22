@@ -1,0 +1,116 @@
+---
+title: "Key Server subpath"
+description: "Values exported by @kynesyslabs/demosdk/keyserver in SDK 4.0.34: KeyServerClient, OAuthError, verifyAttestation and verifyOAuthAttestation."
+icon: "user-shield"
+---
+
+Generated from the `@kynesyslabs/demosdk` 4.0.34 exports map and `src/keyserver/` in the SDK source.
+
+```typescript
+import { KeyServerClient } from "@kynesyslabs/demosdk/keyserver"
+```
+
+The subpath exports 4 values: `KeyServerClient`, `OAuthError`, `verifyAttestation` and `verifyOAuthAttestation`. The client talks to a Key Server over HTTP to check that a user controls a GitHub or Discord account. It does not send Demos transactions.
+
+## `KeyServerClient`
+
+```typescript
+new KeyServerClient({ endpoint: string, nodePubKey: string })
+```
+
+A trailing `/` on `endpoint` is removed. `nodePubKey` is sent with each OAuth request.
+
+| Method | Request | Returns |
+|---|---|---|
+| `getProviders()` | `GET <endpoint>/oauth/providers` | `Promise<OAuthService[]>`. Throws `OAuthError` `OAUTH_NOT_AVAILABLE` when the answer has no providers. |
+| `initiateOAuth(service, options?)` | `POST <endpoint>/oauth/init` with `service`, `nodePubKey`, `scopes` | `Promise<{ success, authUrl, state, expiresAt }>` |
+| `pollOAuth(state, walletBinding?, signal?)` | `POST <endpoint>/oauth/poll` with `state`, `nodePubKey`, `walletBinding` | `Promise<OAuthPollResult>`; `status` is `pending`, `completed`, `failed` or `expired` |
+| `verifyOAuth(service, options?)` | `initiateOAuth`, then `pollOAuth` until the flow settles | `Promise<{ success: true, user, attestation }>` |
+
+`service` is `"github"` or `"discord"`.
+
+### `verifyOAuth` options
+
+| Option | Default | Notes |
+|---|---|---|
+| `scopes` | none | Sent to `/oauth/init`. |
+| `timeout` | `600000` ms | Client-side limit for the whole polling loop. |
+| `pollInterval` | `2000` ms | Wait between polls. |
+| `onAuthUrl(authUrl, state)` | none | Called once; show `authUrl` to the user. |
+| `onPoll(attempt, status)` | none | Called after each poll. |
+| `walletBinding` | none | `{ address, ... }` or an async function of `state` that returns one. The signed message is `demos-oauth-bind:<state>`. |
+
+### Errors
+
+Every failure throws `OAuthError`, with `code`, `message` and optional `details`.
+
+| Code | Thrown when | Message |
+|---|---|---|
+| `OAUTH_TIMEOUT` | the loop runs past `timeout` | `OAuth verification timed out after <timeout>ms` |
+| `OAUTH_TIMEOUT` | a poll is cut off by the remaining time | `OAuth request aborted after the remaining deadline` |
+| `OAUTH_EXPIRED` | the poll status is `expired` | `OAuth flow expired` |
+| code from the server, else `OAUTH_PROVIDER_ERROR` | the poll status is `failed` | message from the server, else `Verification failed` |
+| `NETWORK_ERROR` | the HTTP status is not 2xx | `Key Server request failed with HTTP <status>` |
+| `NETWORK_ERROR` | the request cannot connect | `Failed to connect to Key Server: <detail>` |
+| `INTERNAL_ERROR` | the body is not JSON, or not a JSON object | `Key Server returned invalid JSON` / `Key Server returned a non-object JSON body` |
+| `INTERNAL_ERROR` | a poll answer has the wrong shape | `Key Server returned an invalid poll response` |
+| `INTERNAL_ERROR` | `completed` without user or attestation | `Completed but missing result or attestation` |
+
+All codes in `OAuthErrorCode`: `OAUTH_INVALID_SERVICE`, `OAUTH_NOT_CONFIGURED`, `OAUTH_NOT_AVAILABLE`, `OAUTH_DENIED`, `OAUTH_EXPIRED`, `OAUTH_PROVIDER_ERROR`, `OAUTH_STATE_NOT_FOUND`, `OAUTH_STATE_MISMATCH`, `OAUTH_TIMEOUT`, `NETWORK_ERROR`, `INTERNAL_ERROR`.
+
+## `verifyAttestation` and `verifyOAuthAttestation`
+
+```typescript
+verifyAttestation(attestation, keyServerPubKey: string, options?: { maxAge?: number; expectedNodePubKey?: string })
+verifyOAuthAttestation(result, keyServerPubKey: string, options?)
+```
+
+Both return `{ valid: boolean, reason?: string, metadata? }` and do not throw. `verifyOAuthAttestation` takes the result of `verifyOAuth` and checks its `attestation`. `maxAge` defaults to 3600000 ms; `0` turns the age check off.
+
+| `reason` | When |
+|---|---|
+| `No attestation in result` | `verifyOAuthAttestation` only: the result has no attestation |
+| `Invalid attestation structure` | the attestation, its signature or its metadata is missing |
+| `Unsupported signature type: <type>` | the signature type is not `Ed25519` |
+| `Key Server public key mismatch` | `metadata.keyServerPubKey` differs from `keyServerPubKey` |
+| `Node public key mismatch` | `expectedNodePubKey` is set and differs |
+| `Attestation expired (age: <s>s, max: <s>s)` | older than `maxAge` |
+| `Signature verification failed` | the Ed25519 signature does not verify with `keyServerPubKey` |
+| `Signature verification error: <message>` | the key or signature cannot be decoded |
+
+## Example
+
+```typescript
+import {
+    KeyServerClient,
+    OAuthError,
+    verifyAttestation,
+    verifyOAuthAttestation,
+} from "@kynesyslabs/demosdk/keyserver"
+
+// Creating a client sends nothing.
+const client = new KeyServerClient({
+    endpoint: process.env.KEY_SERVER_URL ?? "http://localhost:3030/",
+    nodePubKey: "ab".repeat(32),
+})
+console.log(typeof client.verifyOAuth) // function
+
+console.log(verifyOAuthAttestation({}, "cd".repeat(32)))
+// { valid: false, reason: 'No attestation in result' }
+console.log(verifyAttestation({}, "cd".repeat(32)))
+// { valid: false, reason: 'Invalid attestation structure' }
+
+const err = new OAuthError("OAUTH_TIMEOUT", "OAuth verification timed out after 600000ms")
+console.log(err instanceof Error, err.name, err.code) // true OAuthError OAUTH_TIMEOUT
+```
+
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19. Save as an `.mjs` file. The keys are dummy values.
+
+## Types
+
+Type-only exports: `OAuthErrorCode`, `VerifyAttestationOptions`, `AttestationVerificationResult`, `KeyServerClientConfig`, `OAuthService`, `OAuthInitOptions`, `OAuthInitResult`, `OAuthPollResult`, `OAuthVerifyOptions`, `OAuthVerificationResult`, `OAuthStatus`, `OAuthUserInfo`, `DAHRAttestation`, `OAuthProvidersResponse`, `WalletBinding`.
+
+## Related pages
+
+- [Key Server OAuth](/sdk/web2/keyserver-oauth)
+- [Web2 overview](/sdk/web2/overview)

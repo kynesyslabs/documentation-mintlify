@@ -1,0 +1,257 @@
+---
+title: "Charge and pay with d402"
+description: "Gate an HTTP route behind a payment on Demos Network, and pay a 402 response from a client, with the d402 modules of the SDK."
+icon: "code"
+---
+
+d402 puts a Demos payment behind an HTTP `402 Payment Required` answer. A server answers `402` with the price. The client pays with a `d402_payment` transaction, then repeats the request with the transaction hash in the `X-Payment-Proof` header. The server reads the transaction back from the network, checks it against the price, and lets the request through.
+
+This page shows both sides with `@kynesyslabs/demosdk` 4.0.34: an Express route that charges, and a client that pays.
+
+## Before you start
+
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`.
+- **Runtime:** Node.js 22. The client and server sides are separate imports, so you can run them in different processes.
+- **Network.** Both sides use a node RPC URL. See [Networks and endpoints](/concepts/networks-and-endpoints). The server sample uses `https://omnipoint.demos.network/rpc` for `getTxByHash`. Set the client’s `DEMOS_RPC` to one validator’s RPC URL on the same network. Send the payment back to the validator that confirmed it.
+- **Two addresses:** a merchant address that receives the payment, and a payer wallet that pays it. Use throwaway wallets. `new Demos().newMnemonic()` creates a recovery phrase, and `connectWallet` returns its address. Fund the payer with testnet DEM. Testnet DEM has no market value.
+- **Cost to the payer:** the price plus the transaction fee in testnet DEM that `confirm` quotes in `content.transaction_fee`. See [Fees and units](/concepts/fees-and-units). A d402 payment is charged that fee once fork `txShapeBinding` is active; see [Network rules](/protocol/network-rules).
+
+```bash
+npm install @kynesyslabs/demosdk@4.0.34 express
+```
+
+## What the SDK gives you
+
+| Import | Members |
+|---|---|
+| `@kynesyslabs/demosdk/d402` | `d402Required`, `D402Server`, `D402Client`, and their types |
+| `@kynesyslabs/demosdk/d402/server` | the server members only |
+| `@kynesyslabs/demosdk/d402/client` | `D402Client` and its types |
+
+`Demos` comes from `@kynesyslabs/demosdk/websdk`.
+
+## The price
+
+The server sends, and the client reads, a requirement object:
+
+| Field | Meaning |
+|---|---|
+| `amount` | A string is an amount in OS. A number is an amount in DEM. 1 DEM = 1 000 000 000 OS. Write it as a string, for example `"5000000000"` for 5 DEM. |
+| `recipient` | The merchant address: `0x` and 64 hex digits. |
+| `resourceId` | Your name for the thing being sold. The payment must name it. |
+| `description` | Optional text. When set, the payment memo carries it. |
+| `payer` | Optional. When set, the payment must come from this address. |
+
+## Charge for a route
+
+<Steps>
+  <Step title="Add the middleware to a route">
+    `d402Required` returns Express-style middleware, `(req, res, next)`. Give it the price, the merchant address and an RPC URL. The RPC URL is where the server reads payments back.
+
+    ```js server.mjs
+    import express from "express"
+    import { d402Required } from "@kynesyslabs/demosdk/d402"
+
+    const merchant = process.env.MERCHANT_ADDRESS
+    if (!merchant) throw new Error("Set MERCHANT_ADDRESS to the 0x address that receives payments")
+
+    const app = express()
+
+    app.get(
+        "/premium",
+        d402Required({
+            amount: "5000000000", // 5 DEM, written in OS
+            resourceId: "article-123",
+            description: "Premium article",
+            rpcUrl: "https://omnipoint.demos.network/rpc",
+            recipient: merchant,
+        }),
+        (req, res) => {
+            res.json({ article: "Premium content", paidBy: req.d402Payment.from })
+        },
+    )
+
+    app.listen(3000)
+    ```
+  </Step>
+  <Step title="Run it and request the route without a proof">
+    Set `EXPECTED_MERCHANT` to the merchant’s address (`0x` followed by 64 hex digits). Run the curl command in a second terminal.
+
+    ```bash
+    MERCHANT_ADDRESS="$EXPECTED_MERCHANT" node server.mjs
+    curl -i http://127.0.0.1:3000/premium
+    ```
+
+    The answer is `402` with the price as JSON:
+
+    ```json
+    {"amount":"5000000000","recipient":"0x…","resourceId":"article-123","description":"Premium article"}
+    ```
+  </Step>
+</Steps>
+
+This server example was not run.
+
+### What the middleware does with a proof
+
+With an `X-Payment-Proof` header, the middleware asks the node for the transaction with that hash, then answers:
+
+| Case | Answer |
+|---|---|
+| The transaction is not found, is not in a block, is not confirmed, or is not a `d402_payment` | `403` `{"error":"Invalid payment proof"}` |
+| The transaction is a payment but does not match the price | `403` `{"error":"Payment does not match requirements","details":{…}}` |
+| It matches | `req.d402Payment` is set to `{ from, to, amount, txHash }` and the next handler runs |
+| No `recipient` in the options and no `req.d402Recipient` | `500` `{"error":"Server misconfiguration: recipient address not provided"}` |
+| An unexpected error | `500` `{"error":"Payment verification failed"}` |
+
+A payment matches when all of these hold:
+
+- the account credited by the node is exactly the requirement's `recipient`, written as `0x` and lower-case hex;
+- the amount is at least the requirement's `amount` (both sides are compared in OS);
+- the payer is the requirement's `payer`, if one is set;
+- the memo names this `resourceId` (see [The memo](#the-memo)).
+
+Set the payer with the `payer` option, or per request with `req.d402Payer`. Set the recipient with the `recipient` option, or per request with `req.d402Recipient`. The option wins when both are set.
+
+### Options
+
+`d402Required` takes `amount`, `resourceId`, `rpcUrl`, `recipient`, `description`, `payer` and `cacheTTL`. A verified payment is kept in memory for `cacheTTL` seconds (default 300), so a repeated proof inside that time is not read from the node again.
+
+To check payments outside Express, use `D402Server` from the same import. Its constructor takes `rpcUrl` and these optional settings:
+
+| Setting | Default |
+|---|---|
+| `cacheTTL` | 300 seconds |
+| `maxCacheEntries` | 1000 |
+| `fetchTimeoutMs` | 10000 |
+| `maxResponseBytes` | 1 048 576 |
+
+Its methods are `require(requirement)`, which returns `{ status: 402, body }`; `verify(txHash)`, which returns a result with `valid`, `verified_from`, `verified_to`, `verified_amount`, `verified_memo` and `timestamp`; `validatePayment(verification, requirement)`, which returns `true` or `false`; and `clearCache()`.
+
+## Pay a 402 response
+
+<Steps>
+  <Step title="Connect a funded wallet">
+    Read the RPC URL and the recovery phrase from the environment. `D402Client` takes the connected `Demos` object.
+  </Step>
+  <Step title="Read the requirement and check it">
+    The client signs a payment for the recipient and amount in the response. Compare them with what you expect before you pay.
+  </Step>
+  <Step title="Create, sign, confirm and broadcast the payment">
+    `createPayment` builds an unsigned `d402_payment` transaction. You sign it, confirm it to see the fee, and broadcast it.
+  </Step>
+  <Step title="Wait for inclusion, then repeat the request">
+    `waitForSettlement` polls the node until the transaction is in a block. The server can only verify a transaction that is in a block.
+  </Step>
+</Steps>
+
+```js pay.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { D402Client } from "@kynesyslabs/demosdk/d402/client"
+
+const rpc = process.env.DEMOS_RPC
+const mnemonic = process.env.DEMOS_MNEMONIC
+const url = process.env.PREMIUM_URL
+const merchant = process.env.EXPECTED_MERCHANT
+if (!rpc || !mnemonic || !url || !merchant) {
+    throw new Error("Set DEMOS_RPC, DEMOS_MNEMONIC, PREMIUM_URL and EXPECTED_MERCHANT")
+}
+
+const MAX_OS = 5_000_000_000n // the most you are willing to pay, in OS
+
+async function main() {
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(mnemonic)
+    const d402 = new D402Client(demos)
+
+    const first = await fetch(url)
+    if (first.status !== 402) throw new Error(`Expected 402, got ${first.status}`)
+    const requirement = await first.json()
+
+    if (
+        requirement.recipient.toLowerCase() !== merchant.toLowerCase() ||
+        typeof requirement.amount !== "string" ||
+        BigInt(requirement.amount) > MAX_OS
+    ) {
+        throw new Error("The payment requirement is not the one expected")
+    }
+
+    const payment = await d402.createPayment(requirement)
+    const signed = await demos.sign(payment)
+    const validity = await demos.confirm(signed)
+    console.log("fee", validity?.response?.data?.transaction?.content?.transaction_fee)
+
+    const broadcast = await demos.broadcast(validity)
+    if (Number(broadcast?.result) !== 200) {
+        throw new Error(`Broadcast refused: ${JSON.stringify(broadcast)}`)
+    }
+
+    const hash = validity?.response?.data?.transaction?.hash || signed.hash
+    const settled = await d402.waitForSettlement(hash)
+    if (!settled.success) throw new Error(`Not settled: ${JSON.stringify(settled)}`)
+
+    const paid = await fetch(url, { headers: { "X-Payment-Proof": hash } })
+    console.log(paid.status, await paid.text())
+}
+
+main().catch(error => {
+    console.error(error)
+    process.exit(1)
+})
+```
+
+This client example was not run. It sends a transaction.
+
+### Shorter paths
+
+- `d402.settle(payment)` signs, confirms and broadcasts the payment, then waits up to 60 seconds for inclusion. Pass `{ timeoutMs, pollIntervalMs }` to change the wait. It returns `{ success, hash, blockNumber?, message?, pending? }`.
+- `d402.handlePaymentRequired(requirement, url, requestInit)` runs `createPayment` and `settle`, then repeats the request with `X-Payment-Proof` set to the hash. It pays exactly what the requirement says, so check the requirement first, as the sample does. It throws `Payment failed: …` when settlement fails and `Payment pending (<hash>): …` when the wait ran out.
+- `demos.run.d402.pay(requirement, options)` builds the payment and sends it through the programmatic flow, with its fee ceiling. See [Programmatic transactions](/sdk/transactions/programmatic).
+
+### If the wait runs out
+
+When `settle` returns `pending: true`, the payment was broadcast but not seen in a block yet. It can still land. Call `d402.waitForSettlement(hash)` with the returned `hash`. Do not pay again.
+
+## The memo
+
+`createPayment` writes the memo from `resourceId` and `description`:
+
+- `resourceId:<id>`, followed by ` - <description>` when there is a description.
+- `d402:v1:` followed by the JSON array `[id]` or `[id, description]`, when the id contains ` - ` or ends with a space or ` -`. In the first form, `a - b` and the id `a` with the description `b` would read the same.
+
+The server accepts the `d402:v1:` memo of the requirement's id, with or without its description, and the first form where no other id and description give the same text.
+
+## What the node accepts
+
+The node accepts the `d402_payment` transaction type. Its payload is `["d402_payment", { to, amount, memo? }]`. Once fork `txShapeBinding` is active, the node requires:
+
+- `to`: `0x` and 64 lower-case hex digits. `createPayment` writes it this way.
+- `amount`: a positive whole number of DEM, or a positive string of OS digits, at most 38 digits.
+- `memo`: a string of at most 1024 characters.
+- no other fields.
+
+Under `txShapeBinding`, the block debits the payer for the amount and the fee, and credits the recipient with the amount. A transaction is public once it is sent: the payer, the recipient, the amount and the memo can be read by anyone.
+
+## If it fails
+
+| What you see | What it means | What to do |
+|---|---|---|
+| `Wallet not connected` | `createPayment` ran before `connectWallet`. | Call `await demos.connectWallet(mnemonic)` first. |
+| `d402 payment recipient must be a 32-byte hex address, got "…"` | The requirement's `recipient` is not `0x` and 64 hex digits. | Fix the `recipient` on the server. |
+| `Broadcast refused (4xx): …` from `settle` | The node did not accept the transaction. The text after the colon is the node's reason. | Read the reason, fix it, and build a new payment. |
+| `Payment transaction failed on chain` | The transaction is in a block, marked failed. | Build a new payment. This hash does not work as a proof. |
+| `pending: true` | The wait ran out before the transaction was seen in a block. | Call `waitForSettlement(hash)`. |
+| `403` `Invalid payment proof` | The node has no confirmed `d402_payment` with that hash. | Wait for inclusion, then repeat the request. Check that the server's `rpcUrl` is the network the payer used. |
+| `403` `Payment does not match requirements` | Recipient, amount, payer or memo differ from the price. | Compare the `details` in the answer with the payment. |
+
+For SDK errors in general, see [SDK errors](/sdk/errors).
+
+## Related pages
+
+- [Fees and units](/concepts/fees-and-units)
+- [Networks and endpoints](/concepts/networks-and-endpoints)
+- [Network rules](/protocol/network-rules)
+- [Programmatic transactions](/sdk/transactions/programmatic)
+- [Transaction types](/reference/transaction-types)
+- [d402 reference](/sdk/reference/d402)

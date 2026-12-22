@@ -1,0 +1,200 @@
+---
+title: "Link a reputation score"
+description: "Link a Nomis, Ethos or Human Passport score for a wallet you already linked to your Demos account."
+icon: "chart-line"
+---
+
+This page links a reputation score for one of your wallets to your Demos account, and removes it again. Three providers are supported: Nomis, Ethos and Human Passport.
+
+All three follow the same rule. The node does not trust the score you send. When you broadcast, it asks the provider for the wallet's score and refuses the transaction if the two differ, or if it cannot reach the provider. The stored link keeps the score from the transaction; the node does not update it later.
+
+## Before you start
+
+- SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 20.19.0 or later, ES modules (the samples use top-level `await`).
+- Set `DEMOS_RPC` to a validator RPC URL for your network. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- A throwaway wallet: its recovery phrase in `DEMOS_MNEMONIC`, funded with testnet DEM. See [Wallets and keys](/sdk/wallets-and-keys).
+- The scored wallet linked to this Demos account as a cross-chain identity. See [Link a cross-chain address](/sdk/identities/cross-chain). For an Ethereum wallet, link it with chain `evm` and subchain `mainnet`: the Nomis and Ethos score reads look for the link there.
+
+Every link and every unlink is an `identity` transaction. On node `v1.0.0-rc.33`, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. See [Fees and units](/concepts/fees-and-units). See [Identities](/sdk/identities/overview) for the transaction steps and the reply fields.
+
+The samples on this page print the `transaction_fee` field the SDK puts on every transaction it signs. They say nothing about the amount the node charges.
+
+Read the score and broadcast the link right away. If the provider's score changes in between, the node refuses the link and you read the score again.
+
+## Link the score
+
+<Tabs>
+<Tab title="Nomis">
+1. Read the score with `getNomisScore(demos, wallet, chain, subchain)`. Use the chain and subchain of the wallet's cross-chain link. Without them the node uses `evm` and `mainnet`. Leave the fifth argument, `scoreType`, out: the node compares with Nomis's default model.
+2. Build the payload from the reply and add `chain` and `subchain`.
+3. Call `addNomisIdentity`, print the `transaction_fee` field, and broadcast.
+
+```javascript link-nomis.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { Identities } from "@kynesyslabs/demosdk/abstraction"
+
+// node link-nomis.mjs 0x<wallet address>
+const wallet = process.argv[2]
+const chain = "evm"
+const subchain = "mainnet"
+
+const demos = new Demos()
+await demos.connect(process.env.DEMOS_RPC)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+const identities = new Identities()
+
+const score = await identities.getNomisScore(demos, wallet, chain, subchain)
+if (score.result !== 200) throw new Error(`score read failed: ${JSON.stringify(score.extra)}`)
+
+const payload = { ...score.response, chain, subchain }
+const validity = await identities.addNomisIdentity(demos, payload)
+if (validity.result !== 200) throw new Error(`confirm refused: ${JSON.stringify(validity.response)}`)
+
+const fee = validity.response.data.transaction.content.transaction_fee
+const feeOs = BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+console.log(`score ${payload.score}, transaction_fee field ${feeOs} OS (${Number(feeOs) / 1e9} DEM)`)
+
+const reply = await demos.broadcast(validity)
+console.log(reply.result, reply.extra?.message)
+```
+
+The node checks `score`, `scoreType` and `mintedScore` against Nomis. A score of 0 cannot be linked.
+</Tab>
+<Tab title="Ethos">
+1. Read the score with `getEthosScore(demos, wallet)`. The wallet must be an EVM address. The node looks for its cross-chain link under `evm` and `mainnet`.
+2. Build the payload from the reply and add `chain` and `subchain`.
+3. Call `addEthosIdentity`, print the `transaction_fee` field, and broadcast.
+
+```javascript link-ethos.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { Identities } from "@kynesyslabs/demosdk/abstraction"
+
+// node link-ethos.mjs 0x<wallet address>
+const wallet = process.argv[2]
+
+const demos = new Demos()
+await demos.connect(process.env.DEMOS_RPC)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+const identities = new Identities()
+
+// Throws with the node's reason when the read fails
+const score = await identities.getEthosScore(demos, wallet)
+
+const payload = { ...score.response, chain: "evm", subchain: "mainnet" }
+const validity = await identities.addEthosIdentity(demos, payload)
+if (validity.result !== 200) throw new Error(`confirm refused: ${JSON.stringify(validity.response)}`)
+
+const fee = validity.response.data.transaction.content.transaction_fee
+const feeOs = BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+console.log(`score ${payload.score}, transaction_fee field ${feeOs} OS (${Number(feeOs) / 1e9} DEM)`)
+
+const reply = await demos.broadcast(validity)
+console.log(reply.result, reply.extra?.message)
+```
+
+The node checks `score` and `profileId` against Ethos, and `metadata.displayName` and `metadata.username` when the payload has `metadata`. Before it sends anything, `addEthosIdentity` checks that `chain`, `subchain` and `address` are set, that `address` is an EVM address, that `score` is a number of 0 or more, and that `lastSyncedAt` is an ISO date.
+</Tab>
+<Tab title="Human Passport">
+1. Read the claim with `getHumanPassportClaim(demos, wallet)`. The wallet must be an EVM address linked with chain `evm`.
+2. Build the payload with `createHumanPassportPayload(claim)`. It throws when the score is below the threshold.
+3. Call `addHumanPassportIdentity`, print the `transaction_fee` field, and broadcast.
+
+```javascript link-human-passport.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { Identities } from "@kynesyslabs/demosdk/abstraction"
+
+// node link-human-passport.mjs 0x<wallet address>
+const wallet = process.argv[2]
+
+const demos = new Demos()
+await demos.connect(process.env.DEMOS_RPC)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+const identities = new Identities()
+
+// Throws with the node's reason when the read fails
+const claim = await identities.getHumanPassportClaim(demos, wallet)
+const payload = identities.createHumanPassportPayload(claim)
+
+const validity = await identities.addHumanPassportIdentity(demos, payload)
+if (validity.result !== 200) throw new Error(`confirm refused: ${JSON.stringify(validity.response)}`)
+
+const fee = validity.response.data.transaction.content.transaction_fee
+const feeOs = BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+console.log(`score ${payload.score} of ${payload.threshold}, transaction_fee field ${feeOs} OS (${Number(feeOs) / 1e9} DEM)`)
+
+const reply = await demos.broadcast(validity)
+console.log(reply.result, reply.extra?.message)
+```
+
+The node checks `score`, `threshold`, `stamps`, `lastScoreTimestamp` and `expirationTimestamp` against Human Passport, and requires a passing score. The node uses the threshold from Human Passport. If it parses as zero or fails to parse, the default is 20.
+</Tab>
+</Tabs>
+
+## Check it worked
+
+An accepted link prints `200` and one of these messages:
+
+| Provider | `extra.message` |
+|---|---|
+| Nomis | `Nomis identity payload verified. Transaction applied.` |
+| Ethos | `Ethos identity payload verified. Transaction applied.` |
+| Human Passport | `Human Passport identity verified with score <score>. Transaction applied.` |
+
+List the links after the transaction is included. The block number in `extra.confirmationBlock` is an estimate. Each call reads the account you name, or the connected account when you name none.
+
+| Provider | Call |
+|---|---|
+| Ethos | `getEthosIdentities(demos, address?)`: an RPC reply whose `response` is the list |
+| Human Passport | `getHumanPassportIdentities(demos, address)`: the list itself |
+| Nomis | No SDK method. Call the `getNomisIdentities` routine as below. |
+
+```javascript list-nomis.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+const demos = new Demos()
+await demos.connect(process.env.DEMOS_RPC)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+const address = await demos.getEd25519Address()
+const reply = await demos.rpcCall(
+    { method: "gcr_routine", params: [{ method: "getNomisIdentities", params: [address] }] },
+    true,
+)
+if (reply.result !== 200) throw new Error(`read failed: ${JSON.stringify(reply.extra)}`)
+console.log(JSON.stringify(reply.response, null, 2))
+```
+
+## Remove a link
+
+| Provider | Call |
+|---|---|
+| Nomis | `removeNomisIdentity(demos, { chain, subchain, address })` |
+| Ethos | `removeEthosIdentity(demos, { chain, subchain, address })` |
+| Human Passport | `removeHumanPassportIdentity(demos, address)` |
+
+Use the `chain`, `subchain` and `address` of the stored link. Broadcast the result as for a link. An accepted remove says `Identity removed. Transaction applied.`
+
+## If it fails
+
+At broadcast, a failed proof check gives the reason in `extra.message`, followed by `Transaction not applied.` For an admission error, check `extra.error` too.
+
+| Message | Cause and fix |
+|---|---|
+| `Nomis wallet is not linked to this account: link it as a cross-chain identity first` | Link the wallet as a cross-chain identity first. The same text exists for `Ethos` and `Human Passport`. |
+| `Nomis score in the transaction does not match the score Nomis reports; fetch it again` | The score changed, or the payload was not built from the read. Read the score again and resend. The same text exists for `Ethos` and `Human Passport`. |
+| `Could not confirm the Nomis score with Nomis; try again later` | The node could not reach the provider. The same text exists for `Ethos` and `Human Passport`. |
+| `Human Passport score <score> below threshold (<threshold>). User needs to verify more stamps at https://app.passport.xyz/.` | Add stamps in Human Passport, then read the claim again. |
+| `Nomis score checks for this account are rate limited; retry in <n> s` | Wait the given time. The same text exists for `Ethos`. |
+| `Invalid Nomis identity payload: score, scoreType and lastSyncedAt are required` | The payload lacks a field, or the score is 0. |
+| `Invalid Human Passport payload: stamps, lastScoreTimestamp and expirationTimestamp are required: send the claim getHumanPassportClaim returns` | Build the payload with `createHumanPassportPayload`. |
+
+A score read that fails has `result` 400 and the reason in `extra.error`, for example `Wallet <address> is not linked to <account> on <chain>` or `This wallet does not have an Ethos profile`. A read refused for rate has `result` 429, `extra.error` `Rate limit exceeded` and `extra.retryAfter` in seconds.
+
+The SDK throws before it sends anything when a Human Passport payload has no score or threshold (`Human Passport payload needs score and threshold: build it from getHumanPassportClaim`), when the score is below the threshold, and when an Ethos payload fails its checks. See [SDK errors](/sdk/errors).
+
+## Related pages
+
+- [Identities](/sdk/identities/overview)
+- [Link a cross-chain address](/sdk/identities/cross-chain)
+- [Fees and units](/concepts/fees-and-units)
+- [Environment variables](/reference/environment-variables)

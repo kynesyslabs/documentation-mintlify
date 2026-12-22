@@ -1,240 +1,212 @@
 ---
-title: "Aptos"
-description: "The Aptos blockchain uses the Move programming language and provides a powerful environment for smart contracts and decentralized applications. The De..."
+title: "Send transactions on Aptos"
+description: "Sign an APT transfer or a Move call with the SDK's APTOS class, then have a Demos node send it, or read a view function, as a cross-chain (XM) operation."
 icon: "circle"
 ---
 
-# APTOS
+The `APTOS` class signs Aptos transactions on your machine and builds XM scripts. To send a transaction or read a view function through Demos, you broadcast a Demos `crosschainOperation` transaction that carries the script.
 
-## Aptos Cross-Chain SDK
+## Before you start
 
-The Aptos blockchain uses the Move programming language and provides a powerful environment for smart contracts and decentralized applications. The Demos Network SDK provides seamless integration with Aptos through our XM (Cross-chain Messaging) architecture.
-
-### Key Concepts
-
-**Demos Network Architecture**: Payment and contract operations go through Demos, ensuring network participation and cross-chain compatibility. This relay-first approach provides enhanced security and enables true cross-chain functionality.
-
-**Move Language**: Aptos uses Move, a resource-oriented programming language where smart contracts are organized as modules deployed at specific addresses.
-
-**Type Arguments**: Many Move functions require explicit type arguments, especially when working with generic types like coins.
-
-### Installation
+- SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 22, ES modules (`"type": "module"` or `.mjs` files).
+- A throwaway Demos wallet, funded with testnet DEM. See [Networks and endpoints](/concepts/networks-and-endpoints) and [Fees and units](/concepts/fees-and-units).
+- A throwaway Aptos devnet account with APT on it, and its Ed25519 private key as hex.
+- An Aptos devnet fullnode URL.
 
 ```bash
-bun add @kynesyslabs/demosdk@latest @aptos-labs/ts-sdk
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
-### Quick Start
+Use these values in the XM script:
 
-```javascript
-import { Network } from '@aptos-labs/ts-sdk'
-import { APTOS } from '@kynesyslabs/demosdk/xmcore'
+| `chain` | `subchain` | Task types |
+|---|---|---|
+| `aptos` | `mainnet`, `testnet`, `devnet` | `pay`, `contract_read`, `contract_write`, `balance_query` |
 
-// Initialize with network
-const aptos = new APTOS("", Network.DEVNET)
-// Using a custom RPC endpoint
-// new APTOS("https://custom-aptos-rpc.com", Network.DEVNET)
-await aptos.connect()
+The node sends Aptos operations through its own fullnode for the subchain. An `rpc` field in the operation is not used. A `balance_query` operation carries no signed transaction. Its `params` are `{ address, coinType }`; see [XM scripts](/sdk/cross-chain/the-xmscript#balance_query).
 
-// Connect wallet
-const privateKey = "0x..." // Your private key
-await aptos.connectWallet(privateKey)
-```
+## Create the client
 
-### Balance Queries
+`new APTOS(rpcUrl, network, expectedChainId?)` creates the client. `network` is a `Network` value from `@aptos-labs/ts-sdk`: `"mainnet"`, `"testnet"` or `"devnet"` (the default). `setRpc(url)` and `setNetwork(network)` change them later.
 
-You can get the coin balance as shown below:
+`connect()` returns `true` or `false`. It does not throw, so check the value.
 
-```javascript
-// Get APT balance
-const balance = await aptos.getBalance(address)
-console.log("APT balance", balance)
+Before it signs, the class checks the transaction's chain id. If you pass `expectedChainId`, it takes precedence. Otherwise the SDK checks the fixed id for mainnet or testnet. On devnet it accepts the fullnode’s id unless it is the mainnet or testnet id. A mismatch throws `ChainIdMismatchError` and nothing is signed.
 
-// Get specific coin balance
-const coinBalance = await aptos.getCoinBalance("0x1::aptos_coin::AptosCoin", address)
-console.log("AptosCoin balance", coinBalance)
-```
+## Send APT
 
-### Token Transfer
+Set these environment variables first:
 
-You can make payments on Aptos via Demos as shown below. Please check out the [authentication](../websdk/authentication/) docs on how to interact with the Demos network using the `Demos` object.
+- Set `DEMOS_RPC` to a Demos validator RPC URL for broadcast.
+- `DEMOS_MNEMONIC`: the throwaway Demos wallet.
+- `APTOS_RPC`: an Aptos devnet fullnode URL.
+- `APTOS_KEY`: the throwaway Aptos private key, as hex.
+- `APTOS_TO`: the recipient address.
 
-```typescript
-import { XMScript } from "@kynesyslabs/demosdk/types"
-import { prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
+<Steps>
+  <Step title="Connect to Demos">
+    Call `demos.connect` before you sign.
+  </Step>
+  <Step title="Connect to Aptos">
+    Create the client for devnet, call `connect()` and check that it returned `true`. Then load the key with `connectWallet(privateKeyHex)`.
+  </Step>
+  <Step title="Sign the transfer">
+    `await aptos.preparePay(to, octas)` returns the signed transaction as a hex string. The amount is in octas, the smallest unit of APT, as a whole number in a string. `preparePay` is async: without `await` you get a `Promise`, not the transaction.
+  </Step>
+  <Step title="Wrap it in an XM script">
+    Use `chain: "aptos"` and the subchain of your network. Each `pay` operation carries exactly one signed transaction.
+  </Step>
+  <Step title="Build, confirm and broadcast the Demos transaction">
+    `prepareXMPayload(script, demos)` signs the Demos transaction with your confirmed nonce plus one. Pass `{ nonce }` as a third argument to choose it yourself. `confirm` asks the node to check the transaction and quote the fee without broadcasting it. `broadcast` runs the operation.
+  </Step>
+</Steps>
 
-const recipient = "0x..."
+```js aptos-pay.mjs
+import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
+import { APTOS } from "@kynesyslabs/demosdk/xmcore"
+import { formatDem } from "@kynesyslabs/demosdk/utils"
 
-// Amount in octa (1 APT = 100,000,000 Octas)
-const amount = "3000"
+const DEMOS_RPC = process.env.DEMOS_RPC
+if (!DEMOS_RPC) throw new Error("Set DEMOS_RPC to a Demos validator RPC URL")
+const { DEMOS_MNEMONIC, APTOS_RPC, APTOS_KEY, APTOS_TO } = process.env
 
-// Get the signed tx as hex string
-const tx = aptos.preparePay(recipient, amount)
+const demos = new Demos()
+await demos.connect(DEMOS_RPC)
+await demos.connectWallet(DEMOS_MNEMONIC)
 
-// Broadcast the tx
-const payload: XMScript = {
-    operations: {
-        aptos_pay: {
-            chain: "aptos",
-            subchain: "devnet",
-            is_evm: false,
-            rpc: null,
-            task: {
-                signedPayloads: [tx],
-                params: null,
-                type: "pay",
-            }
-        }
-    },
-    operations_order: ["aptos_pay"],
-}
+const aptos = new APTOS(APTOS_RPC, "devnet")
+if (!(await aptos.connect())) throw new Error("Aptos fullnode did not answer")
+await aptos.connectWallet(APTOS_KEY)
+console.log("balance (octas):", await aptos.getBalance(aptos.getAddress()))
 
-// Create the Demos tx
-const tx = await prepareXMPayload(payload, demos)
-console.log("tx", tx)
+// Sign 1000000 octas to APTOS_TO. Nothing is sent yet.
+const signedTx = await aptos.preparePay(APTOS_TO, "1000000")
 
-// Validate Demos tx
-const validityData = await demos.confirm(tx)
-console.log("validityData", validityData)
- 
-// Broadcast
-const res = await demos.broadcast(validityData)
-console.log("res", JSON.stringify(res, null, 2))
-```
-
-When working with Aptos browser extensions use their documentation to create and sign the transaction. Here is some documentation:
-
-* Petra:  [Connect to Petra wallet](https://petra.app/docs/connect-to-petra) and [sign a transaction](https://petra.app/docs/sending-a-transaction#sign-only)
-* Martian: [Detecting the provider](https://docs.martianwallet.xyz/docs/integration/detecting-the-provider) and [sign a transaction](https://docs.martianwallet.xyz/docs/methods/aptos/sign-transaction)
-
-Once you have the signed transaction as a `Uint8Array`, convert it into hex and use that to create the `XMScript` from the previous code sample:
-
-For Martian wallet, that would look like this:
-
-```typescript
-import { hexToUint8Array } from "@kynesyslabs/demosdk/encryption"
-
-const txBuffer = await window.martian.signTransaction(transaction)
-const txHex = uint8ArrayToHex(txBuffer)
-
-const payload: XMScript = {
-    operations: {
-        aptos_pay: {
-            chain: "aptos",
-            subchain: "devnet",
-            is_evm: false,
-            rpc: null,
-            task: {
-                signedPayloads: [txHex],
-                params: [],
-                type: "pay",
-            }
-        }
-    },
-    operations_order: ["aptos_pay"],
-}
-
-// Proceed to create Demos tx, validate and broadcast
-```
-
-### Smart Contract Interactions
-
-#### Reading from Contracts
-
-You can read from a contract on Aptos via Demos as shown:
-
-```javascript
-// Read the "name" property of a contract
-const payload = await instance.readFromContract(
-    "0x1",
-    "coin",
-    "name",
-    [],
-    ["0x1::aptos_coin::AptosCoin"]
-)
-
-// Create Demos tx
-const tx = await prepareXMPayload(payload, demos)
-console.log("tx", tx)
-
-// Validate Demos tx
-const validityData = await demos.confirm(tx)
-console.log("validityData", validityData)
-
-// Broadcast
-const res = await demos.broadcast(validityData)
-console.log("res", JSON.stringify(res, null, 2))
-```
-
-#### Writing to Contracts
-
-You can write to a contract on Aptos via Demos as shown:
-
-```javascript
-// Write to the "transfer" method on a contract
-const payload = await instance.writeToContract(
-    "0x1",                                 // module address
-    "coin",                                // module name
-    "transfer",                            // function name
-    [testAddress, "1000"],                 // args: [recipient, amount]
-    ["0x1::aptos_coin::AptosCoin"]         // typeArguments: coin type
-)
-console.log("xmscript", xmscript)
-
-// Create Demos tx
-const tx = await prepareXMPayload(payload, demos)
-console.log("tx", tx)
-
-// Validate Demos tx
-const validityData = await demos.confirm(tx)
-console.log("validityData", validityData)
-
-// Broadcast
-const res = await demos.broadcast(validityData)
-console.log("res", JSON.stringify(res, null, 2))
-```
-
-### Signing and Verifying Messages
-
-You can sign and verify messages using the connected Aptos wallet as shown:
-
-```typescript
-// Sign message
-const signature = await aptos.signMessage("Hello Demos Network")
-
-// Verify message signature
-const publicKey = aptos.getPublicKey()
-const isVerified = await aptos.verifyMessage(message, signature, publicKey)
-```
-
-When working with browser wallet extensions, use their documentation to sign the message:
-
-* Martian: [https://docs.martianwallet.xyz/docs/methods/sign-message](https://docs.martianwallet.xyz/docs/methods/sign-message)
-* Petra: [https://petra.app/docs/signing-a-message](https://petra.app/docs/signing-a-message)
-
-The `signMessage` method provided by the injected provider returns an object with a `fullMessage` property which you can use to verify the message as follows:
-
-For Martian wallet, that looks like this:
-
-```typescript
-const { fullMessage, signature } = await window.martian.signMessage({
-    message,
-    nonce,
+const script = prepareXMScript({
+    chain: "aptos",
+    subchain: "devnet",
+    type: "pay",
+    signedPayloads: [signedTx],
 })
 
-// Verify using the Demos Aptos SDK
-const isVerified = aptos.verifyMessage(fullMessage, signature, publicKey)
+const tx = await prepareXMPayload(script, demos)
+const validity = await demos.confirm(tx)
+const fee = validity.response.data.transaction.content.transaction_fee
+const feeOs = BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+console.log("Demos fee:", feeOs.toString(), "OS =", formatDem(feeOs))
+
+const res = await demos.broadcast(validity)
+console.log("result:", res.result)
+console.log("message:", res.response?.message)
+console.log("results:", JSON.stringify(res.response?.results, null, 2))
+console.log("outcomes:", JSON.stringify(res.response?.outcomes))
 ```
 
-### Utility Methods
+Versions: `@kynesyslabs/demosdk` 4.0.34, node `v1.0.0-rc.33`, Node.js 22, 2026-12-19.
 
-```javascript
-// Get wallet address
-const address = aptos.getAddress()
+## Check it worked
 
-// Validate Aptos address
-const isValid = aptos.isAddress("0x1")
+- `res.result` is `200` and `res.response.message` is `all_ops_ok`. The other values are `partial_success` and `all_ops_failed`; with `all_ops_failed`, `res.result` is `400`.
+- The operation's entry in `res.response.results` has `result: "success"`, `hash` and `chain` (`aptos.devnet`). `success` means the Aptos fullnode accepted the transaction. To see it executed, call `await aptos.waitForTransaction(hash)`.
+- The operation's entry in `res.response.outcomes` is `ok`, `failed` or `unknown`.
 
-// Wait for transaction confirmation
-const txResponse = await aptos.waitForTransaction(txHash)
+`unknown` means the node may have sent the transaction but got no clear answer. The node waits 10 seconds for the Aptos fullnode. The result then carries the `hash`: look it up on Aptos before you try again.
+
+## Read a view function through Demos
+
+`await aptos.readFromContract(moduleAddress, moduleName, functionName, args, typeArguments?)` returns a full XM script with one `contract_read` operation named `aptos_contract_read`. It signs nothing and does not need a connected wallet. The subchain comes from the client's network: `mainnet`, `testnet`, and `devnet` for any other network.
+
+Keep the arguments and replies small. Aptos views and balance queries share the script’s [read limits](/sdk/cross-chain/the-xmscript#contract_read) with EVM reads.
+
+Pass the script to `prepareXMPayload`, then `confirm` and `broadcast` as above. The value arrives in the broadcast reply, in `res.response.results.aptos_contract_read.result`: the list of values the view function returned. This example reads the APT balance of the connected account through `0x1::coin::balance`:
+
+```js aptos-read.mjs
+import { Demos, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
+import { APTOS } from "@kynesyslabs/demosdk/xmcore"
+import { formatDem } from "@kynesyslabs/demosdk/utils"
+
+const DEMOS_RPC = process.env.DEMOS_RPC
+if (!DEMOS_RPC) throw new Error("Set DEMOS_RPC to a Demos validator RPC URL")
+const { DEMOS_MNEMONIC, APTOS_KEY } = process.env
+
+const demos = new Demos()
+await demos.connect(DEMOS_RPC)
+await demos.connectWallet(DEMOS_MNEMONIC)
+
+// No fullnode call is needed to build a read script
+const aptos = new APTOS("", "devnet")
+await aptos.connectWallet(APTOS_KEY)
+
+const script = await aptos.readFromContract(
+    "0x1", "coin", "balance",
+    [aptos.getAddress()],
+    ["0x1::aptos_coin::AptosCoin"],
+)
+
+const tx = await prepareXMPayload(script, demos)
+const validity = await demos.confirm(tx)
+const fee = validity.response.data.transaction.content.transaction_fee
+const feeOs = BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+console.log("Demos fee:", feeOs.toString(), "OS =", formatDem(feeOs))
+
+const res = await demos.broadcast(validity)
+console.log("result:", res.result)
+console.log("value:", JSON.stringify(res.response?.results?.aptos_contract_read?.result))
 ```
+
+## Call a Move function through Demos
+
+`await aptos.writeToContract(moduleAddress, moduleName, functionName, args, typeArguments?)` builds the transaction, signs it, and returns a full XM script with one `contract_write` operation named `aptos_contract_write`. Send the script the same way. The node sends the signed transaction to Aptos.
+
+## Read directly from Aptos
+
+These calls go to your fullnode. They are not Demos transactions.
+
+| Call | Returns |
+|---|---|
+| `getBalance(address)` | The APT balance in octas, as a string. |
+| `getCoinBalance(coinType, address)` | The balance of a coin type, for example `"0x1::aptos_coin::AptosCoin"`. |
+| `readFromContractDirect(moduleAddress, moduleName, functionName, args, typeArguments?)` | What the view function returns. |
+| `waitForTransaction(hash)` | The transaction once Aptos has executed it. |
+| `isAddress(address)` | `true` for a valid Aptos address. |
+
+## Sign and verify a message
+
+`await aptos.signMessage(message)` returns an Ed25519 signature as hex (64 bytes). `await aptos.verifyMessage(message, signature, publicKey)` takes the public key as hex (32 bytes, from `aptos.getPublicKey()`). It returns `false` for a wrong signature and also when the inputs cannot be read; it does not throw.
+
+```js aptos-sign.mjs
+import { APTOS } from "@kynesyslabs/demosdk/xmcore"
+
+const aptos = new APTOS("")
+await aptos.connectWallet(process.env.APTOS_KEY)
+
+const message = "Hello Demos Network"
+const signature = await aptos.signMessage(message)
+const ok = await aptos.verifyMessage(message, signature, aptos.getPublicKey())
+console.log("verified:", ok)
+```
+
+This sample makes no network call. It prints `verified: true`. With a plain hex key, the Aptos library also prints a warning that recommends the AIP-80 key format; signing works either way.
+
+## Use a browser wallet
+
+If a browser wallet signs the Aptos transaction and gives you the signed bytes as a `Uint8Array`, turn them into hex with `uint8ArrayToHex(bytes)` from `@kynesyslabs/demosdk/encryption`. It returns a `0x`-prefixed hex string. Put that string in `signedPayloads` of a `pay` or `contract_write` operation. For the wallet's own signing calls, see the wallet's documentation.
+
+## If it fails
+
+| Error | Cause and fix |
+|---|---|
+| `[Confirm] Transaction is not valid: [Tx Validation] [NONCE ERROR] Transaction nonce error. Expected >=N, got: M` | The Demos nonce is not above your confirmed nonce. Let `prepareXMPayload` set it, or pass `{ nonce: N }`. |
+| `APT amount must be a positive whole number` | Give the amount in octas, without decimals. |
+| `Invalid signedPayloads length: expected 1, got N` | Put one signed transaction in each `pay` operation. For several payments, use one operation each. |
+| `signed payload is not a hex string` | Pass the hex string that `preparePay` returned, not the `Promise`. |
+| `Unsupported Aptos network: <subchain>` | Use `mainnet`, `testnet` or `devnet`. |
+| `Cross-chain (XM) operations are disabled on this node (XM_ENABLED=false)` | The node's operator turned XM off. Use another node. |
+
+For other SDK errors, see [SDK errors](/sdk/errors).
+
+## Related pages
+
+- [XM scripts](/sdk/cross-chain/the-xmscript)
+- [Cross-chain overview](/sdk/cross-chain/overview)
+- [Send DEM (guide)](/sdk/transactions/send)

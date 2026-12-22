@@ -1,65 +1,218 @@
 ---
-title: "Post Quantum Cryptography"
-description: "Demos support use of the following Quantum safe signing algorithms for transaction and transmission signing:"
+title: "Sign transactions with post-quantum keys"
+description: "Sign Demos transactions with Falcon or ML-DSA keys, bind those keys to your account, and remove a binding."
 icon: "atom"
 ---
-Demos support use of the following Quantum safe signing algorithms for transaction and transmission signing:
 
-1. Falcon
-2. ML-DSA
+Your Demos account is always your ed25519 address. The SDK can also sign with two post-quantum algorithms: `falcon` and `ml-dsa` (the ML-DSA-65 parameter set). Each key comes from the same recovery phrase as your account, so you do not store extra secrets.
 
+The node accepts a transaction signed with a post-quantum key in two cases:
 
+- the transaction also carries an ed25519 signature from your account (`dual_sign: true`), or
+- the post-quantum key is bound to your account by an identity transaction.
 
-You can sign transactions using Falcon by connecting your mnemonic as shown:
+A post-quantum signature with neither is refused.
 
-```typescript
+## Before you start
+
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`, on Node.js 20.19 or later. The samples are ES modules (save them as `.mjs`) and use top-level `await`.
+- **Network.** Set `DEMOS_RPC` to an RPC URL from [Networks and endpoints](/concepts/networks-and-endpoints). For transactions, use one validator for confirmation and broadcast. The identity check defaults to `https://omnipoint.demos.network/rpc`.
+- **Wallet:** a throwaway wallet. Create a recovery phrase with `new Demos().newMnemonic()`, fund the address, and put the phrase in `DEMOS_MNEMONIC`. Never use a wallet that holds anything of value.
+- **Cost:** the transfer in step 2 pays the transaction fee in testnet DEM, and the sample prints the quote before it broadcasts. Binding and removing a key are `identity` transactions, which the node charges no fee for. See [Fees and units](/concepts/fees-and-units).
+
+## What changes when you sign with a post-quantum key
+
+| Call | Under `ed25519` (default) | Under `falcon` or `ml-dsa` |
+| --- | --- | --- |
+| `connectWallet()` return value | your address | the post-quantum public key |
+| `getAddress()` | your address | the post-quantum public key, not your address |
+| `getEd25519Address()` | your address | your address |
+| `from` in a signed transaction | your address | the post-quantum public key |
+| `from_ed25519_address` in a signed transaction | your address | your address |
+
+Use `getEd25519Address()` whenever you need the account address, for example to show it to a user or to receive funds. The nonce and the balance a transaction uses are those of your ed25519 account.
+
+Key and signature sizes, as hex strings with the `0x` prefix:
+
+| Algorithm | Public key | Signature |
+| --- | --- | --- |
+| `ed25519` | 66 characters (32 bytes) | 130 characters (64 bytes) |
+| `falcon` | 1796 characters (897 bytes) | varies per signature |
+| `ml-dsa` | 3906 characters (1952 bytes) | 6620 characters (3309 bytes) |
+
+## Steps
+
+<Steps>
+  <Step title="Check your post-quantum key">
+    This step runs offline and costs nothing. It connects the wallet under Falcon, prints the key length and your account address, and signs and verifies a message.
+
+    ```javascript
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    if (!mnemonic) throw new Error("Set DEMOS_MNEMONIC to a throwaway wallet's recovery phrase")
+
+    const demos = new Demos()
+    await demos.connectWallet(mnemonic, { algorithm: "falcon" })
+
+    const falconKey = demos.getAddress()
+    const account = await demos.getEd25519Address()
+    console.log("Falcon public key length:", falconKey.length)
+    console.log("Account address:", account)
+
+    const signature = await demos.signMessage("hello")
+    console.log("Signature type:", signature.type)
+    console.log("Verified:", await demos.verifyMessage("hello", signature.data, falconKey))
+    ```
+
+    Expected output:
+
+    ```text
+    Falcon public key length: 1796
+    Account address: 0x<64 hex characters>
+    Signature type: falcon
+    Verified: true
+    ```
+
+    `signMessage` and `verifyMessage` work the same way with `ml-dsa`.
+
+    Written for SDK 4.0.34. This signing example was not run.
+  </Step>
+
+  <Step title="Send a transaction with a post-quantum signature and an ed25519 co-signature">
+    With `dual_sign: true`, `sign()` adds an ed25519 signature from your account, so the node accepts the transaction before any key is bound. Connect to the RPC first: `sign()` reads the chain height and the network rules from the node.
+
+    ```javascript
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+    import { demToOs } from "@kynesyslabs/demosdk/utils"
+
+    const rpc = process.env.DEMOS_RPC
+    if (!rpc) throw new Error("Set DEMOS_RPC")
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    const to = process.env.DEMOS_TO
+    if (!mnemonic || !to) throw new Error("Set DEMOS_MNEMONIC and DEMOS_TO")
+
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(mnemonic, { algorithm: "falcon", dual_sign: true })
+
+    const amount = demToOs("1")
+    const signed = await demos.transfer(to, amount)
+    const validity = await demos.confirm(signed)
+    if (!validity.response?.data?.valid) {
+        throw new Error("Refused: " + validity.response?.data?.message)
+    }
+    console.log("Amount (OS):", amount.toString())
+    console.log("Fee quote:", validity.response.data.transaction.content.transaction_fee)
+
+    const result = await demos.broadcast(validity)
+    console.log(result.result, result.response)
+    ```
+
+    `DEMOS_TO` is the recipient: a `0x` address with 64 lowercase hex digits. `transfer()` only signs. `confirm()` validates and returns the fee quote. `broadcast()` submits.
+  </Step>
+
+  <Step title="Bind your post-quantum keys to your account">
+    Binding records the post-quantum public keys on your account. Connect the wallet with the default algorithm (or with `dual_sign: true`), so the identity transaction itself carries an ed25519 signature.
+
+    ```javascript
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+    import { Identities } from "@kynesyslabs/demosdk/abstraction"
+
+    const rpc = process.env.DEMOS_RPC
+    if (!rpc) throw new Error("Set DEMOS_RPC")
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    if (!mnemonic) throw new Error("Set DEMOS_MNEMONIC")
+
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(mnemonic)
+
+    const identities = new Identities()
+    const validity = await identities.bindPqcIdentity(demos, "all")
+    if (!validity.response?.data?.valid) {
+        throw new Error("Refused: " + validity.response?.data?.message)
+    }
+    console.log("Fee quote:", validity.response.data.transaction.content.transaction_fee)
+
+    const result = await demos.broadcast(validity)
+    console.log(result.result, result.response)
+    ```
+
+    `"all"` binds both `falcon` and `ml-dsa`. To bind one, pass an array: `bindPqcIdentity(demos, ["falcon"])`. In both forms the call signs the identity transaction and asks the node to confirm it; it submits nothing. Pass the result to `demos.broadcast()` every time.
+
+    The `Fee quote` line prints the fee fields that the SDK puts on every transaction it signs. The node charges no fee for an `identity` transaction.
+  </Step>
+
+  <Step title="Sign with the post-quantum key alone">
+    Once the binding is in a block, connect without `dual_sign`. Transactions then carry only the post-quantum signature, and the node checks the key against your account's bound keys.
+
+    Use the code from step 2 and change the wallet options to `{ algorithm: "falcon" }`.
+  </Step>
+
+  <Step title="Remove a binding">
+    `removePqcIdentity` takes the same arguments as `bindPqcIdentity`: `"all"` or an array of algorithms. It also only signs and confirms; broadcast the result.
+
+    ```javascript
+    import { Demos } from "@kynesyslabs/demosdk/websdk"
+    import { Identities } from "@kynesyslabs/demosdk/abstraction"
+
+    const rpc = process.env.DEMOS_RPC
+    if (!rpc) throw new Error("Set DEMOS_RPC")
+    const mnemonic = process.env.DEMOS_MNEMONIC
+    if (!mnemonic) throw new Error("Set DEMOS_MNEMONIC")
+
+    const demos = new Demos()
+    await demos.connect(rpc)
+    await demos.connectWallet(mnemonic)
+
+    const identities = new Identities()
+    const validity = await identities.removePqcIdentity(demos, ["falcon"])
+    if (!validity.response?.data?.valid) {
+        throw new Error("Refused: " + validity.response?.data?.message)
+    }
+    const result = await demos.broadcast(validity)
+    console.log(result.result, result.response)
+    ```
+
+    After the removal is in a block, a Falcon-only signature is refused again. Use `dual_sign: true` or bind the key again.
+  </Step>
+</Steps>
+
+## Check it worked
+
+Read your account's identities. The `pqc` field lists the bound keys by algorithm.
+
+```javascript
 import { Demos } from "@kynesyslabs/demosdk/websdk"
-
-const demos = new Demos()
-const mnemonic = demos.newMnemonic()
-await demos.connectWallet(mnemonic, {
-    algorithm: "falcon",
-    dual_sign: true
-})
-
-const rawTx = {...}
-const tx = await demos.sign(rawTx)
-```
-
-### PQC Identities
-
-You can link your PQC identities to your ed25519 address on the Demos network, to allow you to only include the PQC signature on future transactions.
-
-```typescript
 import { Identities } from "@kynesyslabs/demosdk/abstraction"
 
-const identities = new Identities()
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const mnemonic = process.env.DEMOS_MNEMONIC
+if (!mnemonic) throw new Error("Set DEMOS_MNEMONIC")
 
-// Bind every supported PQC algorithm to the connected ed25519 address.
-const validityData = await identities.bindPqcIdentity(demos, "all")
-const res = await demos.broadcast(validityData)
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(mnemonic)
 
-console.log(res)
+const res = await new Identities().getIdentities(demos)
+if (res.result !== 200) throw new Error("Read failed: " + JSON.stringify(res.response))
+console.log(Object.keys(res.response?.pqc ?? {}))
 ```
 
-You can also bind a specific subset of algorithms by passing a `PQCAlgorithm[]` array instead of `"all"`:
+After step 3 with `"all"`, the list contains `falcon` and `ml-dsa`.
 
-```typescript
-// Bind only Falcon, leaving ML-DSA unbound.
-await identities.bindPqcIdentity(demos, ["falcon"])
-```
+## If it fails
 
-For future wallet connections, you can connect your wallet without the `dual_sign` option. Transactions will not have the ed25519 signature and your ownership of the ed25519 address will be validated on the network.
+- **`NetworkInfoUnavailableError` from `transfer()` or `sign()`:** the SDK could not read the network rules from the node, and nothing was signed. Call `await demos.connect(rpc)` before signing, check the URL, and retry.
+- **`Transaction is missing ed25519 signature, and the PQC signer is not added as an identity. Please provide an ed25519 signature or add the PQC signer as an identity for 0x…`:** you signed with a post-quantum key alone, and that key is not bound to the account. Connect with `dual_sign: true`, or bind the key (step 3) and wait until the binding is in a block.
+- **`getAddressNonce: node returned no valid nonce` from `bindPqcIdentity` or `removePqcIdentity`:** the SDK could not reach the node. Call `connect()` first.
 
-### Removing PQC identities
+See [SDK errors](/sdk/errors) for the other error classes.
 
-To unbind PQC identities, use `removePqcIdentity`. It mirrors the binding shape — pass `"all"` to remove every algorithm, or a `PQCAlgorithm[]` to remove a subset.
+## Related pages
 
-```typescript
-// Remove every PQC algorithm bound to the connected address.
-const validityData = await identities.removePqcIdentity(demos, "all")
-await demos.broadcast(validityData)
-
-// Or remove just one algorithm.
-await identities.removePqcIdentity(demos, ["falcon"])
-```
+- [Identities](/sdk/identities/overview)
+- [Create and use a wallet](/sdk/wallets-and-keys)
+- [Send DEM](/sdk/transactions/send)
+- [Fees and units](/concepts/fees-and-units)

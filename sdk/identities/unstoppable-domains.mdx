@@ -1,0 +1,197 @@
+---
+title: "Link an Unstoppable Domain"
+description: "Link an Unstoppable Domains name to your Demos account with the SDK: resolve the domain, sign a challenge with an EVM or Solana address from the domain, submit an identity transaction, read it back, and remove it."
+icon: "globe"
+---
+
+You prove that you control an [Unstoppable Domains](https://unstoppabledomains.com) name by signing a challenge with an address the domain lists. The SDK packages your signature into an `identity` transaction. The node that receives it checks the signature against the domain's records before it accepts the transaction.
+
+## Before you start
+
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`. The samples use Node.js 22 with ES modules (top-level `await`), and `ethers` 6 to sign with an EVM key.
+- Set `DEMOS_RPC` to a validator RPC URL for your network. Signing needs the current block height, network parameters and fork rules. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- **Demos wallet:** a throwaway recovery phrase in `DEMOS_MNEMONIC`, funded with testnet DEM. Each link and each removal is one `identity` transaction. At this build, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. See [Fees and units](/concepts/fees-and-units). The samples print the `transaction_fee` field the SDK puts on every transaction it signs before they broadcast. They say nothing about the amount the node charges.
+- **Signer:** the domain's owner address, or an address stored in one of the domain's records. Only EVM (`0x…`) and Solana (base58) addresses can sign. This page signs with an EVM key read from `EVM_PRIVATE_KEY`.
+- **Domain:** the name to link, in `UD_DOMAIN`. Use a bare domain of up to 253 characters with at least two dot-separated labels. Each label takes 1 to 63 ASCII letters, digits or hyphens. Start and end each label with a letter or digit.
+
+```bash
+npm install @kynesyslabs/demosdk@4.0.34 ethers@6
+```
+
+## How the node finds a domain
+
+The node reuses one provider for each EVM endpoint and chain ID pair. The provider uses that chain for every request. It checks these registries in order and uses the first successful resolution.
+
+1. Polygon, UNS registry
+2. Base, UNS registry
+3. Sonic, UNS registry
+4. Ethereum, UNS registry
+5. Ethereum, CNS registry
+6. Solana
+
+A linked domain records one of five networks: `polygon`, `base`, `sonic`, `ethereum` or `solana`, and one of two registry types: `UNS` or `CNS`.
+
+## Steps
+
+<Steps>
+  <Step title="Connect and resolve the domain">
+    `resolveUDDomain(demos, domain)` asks the connected node to resolve the domain. It returns a `UnifiedDomainResolution`: `domain`, `network`, `registryType`, `authorizedAddresses` (each with `address`, `signatureType` and `recordKey`) and `metadata` (the owner, per chain).
+
+    The call does not throw when the node cannot resolve the domain. It returns the node's answer instead, which has no `authorizedAddresses`. Check for that field before you use the result.
+  </Step>
+  <Step title="Build and sign the challenge">
+    `generateUDChallenge(demosAddress, signingAddress)` is synchronous and returns a three-line message:
+
+    ```text
+    Link <signingAddress> to Demos identity <your Demos address>
+    Timestamp: <milliseconds since 1970>
+    Nonce: <16 hex characters>
+    ```
+
+    Pass your Demos address as a string. `demos.getEd25519Address()` is async: `await` it first. Without `await`, the message holds `[object Promise]` and the node refuses it. The node checks that the Demos address in the first line is the address that sends the transaction.
+
+    Sign the exact message with the signing address's wallet. The whole challenge must fit 2 048 UTF-16 code units.
+  </Step>
+  <Step title="Submit the identity transaction">
+    `addUnstoppableDomainIdentity(demos, signingAddress, signature, challenge, resolution, referralCode?, { nonce? })` does not sign the challenge and uses no cross-chain wallet. It checks that `signingAddress` is the owner or an authorized address in `resolution`, then builds, signs and confirms an `identity` transaction with your Demos wallet. It returns the confirmation. Use `demos.broadcastAndWait` to broadcast and wait for inclusion.
+  </Step>
+  <Step title="Read the link back">
+    `getUDIdentities(demos, address?)` reads the domains linked to an account. Without `address` it reads the connected wallet's account. The domains are in the reply's `response` field.
+  </Step>
+</Steps>
+
+This file does all four steps:
+
+```javascript link-ud.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { Identities } from "@kynesyslabs/demosdk/abstraction"
+import { Wallet } from "ethers"
+
+const rpc = process.env.DEMOS_RPC
+if (!rpc) throw new Error("Set DEMOS_RPC to a validator RPC URL")
+const domain = process.env.UD_DOMAIN
+
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+const demosAddress = await demos.getEd25519Address()
+
+const identities = new Identities()
+
+// Step 1: resolve the domain and check the result
+const resolution = await identities.resolveUDDomain(demos, domain)
+if (!Array.isArray(resolution?.authorizedAddresses)) {
+    throw new Error(`Could not resolve ${domain}: ${JSON.stringify(resolution)}`)
+}
+console.log("Found on", resolution.network, resolution.registryType)
+
+// Step 2: build the challenge and sign it with the domain's EVM address
+const evm = new Wallet(process.env.EVM_PRIVATE_KEY)
+const challenge = identities.generateUDChallenge(demosAddress, evm.address)
+const signature = await evm.signMessage(challenge)
+
+// Step 3: confirm, show the transaction_fee field, broadcast
+const validityData = await identities.addUnstoppableDomainIdentity(
+    demos,
+    evm.address,
+    signature,
+    challenge,
+    resolution,
+)
+if (validityData.result !== 200 || !validityData.response?.data?.valid) {
+    throw new Error(`Not confirmed: ${JSON.stringify(validityData.response)}`)
+}
+console.log("transaction_fee field:", validityData.response.data.transaction.content.transaction_fee)
+
+const { broadcast: reply, status } = await demos.broadcastAndWait(validityData)
+console.log("Broadcast:", reply.result, reply.extra)
+
+if (status.state !== "included") throw new Error(`Link ended as ${status.state}`)
+
+// Step 4: read the account's linked domains
+const linked = await identities.getUDIdentities(demos)
+console.log("Linked domains:", JSON.stringify(linked.response, null, 2))
+```
+
+Written for SDK 4.0.34 and node `v1.0.0-rc.33`.
+
+### Short path
+
+`demos.run.attest.ud(signingAddress, signature, challenge, resolution, referralCode?, opts?)` replaces step 3. In automatic mode it confirms, applies a fee ceiling and broadcasts. With a `confirm` callback you decide whether to broadcast. The callback receives the fee quote and takes the place of the automatic ceiling.
+
+```javascript
+const result = await demos.run.attest.ud(evm.address, signature, challenge, resolution, undefined, {
+    confirm: (info) => {
+        console.log("transaction_fee field:", info.feeOs.toString(), "OS =", info.feeDem, "DEM")
+        return true // return false to stop without broadcasting
+    },
+})
+console.log("Sent:", result.broadcasted, result.hash)
+```
+
+If the node refuses the broadcast, `demos.run` throws an error built from the reply's `response` field. Identity replies carry their message in `extra`, so use `demos.broadcast(validityData)` in step 3 when you need the raw reply.
+
+## Check it worked
+
+An accepted broadcast replies with:
+
+- `result`: `200`
+- `response`: `null`
+- `extra.message`: the node's verification message, ending in `. Transaction applied.`
+- `extra.confirmationBlock`, `extra.lastBlockNumber` and `extra.hash`
+
+This reply means the node admitted the transaction to the mempool. Once the transaction is included, `getUDIdentities` lists the domain in `response`.
+
+## Remove a domain
+
+`removeUnstoppableDomainIdentity(demos, domain, { nonce? })` returns a confirmation that you broadcast the same way. The short path is `demos.run.attest.removeUd(domain, opts?)`.
+
+```javascript
+const removal = await identities.removeUnstoppableDomainIdentity(demos, domain)
+if (removal.result !== 200 || !removal.response?.data?.valid) {
+    throw new Error(`Not confirmed: ${JSON.stringify(removal.response)}`)
+}
+console.log("transaction_fee field:", removal.response.data.transaction.content.transaction_fee)
+const removed = await demos.broadcast(removal)
+console.log("Broadcast:", removed.result, removed.extra)
+```
+
+An accepted removal replies with `extra.message` `Identity removed. Transaction applied.`
+
+## If it fails
+
+The SDK throws these before it sends anything:
+
+| Error | Fix |
+|---|---|
+| `Can't sign payload. Signing address (<address> on <evm or solana>) is not the owner or an authorized address` | Sign with the owner address or an address in `resolution.authorizedAddresses`. |
+| `Unrecognized address format: <address>. Expected EVM (0x...) or Solana (base58) address.` | Only EVM and Solana addresses can sign. |
+| `getIdentities: no address given and no wallet connected. …` | Connect a wallet, or pass the account address to `getUDIdentities`. |
+
+`resolveUDDomain` returns `{ success: false, error: "Failed to resolve web3 domain" }` when the node cannot resolve the name. Check the name against the label rules and the registries above. If another lookup is running, wait for it to finish before retrying.
+
+The node refuses the broadcast with `result` `400`. For a failed check, `extra.message` ends in `. Transaction not applied.`:
+
+| Message | Fix |
+|---|---|
+| `Challenge message is longer than 2048 characters` | Generate a fresh challenge with `generateUDChallenge` and sign it unchanged. |
+| `Challenge message does not contain correct Demos public key or format is invalid` | Build the challenge with the awaited address of the wallet that sends the transaction. |
+| `Address <address> is not authorized for domain <domain>. Authorized addresses: …` | Sign with one of the listed addresses or the owner. |
+| `Domain <domain> has no authorized addresses in records` | Sign with the owner address, or add an EVM or Solana address record to the domain. |
+| `EVM signature verification failed: signed by <address>, expected <address>` | Sign the exact challenge text with the key of `signingAddress`. |
+| `Solana signature verification failed for address <address>` | Sign the exact challenge text with the key of `signingAddress`. |
+| `Verification error: …` | The node could not resolve the domain or read the payload. Resolve the domain again and retry. |
+
+A domain links once per account; the node compares names without letter case. Linking a domain the account already has gives `extra.error` `Failed to apply GCREdit: Domain already linked to this account`. Removing a domain the account does not have gives `Failed to apply GCREdit: Domain not found`.
+
+<Note>
+The JSDoc examples in SDK 4.0.34 for `addUnstoppableDomainIdentity` and `demos.run.attest.ud` call `getUDSignableAddresses` and `demos.abstraction`. Neither exists in 4.0.34. Follow the code on this page.
+</Note>
+
+## Related pages
+
+- [Identities overview](/sdk/identities/overview)
+- [Link a cross-chain address](/sdk/identities/cross-chain)
+- [Programmatic transactions](/sdk/transactions/programmatic)
+- [SDK errors](/sdk/errors)
+- [Fees and units](/concepts/fees-and-units)

@@ -1,0 +1,157 @@
+---
+title: "Fees and units"
+description: "DEM and OS, what each transaction type pays, where fees go, and how to read the current fee values instead of copying them."
+icon: "scale-balanced"
+---
+
+DEM is the unit of value on Demos. OS is its smallest unit. On the beta mainnet, you pay fees in testnet DEM, which has no market value. The transaction fee is a flat charge. See [Other transaction types](#other-transaction-types) for exceptions and separate charges.
+
+Checked against node `v1.0.0-rc.33` and SDK `4.0.34` on 2026-12-19.
+
+## Units
+
+| Unit | Use |
+|---|---|
+| DEM | Display. Wallets and this documentation show amounts in DEM. |
+| OS | Ledger and wire. The SDK and the node handle amounts as OS. |
+
+1 DEM = 1 000 000 000 OS. The smallest amount is 1 OS (0.000000001 DEM).
+
+In the SDK, amounts are `bigint` values in OS. The `denomination` namespace converts between the two units:
+
+| Helper | Does |
+|---|---|
+| `demToOs(dem: number \| string): bigint` | DEM to OS. Throws on more than 9 decimals or a negative amount. |
+| `osToDem(os: bigint): string` | OS to a DEM string. |
+| `formatDem(os: bigint): string` | OS to a DEM string with a ` DEM` suffix. |
+| `parseOsString(s: string): bigint` | An OS amount in wire form (a decimal integer string) to `bigint`. |
+| `toOsString(os: bigint): string` | `bigint` OS to its wire form. |
+| `OS_PER_DEM`, `OS_DECIMALS` | `1000000000n` and `9`. |
+
+```javascript units.mjs
+import { denomination } from "@kynesyslabs/demosdk"
+
+// DEM (display) to OS (on the wire)
+const amount = denomination.demToOs("1.5")
+console.log(amount) // 1500000000n
+
+// OS back to DEM
+console.log(denomination.osToDem(amount)) // 1.5
+console.log(denomination.formatDem(amount)) // 1.5 DEM
+
+// OS wire strings
+console.log(denomination.parseOsString("2000000000")) // 2000000000n
+console.log(denomination.toOsString(denomination.OS_PER_DEM)) // 1000000000
+
+// The smallest amount is 1 OS = 0.000000001 DEM
+console.log(denomination.osToDem(1n)) // 0.000000001
+
+// More than 9 decimals cannot be expressed in OS
+try {
+    denomination.demToOs("0.0000000001")
+} catch (err) {
+    console.log(err.message)
+}
+```
+
+Run it with `node units.mjs` (an ES module; it needs no network). The last line prints:
+
+```text
+DEM amount "0.0000000001" exceeds maximum 9 decimal places
+```
+
+Tested with SDK 4.0.34 and Node.js 22.23.3, offline, 2026-12-19.
+
+Pass DEM strings to `demToOs`, not JavaScript numbers, when the amount has decimals: a `number` cannot hold every 9-decimal value exactly.
+
+`demos.pay` and `demos.transfer` take a `bigint` amount in OS. They also take a `number`, read as DEM; that form is deprecated.
+
+## What a transaction pays
+
+The node has two fee paths:
+
+- **Fee-separated path:** forks `gasFeeSeparation` and `feeBinding` are active, which puts a native send on this path. For `d402_payment`, the node also checks `txShapeBinding`. Other fee-paying types use `uniformTxFee`. The mainnet genesis template activates all four at block 0.
+- **Legacy path:** a network where those forks are not active. It charges by older rules that this page does not cover.
+
+Every amount in this section and in [Where fees go](#where-fees-go) belongs to the fee-separated path, unless a line says otherwise. To see which forks a network runs, see [Network rules](/protocol/network-rules).
+
+### Native sends
+
+A `native` transaction carries its fee in `content.transaction_fee`:
+
+| Field | Value at launch (fee-separated path) |
+|---|---|
+| `network_fee` | 1 DEM |
+| `rpc_fee` | 1 DEM |
+| `additional_fee` | 0 |
+| `rpc_address` | `null` |
+
+The transaction fee is `network_fee + rpc_fee + additional_fee`. The sender pays the amount sent plus that fee. With the launch values, a send of 10 DEM debits 12 DEM.
+
+- For a native send, SDK 4.0.34 reads `network_fee` and `rpc_fee` from the network parameters when signing. It sets `additional_fee` to 0 and `rpc_address` to `null`. If it cannot read the fees with `gasFeeSeparation` active, it signs nothing and throws `NetworkFeeUnavailableError`.
+- `confirm` checks the fee and balance for a native send and returns the signed fee. It does not broadcast the transaction or reserve the balance. The node checks funds again at broadcast.
+- The node refuses a native transaction whose fee fields differ from what the network computes, or that names an `rpc_address`.
+- The SDK adds a flat 1 DEM gas edit on either path. It skips this edit for `identity`, `d402_payment` and, under `nftValidatorGating`, the four seat transactions listed below. On the fee-separated path the node charges the transaction fee instead of the gas edit.
+
+### Other transaction types
+
+For other fee-paying types, the same three fields in `content.transaction_fee` add up to 2 DEM at launch. The node refuses fee fields that differ from what the network computes or that name an `rpc_address`.
+
+| Transaction | Charge (fee-separated path) |
+|---|---|
+| `identity` | No fee. |
+| `d402_payment` | The transaction fee, as a native send pays it (fork `txShapeBinding`, block 0 on mainnet). |
+| `validatorStake`, `validatorUnstake`, `validatorExit`, `validatorChallenge` | No fee while fork `nftValidatorGating` is active (block 0 on mainnet). |
+| Storage program create or write (`storageProgram`) | The transaction fee, plus 1 DEM per started 10 240 bytes of the data written (at least 1 DEM). |
+| Storage program access list update or delete | The transaction fee. |
+| TLSNotary request (`native`, operation `tlsn_request`) | The native fee, plus 1 DEM. |
+| TLSNotary store (`native`, operation `tlsn_store`) | The native fee, plus 1 DEM, plus 1 DEM per started 1024 characters of the proof. |
+| Any other type | The transaction fee. A feature can charge more on top, which its own page states. |
+
+A storage program write is priced on the size of the data the write carries. A write to one field or array item (`SET_FIELD`, `SET_ITEM`, `APPEND_ITEM`) is priced on that field and its value. Deleting a field or item (`DELETE_FIELD`, `DELETE_ITEM`) pays only the transaction fee.
+
+With the launch values, creating a storage program with less than 10 240 bytes of data costs 3 DEM: the 2 DEM transaction fee and 1 DEM storage fee. An access list update or a delete costs 2 DEM.
+
+## Where fees go
+
+On the fee-separated path:
+
+| Charge | Goes to |
+|---|---|
+| `network_fee` | 50% to the burn address, 50% to the treasury. |
+| `rpc_fee` | The treasury, while the transaction names no RPC operator. |
+| TLSNotary request and store charges | 50% burn address, 50% treasury. |
+| Storage program fee | 50% burn address, 50% treasury (fork `storageFeeSettlement`, block 0 on mainnet). |
+
+The burn address is `0x` followed by 64 zeros. It is an ordinary account, so fees do not change the total supply (the sum of all balances). The treasury address is set in the genesis, in `forks.gasFeeSeparation.treasuryAddress`.
+
+## When a transaction fails
+
+- **Refused before a block** (by `confirm`, or because its type or feature is off on the network): it pays nothing and does not spend its nonce.
+- **Included in a block, then failed:** On mainnet, a transaction that fails during execution with the next nonce spends that nonce. The node charges the transaction fee if the account can pay it. The separate storage or TLSNotary charge does not apply to a failed operation. This includes a TLSNotary transition refused during block execution under `tlsnRefusalAccounting` (block 0 on mainnet).
+
+## Read the values, do not copy them
+
+`network_fee`, `rpc_fee`, `additional_fee` and the split percentages are network parameters. Network governance can change them once fork `networkGovernance` is active; the mainnet genesis template gives it no activation height.
+
+Read the current values from the network before calculating a fee.
+
+- `demos.getNetworkParameters()` returns the current parameters: `networkFee`, `rpcFee`, `additionalFee` and the split percentages (`networkFeeBurnPct`, `networkFeeTreasuryPct` and others). On the fee-separated path, `networkFee` and `rpcFee` are charged as whole DEM per transaction: a value of `1` charges 1 DEM.
+- The fee of one transaction is in its `content.transaction_fee`, and `confirm` returns it before you broadcast.
+
+The SDK caches the parameters for 30 seconds per RPC URL when it signs.
+
+`demos.run` calls have a fee cap. In the default `auto` mode, a call whose confirmed cost is above `maxFee` (default 5 DEM) throws `FeeCapExceededError` instead of broadcasting. The cost is the fee plus what the signed transaction burns or may be charged. Pass `maxFee: null` or `Infinity` to turn the cap off. The cap is an SDK setting, so it applies on either path.
+
+## What fees are not
+
+- Not per byte. The size of a transaction does not change its transaction fee. The storage program fee and the TLSNotary store charge are separate charges priced on size.
+- Not a bid. On the fee-separated path, a transaction must carry exactly the fee the network computes, so you cannot pay more to be included sooner.
+- Not set by the node you send to. Every validator charges the same network parameters.
+
+## Related pages
+
+- [Transaction types](/reference/transaction-types): every type and its fee rule.
+- [Send DEM](/sdk/transactions/send): build, confirm and broadcast a native send.
+- [Network rules](/protocol/network-rules): which forks are active, and from which block.
+- [Networks and endpoints](/concepts/networks-and-endpoints): RPC URLs and chain ids.

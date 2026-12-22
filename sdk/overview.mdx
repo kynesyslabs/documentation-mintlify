@@ -1,0 +1,98 @@
+---
+title: "What the SDK contains"
+description: "The parts of the Demos SDK, where to import each one from, and the three calls every script starts with."
+icon: "gear-code"
+---
+
+The Demos SDK is the npm package `@kynesyslabs/demosdk`. These pages describe version 4.0.34. It needs Node.js 20.19.0 or newer and is an ES module package.
+
+```bash
+npm install @kynesyslabs/demosdk@4.0.34
+```
+
+## The WebSDK
+
+Import the WebSDK from `@kynesyslabs/demosdk/websdk`. The package root does not export `Demos`.
+
+Its main exports:
+
+| Export | What it is |
+|---|---|
+| `Demos` | The client. It connects to a node, holds your wallet, builds and signs transactions, and reads the chain. |
+| `demos` | The shared instance, `Demos.instance`. |
+| `DemosTransactions` | Lower-level transaction helpers. `demos.tx` gives the same helpers. |
+| `FeeCapExceededError`, `runProgrammaticTx` and the `demos.run` types | The one-call transaction API. See [One-call transactions](/sdk/transactions/programmatic). |
+| `BroadcastTimeoutError`, `BroadcastFailedError`, `BroadcastOutcomeUnknownError`, `TransportError`, `NodeCallError` | Errors the client throws. See [SDK errors](/sdk/errors). |
+
+The full list is in the [WebSDK reference](/sdk/reference/websdk).
+
+## Start every script the same way
+
+Before signing a transaction, set up the client in this order.
+
+1. `new Demos()` creates the client.
+2. `await demos.connect(rpcUrl)` connects it to a node.
+3. `await demos.connectWallet(mnemonic)` loads your wallet from its recovery phrase.
+
+This example connects and loads the wallet. To sign a transfer, the SDK also reads the network rules and fee parameters. Without a connection, `pay()` and `transfer()` throw `NetworkInfoUnavailableError` before signing.
+
+```typescript
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const mnemonic = process.env.DEMOS_MNEMONIC
+if (!mnemonic) throw new Error("Set DEMOS_MNEMONIC to a throwaway wallet's recovery phrase")
+
+const demos = new Demos()
+await demos.connect(rpc)
+const address = await demos.connectWallet(mnemonic)
+console.log("connected as", address)
+```
+
+Save it as `start.mjs` (or run it as TypeScript) and run it with Node.js 20.19.0 or newer. Top-level `await` needs an ES module.
+
+The public RPC URL and the chain ids are on [Networks and endpoints](/concepts/networks-and-endpoints). To refuse signing for the wrong network, pass the chain id when you connect: `demos.connect(rpc, { expectedChainId })`.
+
+To make a throwaway wallet, see [Create and use a wallet](/sdk/wallets-and-keys).
+
+## What the WebSDK covers
+
+<CardGroup cols={2}>
+  <Card title="Wallets and keys" icon="key" href="/sdk/wallets-and-keys">
+    Create and restore wallets, and sign messages.
+  </Card>
+  <Card title="Read the chain" icon="server" href="/sdk/read-the-chain">
+    Balances, nonces, blocks, transactions and the network rules.
+  </Card>
+  <Card title="Transactions" icon="arrow-right-arrow-left" href="/sdk/transactions/overview">
+    Build, sign, confirm and broadcast. Or send in one call with `demos.run`.
+  </Card>
+  <Card title="Validator seats" icon="server" href="/operators/validator-seats">
+    On mainnet a validator seat is backed by an NFT, from block 0 (fork `nftValidatorGating`).
+  </Card>
+  <Card title="Governance" icon="scale-balanced" href="/sdk/governance">
+    Not active on mainnet: fork `networkGovernance` has no activation height.
+  </Card>
+  <Card title="Private transfers (L2PS)" icon="layer-group" href="/sdk/l2ps">
+    Send DEM inside a subnet. Active on mainnet from block 0 (fork `l2psSettlement`).
+  </Card>
+  <Card title="Messaging" icon="message" href="/sdk/messaging/overview">
+    `MessagingPeer` encrypts messages itself. `L2PSMessagingPeer` sends a ciphertext you make; it does not encrypt.
+  </Card>
+</CardGroup>
+
+## Other entry points
+
+Other parts of the SDK have their own import paths:
+
+| Import path | Page |
+|---|---|
+| `@kynesyslabs/demosdk/storage` | [Storage programs](/sdk/storage-programs/overview) |
+| `@kynesyslabs/demosdk/abstraction` | [Identities](/sdk/identities/overview) |
+| `@kynesyslabs/demosdk/xm-websdk`, `@kynesyslabs/demosdk/xmcore` | [Cross-chain](/sdk/cross-chain/overview) |
+| `@kynesyslabs/demosdk/tlsnotary` | [TLSNotary](/sdk/web2/tlsnotary/overview) |
+| `@kynesyslabs/demosdk/l2ps` | [Private transfers (L2PS)](/sdk/l2ps) |
+| `@kynesyslabs/demosdk/instant-messaging` | [Messaging](/sdk/messaging/overview) |
+| `@kynesyslabs/demosdk/encryption`, `@kynesyslabs/demosdk/utils` | [Utils, encryption and denomination](/sdk/reference/utils-and-encryption) |
+
+Import only from the paths in the package's `exports` map. Other paths inside the package do not load.

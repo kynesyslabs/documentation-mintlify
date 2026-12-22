@@ -1,0 +1,152 @@
+---
+title: "Points"
+description: "How accounts earn and lose incentive points, the point values, where points are stored, and the RPC calls and SDK helper that read them."
+icon: "trophy"
+---
+
+Read from `node/src/features/incentive/` and the GCR routines of `v1.0.0-rc.33`, and from `@kynesyslabs/demosdk@4.0.34`. Regenerate this page at each release.
+
+Points are a per-account tally. An account earns them by linking identities, through referrals, through a ZK attestation, and through campaign awards. Each node records points as it processes a block. Identity link awards run after the block commits. They are not DEM.
+
+## Point values
+
+| Action | Key | Points |
+| --- | --- | --- |
+| Link a Web3 wallet on an eligible mainnet | `LINK_WEB3_WALLET` | 0.5 |
+| Link X (Twitter) | `LINK_TWITTER` | 2 |
+| Link GitHub | `LINK_GITHUB` | 1 |
+| Link Telegram | `LINK_TELEGRAM` | 1 |
+| Link Discord | `LINK_DISCORD` | 1 |
+| Link an Unstoppable Domains domain ending in `.demos` | `LINK_UD_DOMAIN_DEMOS` | 3 |
+| Link any other Unstoppable Domains domain | `LINK_UD_DOMAIN` | 1 |
+| Link Human Passport | `LINK_HUMAN_PASSPORT` | 1 |
+| Link a Nomis score | by score | 1 to 5 |
+| Link an Ethos score | by score | 1 to 5 |
+| Accepted ZK attestation | `ZK_ATTESTATION_POINTS` | 10 |
+| Referral, referrer side | `REFERRER_BONUS` | 2 |
+| Referral, referred side | `REFERRED_USER_BONUS` | 1 |
+| Follow Demos (legacy) | `FOLLOW_DEMOS` | none awarded |
+
+`FOLLOW_DEMOS` is legacy. No code path awards it. If an account still holds follow points, unlinking X removes 1 of them.
+
+Score tiers:
+
+| Nomis score (0 to 1, times 100 and rounded to a whole number) | Ethos score | Points |
+| --- | --- | --- |
+| 80 or more | 2000 or more | 5 |
+| 60 to 79 | 1600 to 1999 | 4 |
+| 40 to 59 | 1200 to 1599 | 3 |
+| 20 to 39 | 800 to 1199 | 2 |
+| below 20 | below 800 | 1 |
+
+Nomis and Ethos points are kept per chain.
+
+## Rules for identity points
+
+- **First link only.** An identity earns points only when no other account holds it. Under fork `identityCarryover` (block 0 on mainnet), an identity that came over at genesis earns no new points when it is linked again.
+- **Once per platform.** X, GitHub, Telegram, Discord, Human Passport and each Unstoppable Domains domain earn points once per account.
+- **Wallet network.** Only listed mainnets qualify for wallet points. You can link a wallet on a supported testnet without earning points. A Cosmos Hub address earns points only under `atom`, even if you also link it under `ibc`.
+- **X first.** Wallet, Nomis and Ethos points need a linked X account. Without one the identity is linked and no points are awarded.
+- **Telegram group.** On the Telegram bot-attestation path, points need the attestation to report membership of the required group. Without it the identity is linked and no points are awarded.
+- **Unlinking deducts.** Unlinking an identity removes the points it earned. No bucket goes below 0.
+
+How to link each identity: [Identities overview](/sdk/identities/overview).
+
+## ZK attestation points
+
+An accepted ZK attestation credits `ZK_ATTESTATION_POINTS` (10) to the account that submitted the transaction. Each identity commitment can attest once. `ZK_ATTESTATION_POINTS` is a chain-wide value: mainnet validators run the value in `docs/mainnet/parameters.env` in the node repository. See [ZK identity](/sdk/identities/zk-identity).
+
+## Referral points
+
+The first identity link that earns points can carry a referral code. The referrer gets 2 points and the new account 1 point. Rules and RPCs: [Referrals](/protocol/incentives/referrals).
+
+## Campaign awards
+
+`awardPoints` and `getCampaignData` are protected RPC methods:
+
+- Only the key named as `properties.sudoPubkey` in the network's genesis may call them.
+- The request must carry a body-bound signature that names the called node as the audience. See [Signed requests](/reference/signed-requests).
+- The node writes the award as an `awardPoints` transaction signed with its own key. It refuses the call unless its own key is the genesis `sudoPubkey`: `"this node does not sign with the genesis award signer key"`. If genesis names no `sudoPubkey`, every award is refused: `"genesis names no award signer, so no award is accepted"`.
+- `bucket` is required: `"weeklyChallenge"` adds to the account's `totalPoints`; `"validatorRewards"` adds to the separate `validatorPoints` total.
+
+## Where points are stored
+
+Each account row in the GCR has a `points` object:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `totalPoints` | number | Sum of all buckets except `validatorPoints` |
+| `breakdown.web3Wallets` | `{ [chain]: number }` | Wallet points per chain |
+| `breakdown.socialAccounts` | `{ twitter, github, telegram, discord }` | Points per platform |
+| `breakdown.udDomains` | `{ [domain]: number }` | Points per domain |
+| `breakdown.nomisScores` | `{ [chain]: number }` | Nomis points per chain |
+| `breakdown.ethosScores` | `{ [chain]: number }` | Ethos points per chain |
+| `breakdown.humanPassport` | number | Human Passport points |
+| `breakdown.referrals` | number | Referral points |
+| `breakdown.demosFollow` | number | Legacy follow points |
+| `breakdown.weeklyChallenge` | `{ date, points }[]` | Campaign awards |
+| `breakdown.zkAttestation` | `{ date, points, nullifier }[]` | ZK attestation awards; `nullifier` is shortened |
+| `validatorPoints` | `{ total, awards: { date, points }[] }` | Validator rewards, not part of `totalPoints` |
+| `lastUpdated` | date | Time of the last change |
+
+## Read points
+
+All reads go through the `gcr_routine` RPC method. They store nothing.
+
+### `getPoints`
+
+`params: [address]`. The answer's `response` is itself an RPC response: `{ result, response, require_reply, extra }`. Its inner `response` has:
+
+| Field | Meaning |
+| --- | --- |
+| `userId` | The address |
+| `totalPoints`, `breakdown`, `validatorPoints`, `lastUpdated` | From the stored `points` object. `breakdown` has the per-chain and per-platform buckets, `referrals` and `demosFollow`; it leaves out `weeklyChallenge` and `zkAttestation`, which are counted in `totalPoints`. |
+| `referralCode` | The account's code. For an address with no account yet, the code it will get, computed and not stored. |
+| `linkedWallets`, `linkedSocials`, `linkedUDDomains`, `linkedNomisIdentities`, `linkedHumanPassport`, `linkedEthosIdentities` | Linked identities read from the GCR |
+| `flagged`, `flaggedReason` | Review flags on the account |
+
+On an error the inner `result` is `500` with `response: "Error getting user points"`.
+
+### `getTopAccountsByPoints`
+
+`params: []`. Returns the 100 accounts with the most `totalPoints`, leaving out flagged accounts. `response` is `{ success, accounts, count, limit }`. Each entry in `accounts` has `pubkey`, `rank`, `totalPoints`, `breakdown`, `ethereumAddresses` and `solanaAddresses`.
+
+### `getReferralInfo` and `validateReferralCode`
+
+See [Referrals](/protocol/incentives/referrals).
+
+### SDK helper
+
+`Identities.getUserPoints(demos, address?)` from `@kynesyslabs/demosdk/abstraction` calls `getPoints`. Without `address` it reads the connected wallet's address. The helper signs the request, so connect a wallet first; any wallet works, and no DEM is spent.
+
+```javascript
+// points.mjs: run with `node points.mjs` (ESM, top-level await)
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { Identities } from "@kynesyslabs/demosdk/abstraction"
+
+const demos = new Demos()
+await demos.connect(process.env.DEMOS_RPC) // for example https://omnipoint.demos.network/rpc
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+const res = await new Identities().getUserPoints(demos)
+const inner = res.response
+if (res.result !== 200 || inner?.result !== 200) {
+    console.error("getPoints failed:", res.result, inner?.result, inner?.response)
+    process.exit(1)
+}
+
+const points = inner.response
+console.log("total points:", points.totalPoints)
+console.log("validator points:", points.validatorPoints.total)
+console.log("breakdown:", JSON.stringify(points.breakdown))
+console.log("referral code:", points.referralCode)
+```
+
+Tested with: not run against a network. Read against `@kynesyslabs/demosdk@4.0.34` and `v1.0.0-rc.33`, 2026-12-19. `DEMOS_RPC`: see [Networks and endpoints](/concepts/networks-and-endpoints).
+
+## Related pages
+
+- [Referrals](/protocol/incentives/referrals)
+- [ZK identity](/sdk/identities/zk-identity)
+- [Identities overview](/sdk/identities/overview)
+- [RPC methods](/reference/rpc-methods)

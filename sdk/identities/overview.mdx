@@ -1,0 +1,101 @@
+---
+title: "Identities"
+description: "Link web2 accounts, domains, wallets and reputation scores to a Demos account, and what the node checks for each."
+icon: "fingerprint"
+---
+
+An identity is a link between your Demos account and something you control elsewhere: a GitHub, Discord, X or Telegram account, a web domain, a wallet on another chain, or a reputation score for such a wallet. The network stores the link in the account's state, so any app can read it. You add and remove links with the `Identities` class from `@kynesyslabs/demosdk/abstraction`.
+
+## How a link is made
+
+Every link and every unlink is a transaction of type `identity`.
+
+1. An `Identities` method builds the transaction. It uses the `options.nonce` you pass, or uses the confirmed nonce plus 1 by default. With auto-nonce enabled it reserves the next nonce locally.
+2. The method signs the transaction and calls `confirm`. It returns the validity data, which holds the transaction and its `transaction_fee` field. The transaction is not submitted yet.
+3. You call `demos.broadcast(validityData)`. The node checks the proof now, and adds the transaction to the mempool only if the check passes.
+
+On node `v1.0.0-rc.33`, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. See [Fees and units](/concepts/fees-and-units).
+
+`confirm` does not check the proof. A transaction that `confirm` accepts can still be refused at broadcast.
+
+On mainnet, `identityQuorum` limits most identity transactions to 128 KiB. For `tlsn_identity_assign` the launch limit is 400 KiB. Both the submitted transaction and its stored form must fit. With gossip enabled, the full broadcast envelope must also fit 256 KiB, including signatures.
+
+A block has room for 1 MiB of identity transaction content. When a block fills up, paying transactions go first. Check the transaction status before you send another link.
+
+A link cannot increase the account's stored identities beyond 256 entries or 1 048 576 bytes of UTF-8 JSON. This includes post-quantum (PQC) keys. Under `txShapeBinding` (active from block 0 on mainnet), send 1 to 4 entries per PQC assignment using `falcon` or `ml-dsa`. Keep at most 16 keys per algorithm. Use nonempty addresses and signatures. An address can take up to 4 096 characters and a signature up to 256. The SDK adds the transaction timestamp to each stored key.
+
+An accepted broadcast puts the details in `extra` and returns `response: null`. It admits the transaction to the mempool. Wait for inclusion before reading back the link.
+
+| Field | Value |
+|---|---|
+| `result` | `200` when the node accepted the link, `400` when it refused it |
+| `extra.message` | The proof check ends its message with `Transaction applied.` or `Transaction not applied.`. For a refusal, also check `extra.error` |
+| `extra.confirmationBlock` | Estimated inclusion block when accepted. A refusal can return `null`. |
+| `extra.lastBlockNumber` | The node's last block when it answered, when present |
+| `extra.published` | Whether the node passed the transaction on to the other validators (accepted links only) |
+| `extra.hash` | The transaction hash (accepted links only) |
+| `extra.disposition` | `"mempool"` (accepted links only) |
+
+On a network that accepts proof posts, a GitHub link the node accepts says `Verified github proof. Transaction applied.` A remove the node accepts says `Identity removed. Transaction applied.`
+
+## Providers and what the node checks
+
+The table describes mainnet, where these network rules are active from block 0: `keylessWeb2Identity`, `web2ProofBinding`, `tlsnVerified` and `xmProofBinding`. See [Network rules](/protocol/network-rules).
+
+| Provider | How it links on mainnet | SDK calls | What the node checks |
+|---|---|---|---|
+| GitHub | TLSNotary attestation of `GET https://api.github.com/user` | `addWeb2IdentityViaTLSN(demos, "github", ...)` | The notarized response; the account is its `login` and numeric `id` |
+| Discord | TLSNotary attestation of `GET https://discord.com/api/users/@me` | `addWeb2IdentityViaTLSN(demos, "discord", ...)` | The notarized response; the account is its `username` and `id` |
+| X | TLSNotary attestation of `GET https://api.x.com/2/users/me` | `addWeb2IdentityViaTLSN(demos, "twitter", ...)` | The notarized response; the account is its `data.username` and `data.id` |
+| Telegram | Attestation signed by the Demos Telegram bot | `addTelegramIdentity` | The bot's signature, and your signature over the bot's challenge |
+| Domain | A file at `https://<host>/.well-known/demos-cci.txt` | `createDomainProofPayload`, `addDomainIdentity` | The file's signature over `dacs-domain:v1:<host>:<your address>`, served by that host over HTTPS on the default port |
+| Wallet on another chain | A message the wallet signs | `createXmIdentityProof`, `inferXmIdentity` | The wallet's signature over `demos-xm:v1:<chain>:<wallet address>:<your address>:<issuedAt>`, issued at most 10 minutes earlier |
+| Nomis | A score for a wallet you already linked | `getNomisScore`, `addNomisIdentity` | The score matches what Nomis reports at broadcast |
+| Ethos | A score for an EVM wallet you already linked | `getEthosScore`, `addEthosIdentity` | The score matches what Ethos reports at broadcast |
+| Human Passport | A score for an EVM wallet you already linked | `getHumanPassportClaim`, `createHumanPassportPayload`, `addHumanPassportIdentity` | The claim matches what Human Passport reports at broadcast, and the score passes |
+
+GitHub, Discord and X accounts link only through TLSNotary on mainnet. The node refuses the proof-post path (a gist, a tweet or a Discord message) for them:
+
+```text
+github accounts link through TLSNotary (tlsn_identity_assign) on this network; the web2 proof path is closed for them
+```
+
+When the SDK can read the network rules, it refuses first and sends nothing:
+
+```text
+github accounts link through TLSNotary on this network (keylessWeb2Identity); use addWeb2IdentityViaTLSN.
+```
+
+<Warning>
+SDK 4.0.34 cannot make a TLSNotary attestation on mainnet. Its mainnet notary URL and keys are placeholders, and `demos.tlsnotary()` throws on chain id 8587492: `This SDK build has no mainnet TLSNotary notary pinned yet (placeholders in tlsnotary/network.ts). Use a release that pins the notary from the key ceremony.` With this SDK you cannot link GitHub, Discord or X accounts on mainnet.
+</Warning>
+
+## Reading links back
+
+These calls read state. They send no transaction and cost no fee.
+
+| Call | Returns |
+|---|---|
+| `getIdentities(demos)` | Every identity of the connected account, by kind |
+| `getIdentities(demos, "getIdentities", address)` | Every identity of another account |
+| `getWeb2Identities(demos, address?)` | Web2 links (GitHub, Discord, X, Telegram, domain), keyed by provider |
+| `getXmIdentities(demos, address?)` | Wallet links, keyed by chain and subchain |
+| `getDemosIdsByWeb2Identity(demos, context, username, userId?)` | The Demos accounts that hold a given GitHub, Discord, X or Telegram account |
+
+Without an `address`, a read uses the connected wallet's address.
+
+## What identities do not do
+
+- A reputation link stores the score that was in the transaction. The node does not update it later.
+- Everything in an identity transaction is public, and so is every stored link. Do not put tokens or private data in a payload.
+
+## Related pages
+
+- [Link GitHub, Discord and X accounts](/sdk/identities/web2-accounts)
+- [Reputation providers](/sdk/identities/reputation)
+- [Telegram](/sdk/identities/telegram)
+- [Link a cross-chain address](/sdk/identities/cross-chain)
+- [Unstoppable Domains](/sdk/identities/unstoppable-domains)
+- [ZK identity](/sdk/identities/zk-identity)
+- [TLSNotary](/sdk/web2/tlsnotary/overview)
+- [SDK errors](/sdk/errors)

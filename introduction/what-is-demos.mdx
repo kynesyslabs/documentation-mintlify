@@ -1,0 +1,95 @@
+---
+title: "What Demos is"
+description: "Demos is a blockchain network. This page names its parts: the node, the SDK, validators and RPC nodes, the units DEM and OS, and what you can do on the network."
+icon: "house"
+---
+
+Demos is a blockchain network. Its unit of value is DEM (testnet DEM on the beta mainnet). Testnet DEM has no market value.
+
+Besides DEM transfers, a Demos transaction can:
+
+- carry operations for other chains;
+- fetch an HTTPS resource through a node;
+- store data on chain;
+- link other identities to your account;
+- move value inside a private subnet.
+
+You reach the network through a node's RPC. The TypeScript SDK is `@kynesyslabs/demosdk`.
+
+Checked against node `v1.0.0-rc.33` and SDK `4.0.34` on 2026-12-19.
+
+## Two code bases
+
+| Part | Repository | What it is |
+|---|---|---|
+| Node | [`kynesyslabs/node`](https://github.com/kynesyslabs/node) | The node software. Validators and RPC nodes run the same program. |
+| SDK | [`kynesyslabs/sdks`](https://github.com/kynesyslabs/sdks), published on npm as `@kynesyslabs/demosdk` | The client library. It builds, signs and sends transactions, and reads the chain. Import `Demos` from `@kynesyslabs/demosdk/websdk`. |
+
+## Validators and RPC nodes
+
+A **validator** holds a validator seat. On mainnet, seats are backed by an NFT from block 0 (fork `nftValidatorGating`). See [Validator seats](/operators/validator-seats).
+
+For each block, the network draws a **committee** from the validators. The committee signs the block.
+
+- The committee size is the genesis field `shardSize`. It must be between 3 and 100.
+- Block 0 sets `shardSize`. Governance cannot change it. A different value means a different genesis, so a different chain.
+- The mainnet genesis template sets `shardSize` to 10.
+- A block needs the votes of more than two thirds of a full committee: `floor(2 × shardSize / 3) + 1`. With `shardSize` 10, that is 7.
+
+An **RPC node** runs the same software without a seat. It follows the chain and serves clients over RPC. A node signs a block only when it is in that block's committee.
+
+The consensus is PoR-BFT. How blocks are agreed is on [Consensus](/protocol/consensus).
+
+## DEM and OS
+
+DEM is the unit you see in wallets. OS is the smallest unit. Amounts on the wire and in the SDK are OS.
+
+1 DEM = 1 000 000 000 OS.
+
+Most transactions on the beta mainnet carry a fee in testnet DEM. What each type pays is on [Fees and units](/concepts/fees-and-units).
+
+## What you can do on the network
+
+Each item is a transaction type the node accepts. The full list is in [Transaction types](/reference/transaction-types).
+
+| Feature | Transaction type | What it does |
+|---|---|---|
+| [Send DEM](/sdk/transactions/send) | `native` | Moves DEM from your address to another address. |
+| [Cross-chain operations (XM)](/sdk/cross-chain/overview) | `crosschainOperation` | Carries operations on other chains: `pay`, `contract_read`, `contract_write` and `balance_query`. The node runs them on those chains. |
+| [Web2 relay (DAHR)](/sdk/web2/dahr-reference) | `web2Request` | A node fetches an HTTPS URL for you. It returns the response with hashes of its body and headers. The SDK records the request in a transaction. |
+| [TLSNotary](/sdk/web2/tlsnotary/overview) | `native` (operations `tlsn_request`, `tlsn_store`) | Requests a TLSNotary attestation of an HTTPS response and stores the proof on chain. SDK 4.0.34 pins no mainnet notary. On mainnet `createTLSNotary` reads the network settings and throws before submitting a transaction. |
+| [Identities](/sdk/identities/overview) | `identity` | Links other accounts and keys to your address: web2 accounts, addresses on other chains, post-quantum keys, Unstoppable Domains, reputation scores (Nomis, Ethos, Human Passport) and zero-knowledge attestations. |
+| [Storage programs](/sdk/storage-programs/overview) | `storageProgram` | Stores JSON or binary data at its own address. Data and metadata together can use up to 1 048 576 bytes. |
+| [L2PS subnets](/sdk/l2ps) | `l2psEncryptedTx` | Members of a subnet exchange encrypted transactions. Transfers settle on the main chain in batches, each with a proof (fork `l2psSettlement`, block 0 on mainnet). |
+
+## What is not active on mainnet
+
+These features are not active on mainnet. The mainnet genesis template gives their forks no activation height:
+
+- `networkGovernance`: proposals and votes on network parameters are refused with `network governance is not active at this height`.
+- `atomicWork`: `atomicWork` transactions are refused.
+
+Which forks are on, and from which block, is on [Network rules](/protocol/network-rules).
+
+## Other parts
+
+- To look up a transaction, use the [Demos explorer](https://explorer.demos.network).
+- The Demos wallet browser extension exposes a provider API to web pages. See [Wallet provider API](/integrate/wallet-provider-api).
+- Network URLs and chain ids are on [Networks and endpoints](/concepts/networks-and-endpoints).
+
+## Next pages
+
+<CardGroup cols={2}>
+  <Card title="Fees and units" icon="scale-balanced" href="/concepts/fees-and-units">
+    What a transaction costs, in DEM and OS
+  </Card>
+  <Card title="Transaction types" icon="book" href="/reference/transaction-types">
+    Every type the node accepts or refuses
+  </Card>
+  <Card title="Validator seats" icon="server" href="/operators/validator-seats">
+    How a node becomes a validator
+  </Card>
+  <Card title="Get started with the SDK" icon="rocket" href="/sdk/getting-started">
+    Install the SDK and connect to a node
+  </Card>
+</CardGroup>

@@ -1,0 +1,127 @@
+---
+title: "Wallet provider API"
+description: "How a web app finds the Demos Wallet browser extension, calls it through provider.request, and reads its responses."
+icon: "wallet"
+---
+
+The Demos Wallet browser extension injects a provider object into the pages you open. A web app finds the provider with two window events, then calls wallet methods through `provider.request`. Every call resolves to a response object that says whether it succeeded.
+
+## Discovery
+
+The app asks for providers with a `demosRequestProvider` event. The wallet answers with a `demosAnnounceProvider` event that carries its provider.
+
+```typescript
+interface DemosRequestProviderEvent extends Event {
+    type: "demosRequestProvider"
+}
+
+interface DemosAnnounceProviderEvent extends CustomEvent {
+    type: "demosAnnounceProvider"
+    detail: DemosProviderDetail
+}
+
+interface DemosProviderDetail {
+    info: DemosProviderInfo
+    provider: DemosProvider
+}
+
+interface DemosProviderInfo {
+    uuid: string
+    name: string
+    icon: string
+    url: string
+}
+```
+
+The Demos Wallet announces these `info` values:
+
+| Field | Value |
+|---|---|
+| `name` | `Demos Wallet` |
+| `url` | `https://kynesys.xyz/` |
+| `icon` | The URL of the wallet's icon image |
+| `uuid` | The extension's runtime id |
+
+### When the wallet answers
+
+- The wallet answers only when it receives a request. It never announces on its own.
+- It starts listening only after its own startup, which begins once the page's HTML has been parsed. A request sent before that gets no answer.
+
+So listen for the announce event first, send the request after the page has loaded, and send it again if no answer comes:
+
+```javascript discovery.js
+function findDemosProviders({ waitMs = 1000, attempts = 3 } = {}) {
+    return new Promise(resolve => {
+        const found = new Map()
+        const onAnnounce = event => {
+            const { info, provider } = event.detail
+            found.set(info.uuid, { info, provider })
+        }
+        // Listen before you ask
+        window.addEventListener("demosAnnounceProvider", onAnnounce)
+
+        let tries = 0
+        const ask = () => {
+            tries += 1
+            window.dispatchEvent(new Event("demosRequestProvider"))
+            setTimeout(() => {
+                if (found.size > 0 || tries >= attempts) {
+                    window.removeEventListener("demosAnnounceProvider", onAnnounce)
+                    resolve([...found.values()])
+                } else {
+                    ask() // the wallet may not have started yet
+                }
+            }, waitMs)
+        }
+
+        // Ask after the page has loaded
+        if (document.readyState === "complete") ask()
+        else window.addEventListener("load", ask, { once: true })
+    })
+}
+
+const providers = await findDemosProviders()
+if (providers.length === 0) {
+    console.log("No Demos wallet found")
+} else {
+    const { info, provider } = providers[0]
+    console.log(`Found ${info.name}`)
+    const res = await provider.request({ method: "connect" })
+    if (!res.success) console.error(res.error.code, res.error.message)
+}
+```
+
+Load it as a module (`<script type="module">`), since it uses top-level `await`.
+
+## Calling the wallet
+
+`provider.request({ method, params? })` sends one call to the wallet and returns a promise of a `DemosProviderResponse`:
+
+```typescript
+interface DemosProviderResponse {
+    id: string
+    type: "demosProviderResponse"
+    method: string // the method you called
+    success: boolean
+    data?: any
+    error?: {
+        code: string
+        message: string
+        details?: any
+    }
+}
+```
+
+Check `success` on every response. On success the result is in `data`; on failure `error.code` names the failure.
+
+### Connect first
+
+Call `connect` before other methods. A method that needs a connected site answers with `error.code` `ORIGIN_NOT_CONNECTED` until the site is connected.
+
+### Approval popups
+
+Methods that need the user's approval open a wallet popup. If the user does not answer within 5 minutes, the request fails.
+
+## Related pages
+
+- [Create and use a wallet](/sdk/wallets-and-keys)

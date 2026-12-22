@@ -1,0 +1,172 @@
+---
+title: "Run the messaging servers"
+description: "Turn the node's signaling server and L2PS messaging server on or off, choose their ports and binds, and check that they started."
+icon: "comments"
+---
+
+A node can run two WebSocket servers for instant messaging. Consensus does not use the signaling server.
+
+| Server | Client class | Port | Default |
+|---|---|---|---|
+| Signaling server | `MessagingPeer` | 3005 (`RPC_SIGNALING_PORT`) | on |
+| L2PS messaging server | `L2PSMessagingPeer` | 3006 (`L2PS_MESSAGING_PORT`) | off |
+
+The node does not encrypt messages. The client encrypts each message before it sends it, and the node relays what it receives.
+
+This page describes node `v1.0.0-rc.33` and the SDK `@kynesyslabs/demosdk@4.0.34`.
+
+## Before you start
+
+- **Install path.** You run the signed release image with Docker Compose. See [Install with Docker](/operators/install-docker).
+- **Where the values come from.** Every key on this page goes in the `.env` file next to `docker-compose.yml`. Compose passes it to the `node` container. A key you do not set takes the default written in `docker-compose.yml`.
+- **Mainnet.** The mainnet parameter sheet (`docs/mainnet/parameters.env` in the node repo) sets `SIGNALING_ENABLED=false`. Every mainnet validator runs that value, and `node-doctor --production` checks it. Keep the signaling server off on mainnet.
+- **Ports and binds.** The full list is in [Ports and exposure](/reference/ports-and-exposure).
+
+## Signaling server
+
+The signaling server serves `MessagingPeer` clients on port 3005.
+
+- It is on by default (`SIGNALING_ENABLED` defaults to `true`).
+- Compose publishes the port on `127.0.0.1` only. Set `RPC_SIGNALING_BIND=0.0.0.0` to publish it on all interfaces.
+- With the Compose `proxy` profile, Caddy serves it at `/signaling/`. See [Reverse proxy](/operators/services/reverse-proxy).
+
+### Registration modes
+
+Launch validators leave signaling off. If you run signaling on a mainnet chain id, set `SIGNALING_REGISTER_MODE=strict`.
+
+In strict mode, the client requests a challenge with `register_challenge`, signs the registration proof with its ed25519 key and registers with the `0x` ID of that key. The proof includes the challenge.
+
+### Offline messages
+
+The server queues messages for offline recipients only in strict mode and only for a key-bound `0x` ID. Otherwise the sender gets `PEER_NOT_FOUND`.
+
+Each sender can have up to 100 queued messages. Over that, the sender gets:
+
+```text
+Offline message limit reached (100 messages). Please wait for recipient to come online.
+```
+
+### Turn the signaling server off
+
+<Steps>
+  <Step title="Set the key">
+    In `.env`, add or change this line:
+
+    ```bash
+    SIGNALING_ENABLED=false
+    ```
+  </Step>
+  <Step title="Recreate the node container">
+    ```bash
+    docker compose up -d node
+    ```
+  </Step>
+</Steps>
+
+The node logs `Signaling server disabled (SIGNALING_ENABLED=false)`. Compose still publishes the port, but nothing answers on it.
+
+### Run it in strict mode
+
+<Steps>
+  <Step title="Set the keys">
+    In `.env`:
+
+    ```bash
+    SIGNALING_ENABLED=true
+    SIGNALING_REGISTER_MODE=strict
+    ```
+  </Step>
+  <Step title="Recreate the node container">
+    ```bash
+    docker compose up -d node
+    ```
+  </Step>
+</Steps>
+
+## L2PS messaging server
+
+The L2PS messaging server serves `L2PSMessagingPeer` clients on port 3006. It sends messages as L2PS transactions. See [L2PS](/protocol/l2ps).
+
+- It is off by default. Only the word `true`, in any case, turns it on.
+- Launch validators run the L2PS messaging server, with `L2PS_MESSAGING_ENABLED=true`.
+- `L2PS_MESSAGING_PORT` sets the port. Use a port from 1 to 65535. Compose uses the value for the host mapping too, so an invalid port can stop Compose before the node starts.
+- Compose publishes the port on `127.0.0.1` only, unless `L2PS_MESSAGING_BIND` names another address.
+- With the Compose `proxy` profile and `docker-compose.proxy.yml`, Caddy serves it at `/messaging/`. The override sets `L2PS_MESSAGING_TRUST_PROXY=true`. Leave this unset for direct connections. See [Reverse proxy](/operators/services/reverse-proxy).
+- The node does not start it while the fork `l2psGate` is active. If `l2psGate` activates while the server runs, the server refuses each frame with `L2PS_DISABLED` and `L2PS is not enabled on this network (fork l2psGate)`. See [Network rules](/protocol/network-rules).
+
+### Turn the L2PS messaging server on
+
+<Steps>
+  <Step title="Set the key">
+    In `.env`:
+
+    ```bash
+    L2PS_MESSAGING_ENABLED=true
+    ```
+  </Step>
+  <Step title="Recreate the node container">
+    ```bash
+    docker compose up -d node
+    ```
+  </Step>
+</Steps>
+
+### What the server checks
+
+- **Register proof.** The client signs `l2ps-im:v2:register:{nodeKey}:{session}:{l2psUid}:{publicKey}:{timestamp}`.
+- **History proof.** To read history, the client signs `l2ps-im:v2:history:{nodeKey}:{session}:{l2psUid}:{peerKey}:{timestamp}`.
+- `nodeKey` and `session` come from the `hello` frame the node sends when a client connects. The timestamp must be within 5 minutes (300 s) of the node clock.
+- **Sizes.** A WebSocket frame can be up to 256 KB (262 144 bytes). The ciphertext inside a message can be up to 128 KB (131 072 bytes).
+- **Rate limits.** A client can get `RATE_LIMITED` when it sends too fast or when the node is busy checking history proofs. Wait the number of milliseconds in `retryAfterMs` before retrying.
+
+SDK 4.0.34 builds both proofs for you in `L2PSMessagingPeer`.
+
+## Clients
+
+Clients use the SDK subpath `@kynesyslabs/demosdk/instant-messaging`. See [Messaging in the SDK](/sdk/messaging/overview).
+
+- Both client classes need a global `WebSocket`.
+- `MessagingPeer` uses the `crypto` you pass it, for example `crypto: demos.crypto` from a connected instance. If you omit it, the client uses the shared `ucrypto` from `@kynesyslabs/demosdk/encryption`. In that case, call `await ucrypto.generateAllIdentities()` before `MessagingPeer.connect()`.
+- `L2PSMessagingPeer` does not encrypt. The caller passes a message it already encrypted.
+
+## Check it worked
+
+Read the node log:
+
+```bash
+docker compose logs node | grep -E "Signaling server|\[L2PS-IM\]"
+```
+
+A server that started logs one of these lines:
+
+```text
+[NETWORK] Signaling server started on port 3005
+[L2PS-IM] Messaging server started on port 3006
+```
+
+The signaling server also has an entry in `/health/subsystems`. On the node host, with the default `RPC_PORT` of 53550 (the command needs `jq`):
+
+```bash
+curl -s http://127.0.0.1:53550/health/subsystems | jq '.subsystems.signaling'
+```
+
+`status` is `ready` when the server runs and `skipped` when it is off. For a skipped server, `extra.reason` says why. See [Health and readiness](/operators/health-and-readiness).
+
+## If it fails
+
+| Log line | What it means | Fix |
+|---|---|---|
+| `Failed to store message` | The signaling server could not store the message on chain. | Check the node logs for the write error. |
+| `[NETWORK] Signaling server not started: SIGNALING_REGISTER_MODE=transitional on chain id …` | The node is on a mainnet chain id in `transitional` mode. | Set `SIGNALING_ENABLED=false`, as the mainnet sheet does, or `SIGNALING_REGISTER_MODE=strict`. |
+| `[NETWORK] Signaling server failed to start on port 3005: …` | The server could not start, for example because the port is in use. The node keeps running without it. | Free the port or set another `RPC_SIGNALING_PORT`, then recreate the container. |
+| `[L2PS-IM] Messaging server not started: L2PS is off on this network (fork l2psGate)` | `l2psGate` is active on this network. | None. L2PS messaging cannot run while L2PS is off. |
+| `[L2PS-IM] Failed to start messaging server: …` | The server threw at start. The node keeps running without it. | Read the error after the colon. |
+
+## Related pages
+
+- [Messaging in the SDK](/sdk/messaging/overview)
+- [Ports and exposure](/reference/ports-and-exposure)
+- [Environment variables](/reference/environment-variables)
+- [Reverse proxy](/operators/services/reverse-proxy)
+- [Set up an L2PS subnet and the ZK keys](/operators/services/l2ps-and-zk)
+- [Health and readiness](/operators/health-and-readiness)

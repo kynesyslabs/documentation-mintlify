@@ -1,134 +1,154 @@
 ---
-title: "Multiversx Egld"
-description: "MultiversX (formerly Elrond) is a highly scalable, fast, and secure blockchain platform for distributed apps, enterprise use cases, and the new intern..."
+title: "Send EGLD on MultiversX"
+description: "Sign an EGLD transfer with the SDK's MULTIVERSX class, then have a Demos node send it as a cross-chain (XM) operation."
 icon: "circle-m"
 ---
 
-# MultiversX (EGLD)
+The `MULTIVERSX` class signs MultiversX transactions on your machine. To send one, you put the signed transaction in an XM script and broadcast a Demos `crosschainOperation` transaction. In the XM script, MultiversX is `chain: "egld"`.
 
-MultiversX (formerly Elrond) is a highly scalable, fast, and secure blockchain platform for distributed apps, enterprise use cases, and the new internet economy.
+## Before you start
 
-### Creating the SDK instance
+- SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 22, ES modules (`"type": "module"` or `.mjs` files).
+- A throwaway Demos wallet, funded with testnet DEM. See [Networks and endpoints](/concepts/networks-and-endpoints) and [Fees and units](/concepts/fees-and-units).
+- A throwaway MultiversX devnet account with EGLD on it. In Node.js, `connectWallet` takes its secret key as 64 hex characters, or a key file (JSON string) with its password.
+- A MultiversX devnet API URL.
 
-To interact with the MultiversX blockchain, you first need to create an instance of the SDK. Here's how you can do it:
-
-```ts
-import { MULTIVERSX } from "@kynesyslabs/demosdk/xm-websdk"
-
-const rpc_url = "https://testnet-api.multiversx.com"
-
-const instance = await MULTIVERSX.create(rpc_url)
+```bash
+npm install @kynesyslabs/demosdk@4.0.34
 ```
 
-The instance is now connected to the MultiversX testnet and ready to be used.
+Use these values in the XM script:
 
-### Connecting your wallet
+| `chain` | `subchain` | Task types |
+|---|---|---|
+| `egld` | `mainnet`, `testnet`, `devnet` | `pay`, `contract_write` |
 
-You can connect your wallet using a private key (keyFile) and password as shown below:
+## Send EGLD
 
-```ts
-const keyFile = '{"version":4,...}' // Your keyFile JSON string
-const password = "your-wallet-password"
+Set these environment variables first:
 
-await instance.connectWallet(keyFile, {
-    password: password,
+- Set `DEMOS_RPC` to a Demos validator RPC URL for broadcast.
+- `DEMOS_MNEMONIC`: the throwaway Demos wallet.
+- `EGLD_API`: a MultiversX devnet API URL.
+- `EGLD_KEY`: the throwaway account's secret key, 64 hex characters.
+- `EGLD_TO`: the recipient address (`erd1…`).
+
+<Steps>
+  <Step title="Connect to Demos">
+    Call `demos.connect` before you sign.
+  </Step>
+  <Step title="Connect to MultiversX">
+    `MULTIVERSX.createForChain(apiUrl, chainId)` connects only if the API reports that chain id: `"1"` for mainnet, `"D"` for devnet, `"T"` for testnet. Otherwise `connected` is `false` and the instance signs nothing.
+  </Step>
+  <Step title="Sign the transfer">
+    `preparePay(to, amount)` returns the signed transaction as a plain object, not as hex. The amount is in EGLD, as a string, with at most 18 decimals. The account nonce comes from the API when you sign.
+  </Step>
+  <Step title="Wrap it in an XM script">
+    `prepareXMScript` builds a script with one operation. Each `pay` or `contract_write` operation carries exactly one signed transaction.
+  </Step>
+  <Step title="Build, confirm and broadcast the Demos transaction">
+    `prepareXMPayload(script, demos)` signs the Demos transaction with your confirmed nonce plus one. Pass `{ nonce }` as a third argument to choose it yourself. `confirm` asks the node to check the transaction and quote the fee without broadcasting it. `broadcast` runs the operation.
+  </Step>
+</Steps>
+
+```js egld-pay.mjs
+import { Demos, prepareXMScript, prepareXMPayload } from "@kynesyslabs/demosdk/websdk"
+import { MULTIVERSX } from "@kynesyslabs/demosdk/xmcore"
+import { formatDem } from "@kynesyslabs/demosdk/utils"
+
+const DEMOS_RPC = process.env.DEMOS_RPC
+if (!DEMOS_RPC) throw new Error("Set DEMOS_RPC to a Demos validator RPC URL")
+const { DEMOS_MNEMONIC, EGLD_API, EGLD_KEY, EGLD_TO } = process.env
+
+const demos = new Demos()
+await demos.connect(DEMOS_RPC)
+await demos.connectWallet(DEMOS_MNEMONIC)
+
+// Connect only if the API is on devnet (chain id "D")
+const egld = await MULTIVERSX.createForChain(EGLD_API, "D")
+if (!egld.connected) throw new Error("EGLD_API is not a devnet API")
+await egld.connectWallet(EGLD_KEY)
+console.log("balance (smallest unit):", await egld.getBalance(egld.getAddress()))
+
+// Sign 0.01 EGLD to EGLD_TO. Nothing is sent yet.
+const signedTx = await egld.preparePay(EGLD_TO, "0.01")
+
+const script = prepareXMScript({
+    chain: "egld",
+    subchain: "devnet",
+    type: "pay",
+    signedPayloads: [signedTx],
 })
+
+const tx = await prepareXMPayload(script, demos)
+const validity = await demos.confirm(tx)
+const fee = validity.response.data.transaction.content.transaction_fee
+const feeOs = BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+console.log("Demos fee:", feeOs.toString(), "OS =", formatDem(feeOs))
+
+const res = await demos.broadcast(validity)
+console.log("result:", res.result)
+console.log(JSON.stringify(res.response, null, 2))
 ```
 
-Note: In a web environment, if you don't provide a keyFile and password, the SDK will attempt to connect using the MultiversX DeFi Wallet browser extension.
+Versions: `@kynesyslabs/demosdk` 4.0.34, node `v1.0.0-rc.33`, Node.js 22, 2026-12-19.
 
-### Getting your address
+## Check it worked
 
-You can get your address using the `getAddress` method:
+`res.result` is `200`, `res.response.message` is `all_ops_ok`, and the operation's entry in `res.response.results` has `result: "success"` and the MultiversX transaction hash in `hash`. The reply format is described in [XM scripts](/sdk/cross-chain/the-xmscript).
 
-```ts
-const address = instance.getAddress()
+## Several transfers
+
+`preparePays([{ address, amount }, …])` signs several transfers. It reads the account nonce once and gives the transfers consecutive nonces, in order. Put each signed transaction in its own operation, because an operation carries exactly one.
+
+## Read balances
+
+These calls go to your MultiversX API. They are not Demos transactions.
+
+| Call | Returns |
+|---|---|
+| `getBalance(address)` | The EGLD balance in the smallest unit, as a string. |
+| `getTokenBalance(tokenId)` | The connected account's balance of an ESDT token. |
+| `getNFTs()` | The connected account's non-fungible tokens. |
+
+## Sign and verify a message
+
+`signMessage(message)` returns the signature as hex. `verifyMessage(message, signature, address)` takes the signer's `erd1…` address.
+
+```js egld-sign.mjs
+import { MULTIVERSX } from "@kynesyslabs/demosdk/xmcore"
+
+const egld = new MULTIVERSX("")
+await egld.connectWallet(process.env.EGLD_KEY)
+
+const message = "Hello Demos Network"
+const signature = await egld.signMessage(message)
+const ok = await egld.verifyMessage(message, signature, egld.getAddress())
+console.log("verified:", ok)
 ```
 
-### Preparing a transaction
+This sample makes no network call. It prints `verified: true`.
 
-You can prepare a transaction using the `preparePay` method:
+## In a browser
 
-```ts
-const recipientAddress = "erd1..."
-const amount = "0.00001" // in EGLD
+The class from `@kynesyslabs/demosdk/xm-websdk` connects the MultiversX DeFi Wallet extension when you call `connectWallet()` with no arguments. To use a key file instead, call `connectWallet(keyFileJson, { password })`. The browser class does not take a hex secret key. If the extension is not installed, it throws `Wallet not detected. Is the MultiversX DeFi Wallet extension installed?`.
 
-const tx = await instance.preparePay(recipientAddress, amount)
-```
+## If it fails
 
-The `preparePay` method returns a signed transaction ready to be sent to a DEMOS node.
+| Error | Cause and fix |
+|---|---|
+| `[Confirm] Transaction is not valid: [Tx Validation] [NONCE ERROR] Transaction nonce error. Expected >=N, got: M` | The Demos nonce is not above your confirmed nonce. Let `prepareXMPayload` set it, or pass `{ nonce: N }`. |
+| `EGLD amount has more than 18 decimal places` | Shorten the amount. |
+| `egld RPC is not connected` | No API URL was given. Pass it to `createForChain` or `create`. |
+| `MultiversX has not confirmed the named chain with the RPC. Call connect() before signing.` (after `createForChain`) or `MultiversX is not connected. Call connect() before preparing a transfer.` (after `create`) | The API did not answer when the client connected. Check `EGLD_API` and call `connect()` again. |
+| `egld RPC reports chain id X, not the expected D. Nothing was signed.` (`ChainIdMismatchError`) | `EGLD_API` is for another network than the one you named. |
+| `Invalid signedPayloads length: expected 1, got N` | Use one operation per signed transaction. |
+| `Cross-chain (XM) operations are disabled on this node (XM_ENABLED=false)` | The node's operator turned XM off. Use another node. |
 
-### Preparing multiple transactions
+For other SDK errors, see [SDK errors](/sdk/errors).
 
-You can prepare multiple transactions using the `preparePays` method:
+## Related pages
 
-```ts
-const transfers = [
-    { address: "erd1...", amount: "0.00001" },
-    { address: "erd1...", amount: "0.00002" },
-]
-
-const txs = await instance.preparePays(transfers)
-```
-
-The `preparePays` method returns an array of signed transactions. These transactions are signed with increasing nonces derived from the account's current nonce on the network.
-
-### Signing messages
-
-```javascript
-const message = "Hello, world!"
-
-// Signing
-const signature = await instance.signMessage(message)
-
-// Verifying signature
-const verified = await instance.verifyMessage(
-    message,
-    signature,
-    instance.getAddress(),
-)
-
-expect(verified).toBe(true)
-```
-
-### Cleaning up
-
-When you're done with the SDK instance, you can disconnect your wallet:
-
-```ts
-await instance.disconnect()
-```
-
-### Hacking
-
-The DEMOS MultiversX SDK provides a limited set of methods to interact with the blockchain. For more advanced usage, you can access the underlying objects:
-
-| Property            | Type                                                                                                                                                                                                               | Description                     |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------- |
-| `instance.provider` | [`INetworkProvider`](https://github.com/multiversx/mx-sdk-js-network-providers/blob/main/src/interface.ts)                                                                                                         | Provides access to network data |
-| `instance.wallet`   | [`UserSigner`](https://github.com/multiversx/mx-sdk-js-wallet/blob/main/src/userSigner.ts) or [`ExtensionProvider`](https://github.com/multiversx/mx-sdk-js-extension-provider/blob/main/src/extensionProvider.ts) | Manages wallet operations       |
-
-#### Example
-
-To get all the tokens owned by an address (a feature not directly implemented in the SDK):
-
-```ts
-const address = instance.getAddress()
-const tokens = await instance.provider.getAllEsdtTokens(new Address(address))
-
-tokens.forEach(token => {
-    console.log(`Token: ${token.identifier}, Balance: ${token.balance}`)
-})
-```
-
-This example uses the `getAllEsdtTokens` method from the underlying `INetworkProvider`, which is not directly exposed in the DEMOS SDK.
-
-For more advanced operations, refer to the following documentation:
-
-* [MultiversX SDK Core](https://github.com/multiversx/mx-sdk-js-core)
-* [MultiversX SDK Network Providers](https://github.com/multiversx/mx-sdk-js-network-providers)
-* [MultiversX SDK Wallet](https://github.com/multiversx/mx-sdk-js-wallet)
-
-### API Reference
-
-[https://kynesyslabs.github.io/demosdk-api-ref/classes/xmwebsdk.MULTIVERSX.html](https://kynesyslabs.github.io/demosdk-api-ref/classes/xmwebsdk.MULTIVERSX.html)
+- [XM scripts](/sdk/cross-chain/the-xmscript)
+- [Cross-chain overview](/sdk/cross-chain/overview)
+- [Send DEM (guide)](/sdk/transactions/send)

@@ -1,0 +1,219 @@
+---
+title: "Troubleshoot a node"
+description: "Find why a Demos node stopped or does not answer, and fix the common causes: pending migrations, genesis pins, ports, EXPOSED_URL and a database reset."
+icon: "screwdriver-wrench"
+---
+
+This page helps you find why a node stopped at boot or does not answer, and fix the common causes. The full list of boot refusals, with their exact text, is in [Boot refusals](/reference/boot-refusals).
+
+## Before you start
+
+- **Release.** The commands and log lines on this page are those of node `v1.0.0-rc.33`.
+- **Install.** This page is for a node that runs the signed release image with Docker Compose.
+- **Where to run the commands.** Run them from the install's checkout, the directory that holds its `docker-compose.yml` and `.env`. Compose acts only on the project of the directory it runs in.
+- **Where the values come from.**
+  - `53550` is the RPC port, `RPC_PORT` in `.env` (default `53550`).
+  - `INSTANCE_SUFFIX` comes from `.env`. It is empty unless you run more than one install on the host.
+
+## Find out why the node stopped
+
+<Steps>
+  <Step title="Read the last log lines">
+    ```bash
+    docker compose ps -a node
+    docker compose logs --tail 50 node
+    ```
+
+    `docker compose ps -a node` shows whether the container runs or exited. The log shows the reason it stopped.
+  </Step>
+  <Step title="Ask the node whether it is ready">
+    ```bash
+    curl -s http://localhost:53550/health
+    curl -s -o /dev/null -w '%{http_code}\n' http://localhost:53550/health/live
+    ```
+
+    - `/health` answers `200` only when the node is ready. Otherwise it answers `503`, and `not_ready` lists why: `booting`, `not_synced`, `dormant` or `failing`.
+    - `/health/live` answers `503` only when the node is failing.
+    - No answer at all means the process is not running or the port is wrong.
+  </Step>
+  <Step title="Match the log line">
+    Boot refusals begin with `[GENESIS] Refusing to boot`, `[FORKS] Refusing to boot`, `[BOOT]`, `[config]`, `[IDENTITY]`, `[SIGNING]`, `[CLOCK]`, `[DB]`, `[CORE]`, `[PROXY]` or `[TLSN] FATAL`. Find the line in [Boot refusals](/reference/boot-refusals). The sections below cover the ones you are most likely to meet first.
+  </Step>
+</Steps>
+
+## The node stops with pending migrations
+
+The log shows:
+
+```text
+[BOOT] The database has migrations that are not applied, and the node no longer applies them at boot.
+```
+
+The node does not create or migrate its database at boot. A new, empty database and an upgrade that adds a migration both need a one-time `migration:run`. Back up the database first if it holds data you need.
+
+```bash
+# From the install's checkout
+docker compose up -d --wait postgres
+docker compose run --rm --no-deps --name demos-migrate node bun run migration:show
+docker compose run --rm --no-deps --name demos-migrate node bun run migration:run
+```
+
+`migration:show` only reads: each `[ ]` line is a pending migration. Then start the node again:
+
+```bash
+docker compose up -d --no-build
+```
+
+The migration runs inside the node image, so the image must be on the host first. Pull it with `docker compose pull node`.
+
+## The node refuses the bundled genesis
+
+The log shows one or more of these lines:
+
+```text
+[GENESIS] Refusing to boot: EXPECTED_GENESIS_HASH is not set and the genesis has chain id 8587492, which is not a test network's. A node on it must pin the published genesis hash
+[GENESIS] Refusing to boot: PROD is not true and the genesis has chain id 8587492, which is not a test network's. Development mode relaxes the double-sign protection and other checks; set PROD=true
+[GENESIS] Refusing to boot: DEMOS_REQUIRE_VALIDATORS is not true and the genesis has chain id 8587492, which is not a test network's. Without it a node that cannot read the validator set uses every online peer as the committee; set DEMOS_REQUIRE_VALIDATORS=true
+```
+
+The `data/genesis.json` that the image carries has chain id `8587492`. A node refuses that chain id until it is pinned to the published genesis and runs with `PROD=true` and `DEMOS_REQUIRE_VALIDATORS=true`. There is no single-validator mode, so changing these values alone does not give you a chain of your own.
+
+- **To join a network**, set the genesis pins and the other values from the network's announcement in `.env` before the first start. The steps are in [Join a network](/operators/join-network). Each refusal and its fix are in [Boot refusals](/reference/boot-refusals#genesis-pins-and-migrations).
+- **For a local chain that forges**, use the repository's devnet in `testing/devnet`. Its genesis has a test chain id (`1337`), where the pins are not required.
+
+## A port is already in use
+
+Find what holds the port:
+
+```bash
+ss -ltn
+```
+
+Set a free port in `.env`, for example `RPC_PORT`, then start again. Compose publishes the same number on the host and in the container. When you change `RPC_PORT`, change the port in `EXPOSED_URL` too. Every published port and the variable that moves it are in [Ports and exposure](/reference/ports-and-exposure).
+
+The signaling, OmniProtocol and MCP servers move to the next free port when theirs is taken. The node then logs `[PORT] <server> drifted from <requested> to <actual>`. Peers and clients still use the port you configured, so free that port and restart.
+
+## The node warns about `EXPOSED_URL`
+
+The log shows one of these lines:
+
+```text
+[config] EXPOSED_URL is not set; defaulting to http://localhost:53550. Other peers cannot reach this node.
+[config] EXPOSED_URL points at a loopback/unroutable host: http://localhost:53550. Other peers cannot reach this node.
+```
+
+`EXPOSED_URL` is the address the node gives its peers. The Compose default is `http://localhost:53550`, which no peer can reach. Set it in `.env` to the public IP address or DNS name of the host, with the RPC port peers reach:
+
+```bash
+EXPOSED_URL=http://203.0.113.10:53550
+```
+
+Use an HTTP or HTTPS origin without credentials, a path, a query or a fragment. Keep the URL within 2048 UTF-8 bytes. The parsed host name can have up to 253 characters, plus an optional final dot. An invalid URL stops boot with `[config] EXPOSED_URL is not a valid node URL`. The node drops the trailing slash and the default port for the scheme.
+
+For an empty or loopback address, the node starts and only warns without `PROD=true`. With `PROD=true` an empty or loopback `EXPOSED_URL` stops the node at boot.
+
+## The node logs that signaling did not start
+
+The log shows:
+
+```text
+[NETWORK] Signaling server not started: SIGNALING_REGISTER_MODE=transitional on chain id 8587492, which is not a test network's: ...
+```
+
+The signaling server serves instant-messaging clients. Consensus does not use it, and the node runs on without it. On a chain id other than `1` or `1337` it starts only with `SIGNALING_REGISTER_MODE=strict`. `.env.example` and Compose set `SIGNALING_ENABLED=true` and `SIGNALING_REGISTER_MODE=transitional`, so the line appears at every start until you change one of them in `.env`. A node that appended the mainnet parameter sheet (`docs/mainnet/parameters.env`) already runs with `SIGNALING_ENABLED=false`. It logs `[NETWORK] Signaling server disabled (SIGNALING_ENABLED=false)` instead.
+
+- To run without signaling, set `SIGNALING_ENABLED=false`.
+- To serve messaging clients, set `SIGNALING_REGISTER_MODE=strict`.
+
+## The node cannot reach Postgres
+
+The log shows:
+
+```text
+[DB] Postgres startup failed for <host>:<port> (database "<name>"): <reason>.
+```
+
+The node retries the connection 10 times, for about half a minute, and then stops. When the reason shows that Postgres is absent or unreachable, the line ends with `check that it is running and that PG_HOST / PG_PORT point at it`.
+
+The node starts only after the `postgres` service reports healthy. Check it with `docker compose ps postgres` and `docker compose logs postgres`.
+
+## Reset the database
+
+A reset deletes the chain data on this node. The key and the signing state are not in the database and stay where they are. After the reset the node creates block 0 from its genesis file and syncs the chain from its peers.
+
+<Warning>
+Do not use `docker compose down -v` to fix a node. It also deletes the state volume, which holds the node's key and its signing state. To keep the key, back up the whole state volume with the node stopped first; see [Back up and restore](/operators/backup-and-restore).
+</Warning>
+
+```bash
+# From the install's checkout
+docker compose down
+docker volume rm demos_pgdata        # with INSTANCE_SUFFIX=_b in .env: demos_pgdata_b
+docker compose up -d --wait postgres
+docker compose run --rm --no-deps --name demos-migrate node bun run migration:run
+docker compose up -d --no-build
+```
+
+`docker compose down` stops the stack and keeps the volumes. The new database is empty and has no schema, so the node stops at boot until `migration:run` has run.
+
+## Lines you can expect while a network starts
+
+A validator forges only while a quorum of the committee is online. Until then, and while peers restart, lines that contain this text repeat and are expected:
+
+- `Committee of <N> is below the floor of <Q>: refusing to forge`
+- `[getShard] <N> of the <M> bound committee members for block <X> are live, below the quorum of <Q>: ...`
+- `[manageProposeBlockHash] Candidate block not formed: refusing the block hash`
+- `Max retries reached for method: hello_peer` (a peer in the list is not up yet)
+
+Each retry at the same height uses the same committee. Bring the offline members of that committee back online. Validators outside it cannot fill their places. If a validator you just restarted logs `[SEND OUR VALIDATOR PHASE] Timeout waiting for green light` twice for the same block, restart that validator once more with `docker compose restart node`.
+
+The quorum warnings stop once enough committee members are online and the height grows. Lines that go on after every validator is up and reachable at its `EXPOSED_URL` are not expected: check the peer list and the firewall ([Ports and exposure](/reference/ports-and-exposure)).
+
+You may also see these lines at startup:
+
+- `[Rate Limiter] Failed to load blocked IPs from <file>: ...` (no block list saved yet)
+- `[MAIN] No wild peers found, starting sync loop`
+- `[WAITER] No wait entry found for <id>`
+
+## The disk is full
+
+The log shows:
+
+```text
+[BOOT] Refusing to start: <path>: only <free> GiB of disk free, below MIN_DISK_SPACE=5 GiB.
+```
+
+The node needs 5 GiB free to start (`MIN_DISK_SPACE`). It measures `/app/data`, the data volume.
+
+Start with `docker system df` to see what uses the space. `docker image prune -af` removes unused images. `docker builder prune -af` removes build cache and touches no containers, images or volumes.
+
+## The monitoring profile does not start
+
+With the `monitoring` profile, `docker compose up` stops with:
+
+```text
+GRAFANA_ADMIN_PASSWORD is not set: set a strong Grafana admin password in .env before starting the monitoring profile.
+```
+
+or, when the password is `demos`:
+
+```text
+GRAFANA_ADMIN_PASSWORD is the published default 'demos': set a strong Grafana admin password in .env.
+```
+
+Set `GRAFANA_ADMIN_PASSWORD` in `.env` to a strong password of your own, then start again.
+
+## Check it worked
+
+```bash
+curl -s http://localhost:53550/health
+```
+
+The node is ready when the answer has `"ready": true` and the status code is `200`. A node that is still catching up answers `503` with `not_synced` in `not_ready`.
+
+## Related pages
+
+- [Boot refusals](/reference/boot-refusals): every refusal with its exact text and fix.
+- [Ports and exposure](/reference/ports-and-exposure): ports, binds and the firewall list.
+- [Back up and restore](/operators/backup-and-restore): the state volume and the signing state.
+- [Fees and units](/concepts/fees-and-units): what a transaction costs.

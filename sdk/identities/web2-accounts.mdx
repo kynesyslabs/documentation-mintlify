@@ -1,0 +1,193 @@
+---
+title: "Link GitHub, Discord and X accounts"
+description: "Link a GitHub, Discord or X account to your Demos account: TLSNotary on mainnet, a signed proof post on networks without keylessWeb2Identity."
+icon: "link"
+---
+
+This page links one GitHub, Discord or X account to your Demos account, and removes it again. Which path you use depends on the network.
+
+| Network | How GitHub, Discord and X link |
+|---|---|
+| Mainnet: fork `keylessWeb2Identity` active from block 0 | Only through a TLSNotary attestation of the provider's account endpoint |
+| A network without `keylessWeb2Identity` | A signed proof that you post on the account (a gist, a tweet or a Discord message) |
+
+## Before you start
+
+- SDK `@kynesyslabs/demosdk@4.0.34`, Node.js 20.19.0 or later, ES modules (the samples use top-level `await`).
+- Set `DEMOS_RPC` to a validator RPC URL for your network. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- A throwaway wallet: its recovery phrase in `DEMOS_MNEMONIC`, funded with testnet DEM. See [Wallets and keys](/sdk/wallets-and-keys).
+- The account you want to link, signed in.
+
+Every link and every unlink is an `identity` transaction. At this build, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. See [Fees and units](/concepts/fees-and-units). See [Identities](/sdk/identities/overview) for the transaction steps and the reply fields.
+
+## Check which path the network uses
+
+```javascript check-path.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+const demos = new Demos()
+await demos.connect(process.env.DEMOS_RPC)
+
+const info = await demos.getNetworkInfo()
+if (info === null) throw new Error("The node did not report its network rules")
+
+const keyless = info.forks?.keylessWeb2Identity?.activated === true
+console.log(keyless ? "TLSNotary path" : "Proof-post path")
+```
+
+## Mainnet: link through TLSNotary
+
+On mainnet the node reads the account from a TLSNotary attestation of one request per provider. You make the request in the browser with the user's OAuth token for that provider. Keep the authorization and cookie values hidden in the presentation. Reveal the host and the `X-Demos-Bind` header that binds the request to the provider and your Demos account.
+
+| Provider | SDK `context` | Attested request | Account read from the response |
+|---|---|---|---|
+| GitHub | `"github"` | `GET https://api.github.com/user` | `login`, numeric `id` |
+| Discord | `"discord"` | `GET https://discord.com/api/users/@me` | `username`, `id` |
+| X | `"twitter"` | `GET https://api.x.com/2/users/me` (X OAuth 2.0 user token) | `data.username`, `data.id` |
+
+The link call is `addWeb2IdentityViaTLSN(demos, context, presentation, recvHash, proofRanges, revealedRecv, username, userId, referralCode?, options?)`. It returns validity data that you pass to `demos.broadcast`. The SDK throws before it sends anything when:
+
+- the network does not have `tlsnVerified` active;
+- the context is `"twitter"` and the network does not have `keylessWeb2Identity` active.
+
+<Warning>
+SDK 4.0.34 cannot make a TLSNotary attestation on mainnet. Its mainnet notary URL and keys are placeholders, and `demos.tlsnotary()` throws on chain id 8587492: `This SDK build has no mainnet TLSNotary notary pinned yet (placeholders in tlsnotary/network.ts). Use a release that pins the notary from the key ceremony.` With this SDK you cannot link GitHub, Discord or X accounts on mainnet.
+</Warning>
+
+To remove a TLSNotary link, call `removeWeb2IdentityViaTLSN(demos, context, username, { userId })` and broadcast the result.
+
+## Other networks: link with a proof post
+
+Use this path only on a network where `keylessWeb2Identity` is not active. A node that checks the post uses its own provider credentials: `GITHUB_TOKEN` for GitHub, `RAPID_API_KEY` for X, `DISCORD_BOT_TOKEN` for Discord. If the node lacks the credential, it cannot verify the post.
+
+<Steps>
+<Step title="Make the proof">
+The proof is a signature by your Demos account over `demos-web2:v1:<context>:<username>:<your address>`. Pass the provider and the account name you are linking.
+
+```javascript make-proof.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { Identities } from "@kynesyslabs/demosdk/abstraction"
+
+// node make-proof.mjs github octocat
+const [context, username] = process.argv.slice(2)
+
+const demos = new Demos()
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+const proof = await new Identities().createWeb2ProofPayload(demos, { context, username })
+console.log(proof)
+```
+
+Written for SDK 4.0.34 and node `v1.0.0-rc.33`. The proof example was not run.
+
+The output is one line of the form `demos:dw2p:ed25519:0x<signature hex>`. A proof is valid only for that provider, that account name and your Demos account. Upper and lower case in the name do not matter.
+
+Without the second argument, `createWeb2ProofPayload` throws an error that starts with `createWeb2ProofPayload needs the claim ({ context, username })`.
+</Step>
+<Step title="Post the proof">
+The post must contain the proof string and nothing else.
+
+| Provider | Where to post | URL the SDK accepts |
+|---|---|---|
+| GitHub | A public gist | `https://gist.github.com/<user>/<id>` or a `https://gist.githubusercontent.com/<user>/<id>/raw/...` URL |
+| X | A public post | `https://x.com/<user>/status/<id>` or `https://twitter.com/<user>/status/<id>` |
+| Discord | A message from your account | `https://discord.com/channels/...` or `https://ptb.discord.com/channels/...` |
+
+A gist with several files: link the raw URL of the file that holds the proof. Otherwise the node reads the gist's first file.
+</Step>
+<Step title="Send the link">
+Call the method for the provider with the post's URL, print the `transaction_fee` field, then broadcast. The sample prints the field the SDK puts on every transaction it signs. It says nothing about the amount the node charges.
+
+| Provider | Call |
+|---|---|
+| GitHub | `addGithubIdentity(demos, gistUrl, referralCode?, options?)` |
+| X | `addTwitterIdentity(demos, postUrl, referralCode?, options?)` |
+| Discord | `addDiscordIdentity(demos, messageUrl, referralCode?, options?)` |
+
+`addGithubIdentity` reads the account id from `https://api.github.com/users/<user>`, so the machine that runs it needs to reach GitHub. `addTwitterIdentity` and `addDiscordIdentity` ask the node for the post.
+
+```javascript link-github.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { Identities } from "@kynesyslabs/demosdk/abstraction"
+
+// node link-github.mjs https://gist.github.com/<user>/<id>
+const gistUrl = process.argv[2]
+
+const demos = new Demos()
+await demos.connect(process.env.DEMOS_RPC)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+const identities = new Identities()
+const validity = await identities.addGithubIdentity(demos, gistUrl)
+if (validity.result !== 200) {
+    console.error("confirm refused:", validity.response)
+    process.exit(1)
+}
+
+const fee = validity.response.data.transaction.content.transaction_fee
+const feeOs = BigInt(fee.network_fee) + BigInt(fee.rpc_fee) + BigInt(fee.additional_fee)
+console.log(`transaction_fee field: ${feeOs} OS (${Number(feeOs) / 1e9} DEM)`)
+
+const reply = await demos.broadcast(validity)
+console.log(reply.result, reply.extra?.message)
+```
+</Step>
+</Steps>
+
+## Check it worked
+
+An accepted link prints `200 Verified github proof. Transaction applied.` (`twitter` or `discord` for the other providers). Wait for inclusion before you read your links. The block number in `extra.confirmationBlock` is an estimate.
+
+```javascript list-links.mjs
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { Identities } from "@kynesyslabs/demosdk/abstraction"
+
+const demos = new Demos()
+await demos.connect(process.env.DEMOS_RPC)
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+const links = await new Identities().getWeb2Identities(demos)
+if (links.result !== 200) throw new Error(`read failed: ${links.result}`)
+console.log(JSON.stringify(links.response, null, 2))
+```
+
+`response` is an object keyed by provider (`github`, `twitter`, `discord`, `telegram`, `domain`).
+
+## Remove a link
+
+Pass the platform account id as a string with the username. One Demos account can hold two links that share a username; the id names the exact one.
+
+| Link made with | Remove with |
+|---|---|
+| A proof post | `removeWeb2Identity(demos, { context, username, userId })` |
+| TLSNotary | `removeWeb2IdentityViaTLSN(demos, context, username, { userId })` |
+
+Broadcast the result as for a link. An accepted remove says `Identity removed. Transaction applied.`
+
+## If it fails
+
+For a proof refusal, look for the reason in `extra.message`, followed by `Transaction not applied.` For an admission error, check `extra.error` too.
+
+| Message | Cause and fix |
+|---|---|
+| `<context> accounts link through TLSNotary (tlsn_identity_assign) on this network; the web2 proof path is closed for them` | The network has `keylessWeb2Identity`. Use the TLSNotary path. |
+| `<context> account is already linked to this account` | This platform account is already linked to your Demos account. |
+| `Failed to verify <context> proof` | The signature does not match. Make the proof again with this wallet and the exact account name. |
+| `Invalid proof format` | The post holds more than the proof string. Post the proof alone. |
+| `GitHub proofs must be gists (gist.github.com or gist.githubusercontent.com)` | The URL is not a gist. A file in a repository is refused. |
+| `Gist owner does not match username: <owner> !== <user>` | The gist belongs to another account than the one in the URL. |
+| `You cannot connect this Twitter/X account` | The node classed the X account as a bot. |
+| `Failed to verify Twitter/X account` | The node could not check the X account. Try again later. |
+| `Tweet author does not match the claimed username` | The post is by another account. |
+| `Proof message was posted by a webhook, not a user` | Post the Discord message from your own account. |
+| `Message author does not match the claimed user id` | The Discord message is by another account. |
+
+SDK errors raised before anything is sent, such as `github accounts link through TLSNotary on this network (keylessWeb2Identity); use addWeb2IdentityViaTLSN.`, are listed in [SDK errors](/sdk/errors).
+
+## Related pages
+
+- [Identities](/sdk/identities/overview)
+- [TLSNotary](/sdk/web2/tlsnotary/overview)
+- [Telegram](/sdk/identities/telegram)
+- [Network rules](/protocol/network-rules)
+- [Environment variables](/reference/environment-variables)

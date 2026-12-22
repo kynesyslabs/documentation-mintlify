@@ -1,0 +1,135 @@
+---
+title: "Enable the MCP server"
+description: "Turn on the node's optional, read-only MCP server, check that it runs, and reach it from the node container."
+icon: "server"
+---
+
+The node can run an MCP (Model Context Protocol) server inside its own process. The server is experimental and off by default. It serves seven read-only tools that report the node's status, blocks and peers: see [MCP tools and troubleshooting](/operators/services/mcp-tools).
+
+<Warning>
+The MCP server has no authentication of its own. Keep it on loopback: never publish its port and never open a firewall port for it.
+</Warning>
+
+## How it runs
+
+- The server runs inside the node process. It is not a separate service or container.
+- It uses the SSE transport only, and it listens on `localhost` only. The bind host is fixed; no setting changes it.
+- Inside the container it listens on port `3001` by default.
+- Docker Compose does not publish the MCP port, and the bundled reverse proxy cannot reach it. You reach it from inside the node container.
+- The node starts it during boot, after the signaling server, and only when its peer list is not empty. A node that boots with no peers runs in dormant mode and skips the MCP server for that run.
+- If the server fails to start, the node logs the error and keeps running without it.
+
+## Before you start
+
+- A node installed from the signed release image with Docker Compose. See [Install with Docker](/operators/install-docker). This page describes node `v1.0.0-rc.33`.
+- Shell access to the host, in the directory that holds the node's `docker-compose.yml` and `.env`.
+- Read the node's [MCP security runbook](https://github.com/kynesyslabs/node/blob/v1.0.0-rc.33/docs/runbooks/mcp-security.md) before you turn the server on.
+
+## Settings
+
+Docker Compose reads these values from the `.env` file next to `docker-compose.yml` and passes them to the node container.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `MCP_ENABLED` | `false` | Turns the server on. Only `true` or `1` turn it on; any other value leaves it off. |
+| `RPC_MCP_PORT` | `3001` (Compose and `.env.example`) | Port the server listens on inside the container. |
+
+`MCP_SERVER_PORT` also exists in the node's settings, but Compose does not pass it to the container. Under Docker Compose it has no effect: set `RPC_MCP_PORT` instead.
+
+If the port is already taken inside the container, the node takes the next free port and logs a warning that contains, for example:
+
+```text
+[PORT] mcp drifted from 3001 to 3002
+```
+
+## Turn it on
+
+<Steps>
+  <Step title="Set the flag in .env">
+    In the `.env` file next to `docker-compose.yml`, set:
+
+    ```bash
+    MCP_ENABLED=true
+    ```
+
+    Leave `RPC_MCP_PORT=3001` unless that port is taken.
+  </Step>
+  <Step title="Recreate the node container">
+    The container reads its environment only when it is created. This restarts the node:
+
+    ```bash
+    docker compose up -d --no-build --force-recreate node
+    ```
+  </Step>
+  <Step title="Read the start-up log">
+    ```bash
+    docker compose logs node | grep '\[MCP\]'
+    ```
+
+    Each log line starts with a time and a level. A started server logs lines that end with:
+
+    ```text
+    [MCP] SSE server listening on http://localhost:3001
+    [MCP] MCP server started on port 3001
+    ```
+  </Step>
+</Steps>
+
+## Check it worked
+
+The node's RPC port answers `GET /mcp` with the server's state. Run it from inside the container; `53550` is the default `RPC_PORT`, so use your `RPC_PORT` from `.env` if you changed it:
+
+```bash
+docker compose exec node curl -s http://localhost:53550/mcp
+```
+
+A started server answers:
+
+```json
+{"enabled":true,"transport":"sse","status":"running"}
+```
+
+`GET /health/subsystems` on the same port shows the `mcp` entry with `"status":"ready"`, the `port` the server listens on and the `requestedPort` it asked for. Then open the SSE stream for two seconds:
+
+```bash
+docker compose exec node curl -sN -m 2 http://localhost:3001/sse
+```
+
+The server expects the session id in the message URL.
+
+```text
+/message?sessionId=<session id>
+```
+
+The check stops after two seconds. Use an MCP client for a persistent connection.
+
+## How a client talks to the server
+
+An MCP client follows the SSE handshake:
+
+1. The client sends `GET /sse` and keeps the stream open.
+2. The client uses a message URL of the form `/message?sessionId=<session id>`.
+3. The client sends its JSON-RPC requests as `POST` to that path. Answers come back on the SSE stream.
+
+A `POST /message` with a missing or unknown `sessionId` gets HTTP `401` with `{"error":"Invalid or missing sessionId"}`.
+
+The client must run where it can reach `localhost` inside the node container, for example a command started with `docker compose exec node`. There is no remote access to the MCP server, with or without the bundled reverse proxy.
+
+## With the bundled reverse proxy
+
+If you run the node with `docker-compose.proxy.yml` and set `MCP_ENABLED=true`, the node refuses to start until `MCP_BASIC_AUTH_HASH` in `.env` is a real bcrypt hash, unless `PROXY_ALLOW_PLACEHOLDER_AUTH=true`. The proxy's `/mcp/` route still does not reach the MCP server: it listens only on the node container’s loopback interface. See [Reverse proxy](/operators/services/reverse-proxy) and [Boot refusals](/reference/boot-refusals).
+
+## If it fails
+
+- `/mcp` answers `{"enabled":false,"transport":"sse","status":"stopped"}`: read the `mcp` entry in `GET /health/subsystems` for the reason.
+- The log shows a line with `[MCP] Failed to start MCP server:`: the rest of the line is the error. The node keeps running without MCP.
+
+The full list of symptoms and fixes is in [MCP tools and troubleshooting](/operators/services/mcp-tools#troubleshooting).
+
+## Related pages
+
+- [MCP tools and troubleshooting](/operators/services/mcp-tools)
+- [Ports and exposure](/reference/ports-and-exposure)
+- [Environment variables](/reference/environment-variables)
+- [Health and readiness](/operators/health-and-readiness)
+- [Source of the MCP server](https://github.com/kynesyslabs/node/tree/v1.0.0-rc.33/src/features/mcp)

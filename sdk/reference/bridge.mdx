@@ -1,0 +1,95 @@
+---
+title: "Bridge subpaths"
+description: "Values exported by @kynesyslabs/demosdk/bridge and /bridge/rubic in SDK 4.0.34: RubicBridge, native bridge helpers and chain constants."
+icon: "bridge"
+---
+
+Generated from the `@kynesyslabs/demosdk` 4.0.34 exports map and `src/bridge/` in the SDK source. Node behaviour is that of `v1.0.0-rc.33`.
+
+| Subpath | Values |
+|---|---|
+| `@kynesyslabs/demosdk/bridge` | 13 |
+| `@kynesyslabs/demosdk/bridge/rubic` | 4, re-exported from `rubic-sdk` |
+
+## What the node does
+
+| RPC method | Node answer |
+|---|---|
+| `bridge` with `get_trade` | Asks the Rubic API for a quote and returns it. |
+| `bridge` with `execute_trade` | Asks the Rubic API for swap data and returns it. The node does not sign or send the swap. |
+| `bridge` with any other method | `400`, `extra: "Payload failed to execute"` |
+| `nativeBridge` | `501`, `Native bridge operations are not implemented on this node` |
+
+## `RubicBridge`
+
+`new RubicBridge()`. Each method sends the RPC method `bridge` with a signed request (`demos.rpcCall(request, true)`) and returns the `RPCResponse`. It does not throw on a transport failure; check `result`. See [SDK errors](/sdk/errors).
+
+| Method | Signature | Node method |
+|---|---|---|
+| `getTrade` | `(demos, chain: string, payload: BridgeTradePayload) => Promise<RPCResponse>` | `get_trade` |
+| `executeTrade` | `(demos, chain: string, payload: BridgeTradePayload) => Promise<RPCResponse>` | `execute_trade` |
+| `executeMockTrade` | `(demos, chain, payload) => Promise<RPCResponse>` | `execute_mock_trade`. Deprecated: the node answers `400`. |
+
+The same class is exported from `@kynesyslabs/demosdk/websdk`.
+
+## Chain constants
+
+| Name | Kind | Value |
+|---|---|---|
+| `SupportedChains` | object | Keys `ETH`, `POLYGON`, `BSC`, `AVALANCHE`, `OPTIMISM`, `ARBITRUM`, `LINEA`, `BASE`, `SOLANA` |
+| `SupportedTokens` | object | For each chain above: `NATIVE`, `USDC`, `USDT` |
+| `ChainProviders` | object | For each chain above: a `mainnet` entry |
+
+## Native bridge helpers
+
+The node does not run native bridge operations (see the table above). These values describe the SDK side only.
+
+| Name | Kind | Value |
+|---|---|---|
+| `NativeBridgeMethods` | object | `generateOperation`, `generateOperationTx`, `generateGaslessDepositOperation`, `generateGaslessDepositSignature`, `generateGaslessBridgeOperation`, `generateGaslessBridgeSignature`, `generateCompleteGaslessBridge`, `generateAtomicDepositAndBridge`, `generateAtomicDepositAndBridgeOperation`, `generateAtomicDepositAndBridgeSignature`, `validateChain` |
+| `NativeBridgeSupportedChains` | array | `["EVM", "SOLANA"]` |
+| `NativeBridgeSupportedEVMChains`, `supportedEVMChains` | array | `["eth", "polygon", "bsc", "arbitrum", "optimism", "avalanche", "base"]` |
+| `supportedNonEVMChains` | array | `["SOLANA"]` |
+| `NativeBridgeSupportedStablecoins` | array | `["USDC"]` |
+| `NativeBridgeUSDCContracts` | object | USDC contract address per chain |
+| `NativeBridgeUSDCAbi` | array | Two ABI entries |
+| `validateChain` | function | `(chain: string, isOrigin: boolean) => void`. Throws `Invalid origin chain: <chain> is not supported` (or `destination`) unless `chain` is in `supportedEVMChains` or `supportedNonEVMChains`. |
+
+## `bridge/rubic`
+
+`@kynesyslabs/demosdk/bridge/rubic` re-exports `BLOCKCHAIN_NAME`, `CROSS_CHAIN_TRADE_TYPE`, `CrossChainTrade` and `RubicSdkError` from `rubic-sdk`. `WrappedCrossChainTrade` is a type-only export. `rubic-sdk` is an optional dependency of the SDK. When it is not installed, importing this subpath fails with `ERR_MODULE_NOT_FOUND`: `Cannot find package 'rubic-sdk'`. The `bridge` subpath does not need it.
+
+## Example
+
+```typescript
+import {
+    RubicBridge,
+    SupportedChains,
+    NativeBridgeSupportedEVMChains,
+    validateChain,
+} from "@kynesyslabs/demosdk/bridge"
+
+console.log(Object.keys(SupportedChains).join(" "))
+// ETH POLYGON BSC AVALANCHE OPTIMISM ARBITRUM LINEA BASE SOLANA
+console.log(NativeBridgeSupportedEVMChains.join(" "))
+// eth polygon bsc arbitrum optimism avalanche base
+
+try {
+    validateChain("tron", true)
+} catch (e) {
+    console.log(e.message) // Invalid origin chain: tron is not supported
+}
+
+console.log(typeof new RubicBridge().getTrade) // function
+```
+
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19, with and without `rubic-sdk` installed. Save as an `.mjs` file.
+
+## Types
+
+Type-only exports: `BridgeTradePayload`, `CrossChainTrade`, `WrappedCrossChainTrade`, `NativeBridgeOperation`, `NativeBridgeOperationCompiled`, `NativeBridgeOperationCompiledLegacy`, `CompiledContent`, `EVMTankData`, `SolanaTankData`, `NativeBridgeTxPayload`, `NativeBridgeSupportedChain`, `NativeBridgeSupportedStablecoin`, `NativeBridgeSupportedEVMChain`.
+
+## Related pages
+
+- [Bridges](/sdk/bridges/overview)
+- [RPC methods](/reference/rpc-methods)

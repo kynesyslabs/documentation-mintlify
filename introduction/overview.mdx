@@ -1,42 +1,44 @@
 ---
-title: "Introduction"
-description: "Welcome to the Demos Network technical documentation - a borderless interconnectivity layer enabling seamless interoperability across various chains and web contexts."
+title: "Demos Network documentation"
+description: "Documentation for app developers who use the Demos SDK, and for people who run Demos nodes and validators."
 icon: "house"
 ---
 
-<Warning>
-**Important Notice**
+These docs are for three groups of readers:
 
-This documentation outlines the Demos Network specifications. It may contain areas that are still under development.
+- app developers who use the TypeScript SDK, `@kynesyslabs/demosdk`;
+- people who run a Demos node;
+- validators.
 
-For the most accurate information, refer to specific sections for guidance on what's available versus what remains in progress.
+## What these docs describe
 
-Find answers in the [FAQ](/faq) section or ask in our [Discord](https://discord.gg/SdRqbKEcEJ).
+| Part | Version |
+|---|---|
+| Network | The Demos beta mainnet |
+| Node | `v1.0.0-rc.33`, checked on 2026-12-19 |
+| SDK | `@kynesyslabs/demosdk` 4.0.34, checked on 2026-12-19 |
 
-Report discrepancies or issues to [team@kynesys.xyz](mailto:team@kynesys.xyz).
-</Warning>
+Fees on the beta mainnet are charged as the node code defines them and are paid in testnet DEM. Testnet DEM has no market value.
 
-Welcome to the **Demos Network** technical documentation!
+## Start here
 
-This documentation is intended for developers and technical audiences who want to build on or integrate with the Demos Network.
+| Page | What it covers |
+|---|---|
+| [Quickstart](/introduction/quick-start) | Install the SDK, create a throwaway wallet, sign a message and send DEM |
+| [Networks and endpoints](/concepts/networks-and-endpoints) | RPC URL, explorer, faucet, status page and chain ids |
+| [FAQ](/faq) | Short answers, each linked to the page that covers the topic |
+| [SDK getting started](/sdk/getting-started) | SDK install, imports and browser setup |
+| [SDK API reference](https://kynesyslabs.github.io/demosdk-api-ref/index.html) | Generated from the SDK `main` branch on every push, so it can list members that are newer than the npm release |
+| [Explorer](https://explorer.demos.network) | Block explorer |
+| [Status page](https://omnipoint.demos.network/status) | Health of the nodes behind OmniPoint (JSON) |
 
-<Info>
-The Demos Network is continually expanding and improving. Check back regularly for updates and new features.
-</Info>
+## Get help
 
-## Quick Links
+Email [info@kynesys.xyz](mailto:info@kynesys.xyz).
 
-<CardGroup cols={2}>
-  <Card title="What is Demos Network?" icon="circle-info" href="/introduction/what-is-demos-network">
-    Learn about the core concepts and architecture
-  </Card>
-  <Card title="Getting Started with SDK" icon="rocket" href="/sdk/getting-started">
-    Install and start building with the Demos SDK
-  </Card>
-  <Card title="FAQ" icon="circle-question" href="/faq">
-    Common questions and answers
-  </Card>
-  <Card title="API Reference" icon="code" href="https://kynesyslabs.github.io/demosdk-api-ref/index.html">
-    Complete API documentation
-  </Card>
-</CardGroup>
+## Report a security issue
+
+Report security issues privately. Do not open a public issue, pull request or discussion, and do not test a vulnerability against mainnet or another operator's node.
+
+- **Node:** use [Report a vulnerability](https://github.com/kynesyslabs/node/security/advisories/new) on GitHub. Only the maintainers see the report. Include the affected version or commit, the steps or a proof of concept, and what an attacker gains.
+- **SDK:** email [security@kynesys.xyz](mailto:security@kynesys.xyz).

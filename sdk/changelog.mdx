@@ -1,477 +1,174 @@
 ---
-title: "Changelog"
-description: "Track the latest updates, improvements, and new features in the DEMOS SDK."
+title: "SDK versions and changelog"
+description: "Which @kynesyslabs/demosdk version to install, how to pin it, what changed in the 4.0.x releases, and how to upgrade from 3.x."
 icon: "clock-rotate-left"
 ---
 
-# Changelog
+These docs are written for `@kynesyslabs/demosdk` **4.0.34**, published on npm on 2026-12-17. This is the npm `latest` release on 2026-12-19.
 
-## v3.1.0
+This page lists published npm releases only. Dates are the npm publish dates (UTC).
 
-_May 7, 2026_
+## Install and pin the version
 
-Polish release on top of v3.0.0. Bug fix for serializer key ordering and JSDoc/type accuracy improvements.
+```bash
+npm install @kynesyslabs/demosdk@4.0.34
+```
 
-### Fixes
+4.0.34 needs Node.js 20.19.0 or later.
 
-- `fix(serializer)`: preserve `transaction_fee` source key order via spread, ensuring stable wire serialization.
-- `docs+types`: JSDoc accuracy fix, return type fix, and stale comment cleanup across the public API surface.
+Pin an exact version (`4.0.34`) or a caret range (`^4.0.34`). The registry also holds version `6.0.1`, an older build published on 2025-08-11. It is not a newer SDK, but it matches open ranges such as `>=4` or `*`. A caret range on 4 stops below 5.0.0, so it never matches 6.0.1.
 
----
+## Node compatibility
 
-## v3.0.0
+The node refuses a transaction whose content has no signed `reference_block`, with the message `content.reference_block is missing or not a block height; sign the transaction again`. `sign()` sets that field from 4.0.24 on. Versions 4.0.23 and earlier do not set it, so transactions they sign are refused. Use 4.0.34.
 
-_May 7, 2026_
+The node's own code depends on SDK 4.0.24. That pin is for the node; it does not set the version your application uses.
 
-Major release. Introduces sub-DEM denomination via the `osDenomination` fork. `1 DEM = 10^9 OS`, exposed through a new `denomination` module and `bigint`-aware public API. See [Amounts & Denominations](/sdk/websdk/transactions/denominations) for the full developer guide.
+## Upgrade from 3.x to 4.x
 
-<Note>
-v3.0.0 was first published as `3.0.0-rc.1` on May 7, 2026 and promoted to `3.0.0` the same release window. The two share the same feature set; v3.1.0 then layered on the serializer fix above.
-</Note>
+1. Install 4.0.34 and run on Node.js 20.19.0 or later.
+2. Call `await demos.connect(rpcUrl)` before you sign. `sign()`, `pay()` and `transfer()` read the chain height and the network rules from the node. If the node does not answer, they throw `NetworkInfoUnavailableError` and sign nothing.
+3. Handle `NetworkFeeUnavailableError`. On a network where the fork `gasFeeSeparation` is active (from block 0 on mainnet), `sign()` throws it when it cannot read the node's fee parameters, instead of using a fee of its own.
+4. Pass recovery phrases exactly as written. `connectWallet(phrase)` throws an error that starts with `Invalid recovery phrase` when the string is not a valid English BIP-39 phrase: for example a misspelt word, a capitalised word or a bad checksum. If a wallet was opened with such a phrase on SDK 4.0.21 or earlier, follow the upgrade note in the [SDK changelog at 4.0.34](https://github.com/kynesyslabs/sdks/blob/9bdbcaa20340cabc1a7f2acf93a5788151b63207/CHANGELOG.md).
+5. Replace `DemosTransactions.sign(tx, keypair)` with `demos.sign(tx)`. The static form is deprecated and throws `sign: options.referenceBlock must be the current chain height` unless you pass `options.referenceBlock`.
+6. Prefer `bigint` amounts in OS. `transfer(to, 1_000_000_000n)` builds and signs a transfer of 1 DEM. A `number` is still accepted and read as DEM: `transfer(to, 1)` also builds and signs a transfer of 1 DEM. See [Fees and units](/concepts/fees-and-units).
+7. If you build `TxFee` objects by hand, add the `rpc_address` field (`string | null`), added in 4.0.0.
+8. For validators: the exit transaction is `DemosTransactions.validatorExit`. `DemosTransactions.claimUnstakedAmount` is in no 3.x or 4.x release. `DemosTransactions.stake` takes a fourth argument, `options`, with an `nft` field for the NFT seat proof. See [Validator seats](/operators/validator-seats).
 
-### New `denomination` module
+This check runs offline. It shows the error from step 2 when `connect()` is missing:
 
-Exports: `demToOs`, `osToDem`, `parseOsString`, `toOsString`, `formatDem`, `MIN_AMOUNT_OS`, `ZERO_OS`, plus constants `OS_DECIMALS = 9` and `OS_PER_DEM = 10n ** 9n`.
-
-```ts
+```javascript
+import { Demos } from "@kynesyslabs/demosdk/websdk"
 import { denomination } from "@kynesyslabs/demosdk"
 
-const amountOs = denomination.demToOs("1.5")        // 1_500_000_000n
-const amountDem = denomination.osToDem(amountOs)    // "1.5"
+const demos = new Demos()
+await demos.connectWallet(demos.newMnemonic())
+
+try {
+    // No connect() first: the SDK cannot read the network rules.
+    await demos.transfer("0x" + "11".repeat(32), 1_000_000_000n)
+} catch (error) {
+    console.log(error instanceof denomination.NetworkInfoUnavailableError)
+}
 ```
 
-### Public API widened to `bigint`
+It prints `true` (and a warning on stderr). Save it as `.mjs`; it uses top-level `await`.
 
-`Demos.transfer` and `Demos.pay` now accept `number | bigint`. `bigint` (OS) is the preferred form going forward — `number` (whole DEM) continues to work but is deprecated and will be removed in v4.
+Written for SDK 4.0.34. This example was not run.
 
-```ts
-// preferred
-await demos.transfer(to, 1_500_000_000n)        // 1.5 DEM in OS
+## Changes in 4.0.x
 
-// still accepted, deprecated
-await demos.transfer(to, 1)                      // 1 DEM
-```
+Only changes checked against the published source of each release are listed. Releases not listed below have no entry here.
 
-### Fork detection: `Demos.getNetworkInfo()`
+### 4.0.34 (2026-12-17)
 
-New RPC `Demos.getNetworkInfo(): Promise<NetworkInfo | null>` reports whether the connected node is post-fork. Results are cached per RPC URL with a 30-second failure-TTL recovery window so transient errors don't pin a node to "unknown" forever.
+- TLSNotary sends `Connection: close` and checks the requested reveal ranges before notarising a response.
 
-### `SubDemPrecisionError`
+### 4.0.30 (2026-12-10)
 
-Thrown when a caller submits sub-DEM precision against a pre-fork node, where the value would otherwise silently truncate. Carries `amountOs` and `subDemRemainderOs` for diagnostics.
+- Requires Node.js 20.19.0 or later (`engines` in `package.json`).
+- `sign()` throws `NetworkFeeUnavailableError` under `gasFeeSeparation` when the node's fee parameters cannot be read.
 
-### Wire format widening
+### 4.0.28 (2026-12-09)
 
-`TransactionContent.amount`, `TxFee.*`, `RawTransaction.{amount,networkFee,rpcFee,additionalFee}`, and `StatusNative.balance` now accept `number | string`. The SDK normalizes everything to `bigint` internally.
+- `sleep()` from `@kynesyslabs/demosdk/utils` throws `RangeError` for a delay that is not a finite number from 1 to 2147483647 ms. See [Utilities](/sdk/utilities).
 
-### Dual-format `serializerGate`
+### 4.0.27 (2026-12-07)
 
-The serializer emits the wire shape that matches the cached fork status of the target node, so the same client transparently talks to pre-fork and post-fork validators.
+- `connect(rpcUrl, { expectedChainId })`: when set, later signing refuses unless the node reports that chain id.
 
-### Bug fixes carried in v3.0
+### 4.0.26 (2026-12-04)
 
-- `STORAGE_PROGRAM_CONSTANTS.FEE_PER_CHUNK` corrected from `1n` to `OS_PER_DEM`. Pre-v3.0 this was a 10⁹× under-billing of storage chunk fees.
-- `getAddressInfo(...).balance` now returns `bigint` OS on post-fork nodes.
+- Typed reads on `Demos`: `getChainIdentity`, `getFinalizedHead`, `getBlockSegment`, `getValidatorSet`, `getTransactionStatus`, `getTransactionProof`, `getStorageProof`, `getStorageProgramLimits`. They throw `NodeCallError` when the node answers with a result other than 200. They return what the connected node reports and do not check signatures or proofs.
+- `NodeCallError` and `BroadcastOutcomeUnknownError` are exported from `@kynesyslabs/demosdk/websdk`. `BroadcastOutcomeUnknownError` means the acknowledgement of a submission was lost; look up the transaction by its hash.
+- Pre-bundled browser builds under the `browser` export condition.
 
----
+### 4.0.25 (2026-11-30)
 
-## v2.12.2
+- `sign()`, `pay()` and `transfer()` throw `NetworkInfoUnavailableError` when the node does not return its network rules. Nothing is signed. Import it as `denomination.NetworkInfoUnavailableError` from `@kynesyslabs/demosdk`.
+- `StorageProgramProvider` is exported from `@kynesyslabs/demosdk/storage`.
 
-_May 6, 2026_
+### 4.0.24 (2026-11-24)
 
-Validator staking, on-chain governance, and a TS strict-mode fix. Brings PR #84 (`feat-upgradable-network`) into a minor release. See [Validator Staking](/sdk/websdk/validator-staking/overview) and [Governance](/sdk/websdk/governance/overview).
+- `sign()` reads the current chain height and signs it into the transaction as `content.reference_block`. The node counts the transaction's lifetime from that height.
+- `DemosTransactions.sign` requires `options.referenceBlock`.
 
-### Validator staking
+### 4.0.23 (2026-11-20)
 
-- New `DemosTransactions.stake(amount: string, connectionUrl: string, demos)` — bigint-encoded amount string in OS; `connectionUrl` is required on first stake.
-- New `DemosTransactions.unstake(demos)` and `DemosTransactions.claimUnstakedAmount(demos)`.
-- New read methods on `Demos`: `getValidatorInfo(address)`, `getValidators(blockNumber?)`, `getStakedAmount(address)`.
+- `DemosTransactions.stake(amount, connectionUrl, demos, options)` accepts `options.nft`, the NFT proof for a validator seat.
 
-### On-chain governance
+### 4.0.22 (2026-11-19)
 
-- New `DemosTransactions.proposeNetworkUpgrade(params, demos)` — `params.proposalId` (UUID), `params.proposedParameters: Partial<NetworkParameters>`, `params.rationale` (≤ 1024 bytes), `params.effectiveAtBlock`. Only active validators may propose.
-- New `DemosTransactions.voteOnUpgrade(proposalId, approve, demos)` — one vote per proposal; voter must be in the snapshot validator set.
-- New read methods on `Demos`: `getNetworkParameters()`, `getActiveProposals()`, `getProposalVotes(id)`, `getUpgradeHistory()`.
+- `connectWallet(phrase)` throws `Invalid recovery phrase` for a string that is not a valid English BIP-39 phrase.
 
-### Other
+### 4.0.17 (2026-10-02)
 
-- Replace `Math.random()` with `crypto.getRandomValues()` for secure random generation across multiple modules.
-- Validate network parameters before caching (`_getNetworkParametersCached`).
-- Simplify `stake()` validation; add JSDoc to internal helpers.
-- Preserve `Partial<NetworkParameters>` typing in `proposeNetworkUpgrade`.
-- Remove invalid `override` modifier on the `cause` property in error classes (TS strict-mode fix).
+- On a node where the fork `signatureDomain` is active, transactions sign a preimage bound to the chain id instead of the bare hash.
+- `signMessage` and `verifyMessage` accept `{ personal: true }`, which signs the `\x19Demos Signed Message:\n<length><message>` preimage. Without `personal` or `raw: true`, `signMessage` refuses a message that is a transaction's signing preimage or another protocol message.
+- `normalizeHexAddress` in `@kynesyslabs/demosdk/utils`.
 
----
+### 4.0.16 (2026-07-10)
 
-## v2.12.1
+- `payAndWait`, `transferAndWait` and `connectWalletFromPrivateKey` on `Demos`.
 
-_May 5, 2026_
+### 4.0.15 (2026-07-09)
 
-Transport-layer hardening and deterministic broadcast helpers. See [Broadcasting a Transaction](/sdk/websdk/transactions/broadcasting-a-transaction#error-types).
+- `enableAutoNonce()` on `Demos`: the SDK sequences nonces locally for several sends in a row.
 
-### `broadcastAndWait`
+### 4.0.0 (2026-05-12)
 
-- New `Demos.broadcastAndWait(validityData, opts?)` — deterministic tx-inclusion polling. Throws `BroadcastTimeoutError` on timeout. Returns `{ broadcast, status: { state, blockNumber? } }`.
-- Lower-level `DemosTransactions.broadcastAndWait` adds an opt-in `failFastOnBroadcastError` flag that throws `BroadcastFailedError` immediately when the broadcast can't reach the node (`ECONNREFUSED`, `ENOTFOUND`). HTTP 5xx is **not** treated as fail-fast — the server did answer.
+- `TxFee` gains `rpc_address: string | null`.
+- `NetworkParameters` gains `additionalFee` and the fee distribution percentage fields.
 
-### Transport layer
+## All published releases from 3.1.0
 
-- HTTP `Retry-After` header support (seconds or HTTP-date).
-- `MAX_BACKOFF_MS = 8000` cap on exponential backoff so a misbehaving node can't stall a single call indefinitely.
-- Accurate attempt count in `TransportError`.
-- Stop forwarding `rpcCall`'s `retries` argument into the `_doPost` transport budget — retry budgets no longer multiply across layers.
+| Version | Published |
+| --- | --- |
+| 4.0.34 | 2026-12-17 |
+| 4.0.33 | 2026-12-14 |
+| 4.0.32 | 2026-12-11 |
+| 4.0.31 | 2026-12-10 |
+| 4.0.30 | 2026-12-10 |
+| 4.0.29 | 2026-12-09 |
+| 4.0.28 | 2026-12-09 |
+| 4.0.27 | 2026-12-07 |
+| 4.0.26 | 2026-12-04 |
+| 4.0.25 | 2026-11-30 |
+| 4.0.24 | 2026-11-24 |
+| 4.0.23 | 2026-11-20 |
+| 4.0.22 | 2026-11-19 |
+| 4.0.21 | 2026-11-12 |
+| 4.0.20 | 2026-11-10 |
+| 4.0.19 | 2026-11-05 |
+| 4.0.18 | 2026-10-06 |
+| 4.0.17 | 2026-10-02 |
+| 4.0.16 | 2026-07-10 |
+| 4.0.15 | 2026-07-09 |
+| 4.0.14 | 2026-07-03 |
+| 4.0.13 | 2026-07-02 |
+| 4.0.12 | 2026-06-24 |
+| 4.0.11 | 2026-06-24 |
+| 4.0.10 | 2026-06-19 |
+| 4.0.9 | 2026-06-13 |
+| 4.0.8 | 2026-06-12 |
+| 4.0.7 | 2026-06-11 |
+| 4.0.6 | 2026-06-08 |
+| 4.0.5 | 2026-05-30 |
+| 4.0.4 | 2026-05-30 |
+| 4.0.3 | 2026-05-27 |
+| 4.0.2 | 2026-05-26 |
+| 4.0.0 | 2026-05-12 |
+| 3.1.0 | 2026-05-07 |
 
-### New error class
+Versions 3.0.0, 3.0.0-rc.1 and 4.0.1 were never published. 3.1.0 is the first 3.x release on npm.
 
-- `TransportError` (in `@kynesyslabs/demosdk/websdk`) carrying `attempts` and `cause`.
+## Earlier releases
 
----
+Releases 2.10.0 (2026-02-10) to 2.12.2 (2026-05-06) and older are on npm, but their APIs differ from 4.x and these docs do not cover them. Upgrade to 4.0.34 with the steps above.
 
-## v2.12.0
+## Related pages
 
-_May 1, 2026_
-
-Adds the foundational denomination utilities that v3.0.0 builds on, plus storage-program test cleanup.
-
-- New `denomination` module with DEM/OS conversion utilities (consumed publicly starting in v3.0.0).
-- Updated storage program test names for clarity.
-
----
-
-## v2.11.6
-
-_April 20, 2026_
-
-- Add `sign` and `read` methods to `demos.storagePrograms` for streamlined storage-program transaction construction.
-
----
-
-## v2.11.5
-
-_March 26, 2026_
-
-L2PS messaging client and protocol types (PR #82, `feat/l2ps-messaging-types`).
-
-- New `L2PS` class exported from `@kynesyslabs/demosdk/l2ps`.
-  - Factory: `L2PS.create(privateKey?, iv?)`.
-  - Registry: `getInstance`, `getInstances`, `hasInstance`, `removeInstance`.
-- Instance methods:
-  - `encryptTx(tx, senderIdentity?)` — wraps a transaction in `L2PSEncryptedPayload`. The wrapped tx type becomes `l2psEncryptedTx`.
-  - `decryptTx(encryptedTx)` — recovers the inner transaction.
-
----
-
-## v2.11.4
-
-_March 16, 2026_
-
-- `fix(abstraction)`: export `IdentityAttestationPayload` and `IdentityCommitmentPayload` from the `/abstraction` barrel.
-
----
-
-## v2.11.3
-
-_March 16, 2026_
-
-Multi-instance crypto isolation.
-
-- Per-`Demos`-instance `_cryptoInstanceId` (UUID) — fixes identity bleed across multiple `Demos` instances in the same process. Previously the encryption singleton could leak state between independently-constructed clients.
-- Additional small bugfixes around the encryption singleton.
-
----
-
-## v2.11.2
-
-_March 4, 2026_
-
-Human Passport identity integration (PR #73). See [Human Passport identity](/sdk/web2/identities/human-passport).
-
-- `Identities.getHumanPassportScore(demos, address)`
-- `Identities.getHumanPassportIdentities(demos, demosAddress)`
-- `Identities.addHumanPassportIdentity(demos, payload)` — supports `api` and `onchain` verification methods. Default score threshold is 20. Throws if `verificationMethod === "onchain"` and `chainId == null`.
-- `Identities.removeHumanPassportIdentity(demos, address)`
-
----
-
-## v2.11.1
-
-_March 3, 2026_
-
-Ethos identity integration (PR #74). See [Ethos identity](/sdk/web2/identities/ethos).
-
-- `Identities.getEthosScore(demos, walletAddress)`
-- `Identities.getEthosIdentities(demos, address?)`
-- `Identities.addEthosIdentity(demos, payload)` — EVM-only with payload validation.
-- `Identities.removeEthosIdentity(demos, payload)`
-
----
-
-## v2.11.0
-
-_February 22, 2026_
-
-Foundational housekeeping release ahead of the identity wave (Ethos, Human Passport, L2PS messaging) that lands across v2.11.1–v2.11.5.
-
-- Initial token structure scaffolding.
-- Solana `contract_write` test cleanup.
-- Jest tsconfig fixes.
-
----
-
-## v2.10.2
-
-_February 13, 2026_
-
-- Update `addWeb2IdentityViaTLSN` method (PR #77). Generic Web2 identity assignment via TLSNotary, exposed as `addWeb2IdentityViaTLSN(context, url, proof, demos)` and `removeWeb2IdentityViaTLSN(context, demos)`.
-
----
-
-## v2.10.1
-
-_February 12, 2026_
-
-- `refactor`: change `node-forge` import from namespace to default to fix L2PS imports under stricter bundler resolution (PR #76).
-
----
-
-## v2.10.0
-
-_February 10, 2026_
-
-Identity-via-TLSNotary suite (PR #75). Adds add/remove methods for several identity providers attested via TLSNotary proofs.
-
-- `addGithubIdentityViaTLSN` / `removeGithubIdentityViaTLSN`
-- `addDiscordIdentityViaTLSN` / `removeDiscordIdentityViaTLSN`
-- `addTelegramIdentityViaTLSN` / `removeTelegramIdentityViaTLSN`
-- Nomis identity helpers: `getNomisScore`, `addNomisIdentity`, `removeNomisIdentity`. See [Nomis identity](/sdk/web2/identities/nomis).
-- TRON multichain support (PR #56). See [TRON](/sdk/cross-chain/tron).
-
----
-
-## December 2024 Updates
-
-_December 2024_
-
-### New Chain Support
-
-Several new blockchain networks have been added to the cross-chain SDK:
-
-#### NEAR Protocol
-Full support for NEAR blockchain including:
-- Token transfers with `preparePay` and `preparePays`
-- Account creation and deletion
-- Message signing and verification
-- See [NEAR documentation](/sdk/cross-chain/near) for details
-
-#### Cosmos Hub (ATOM)
-IBC-compatible Cosmos Hub support:
-- Native ATOM transfers via IBC SDK
-- Uses existing IBC infrastructure with Cosmos-specific configuration
-- Testnet: `rpc.provider-sentry-01.ics-testnet.polypore.xyz`
-- Mainnet: `cosmos-rpc.publicnode.com`
-
-#### Bitcoin (BTC)
-SegWit (P2WPKH) Bitcoin support:
-- Native BTC transfers
-- UTXO management and balance checking
-- See [BTC documentation](/sdk/cross-chain/btc) for details
-
-#### Polygon (Amoy Testnet)
-EVM-compatible Polygon support:
-- Polygon Amoy testnet for development
-- Polygon mainnet support
-- Chain ID: 137 (mainnet), 80002 (Amoy)
-
-#### XRP Ledger Send Functionality
-Enhanced XRPL support with full send capabilities:
-- Token transfers via `preparePay`
-- Multiple transfer support via `preparePays`
-- See [XRPL documentation](/sdk/cross-chain/xrpl) for details
-
-### Identity Verification Updates
-
-#### GitHub OAuth Flow
-New OAuth-based identity verification for GitHub:
-- Seamless one-click authentication
-- Node-signed attestations with 5-minute validity
-- Complementary to existing gist-based verification
-- See [GitHub identity documentation](/sdk/web2/identities/github) for details
-
-#### Discord Identity Support
-Full Discord identity verification:
-- Message-based proof verification
-- Support for all Discord domains (standard, PTB, Canary, legacy)
-- See [Discord identity documentation](/sdk/web2/identities/discord) for details
-
-### Infrastructure Improvements
-
-- Improved error handling in multichain executors
-- Enhanced logging with log rotation support
-- Node diagnostic tooling (`node-doctor`)
-
----
-
-## The HTTP Rewrite
-
-_August 20th, 2024_
-
-The SDK with the HTTP rewrite of the `demos` object is published at [@kynesyslabs/demosdk-http](https://www.npmjs.com/package/@kynesyslabs/demosdk-http) on NPM.
-
-```ts
-import { demos } from "@kynesyslabs/demosdk-http/websdk"
-```
-
-### Connecting to a node
-
-To connect to a node, use the `connect` method.
-
-```ts
-const rpc_url = "http://localhost:53550"
-
-await demos.connect(rpc_url)
-assert(demos.connected === true)
-```
-
-This will ping the rpc and return a `true` if the rpc is found, or throw an error. Once connected, you can now make unauthenticated requests (node calls).
-
-```ts
-const lastBlockHash = await demos.getLastBlockHash()
-```
-
-### Connecting a wallet
-
-To make authenticated calls to the node (eg. confirming or broadcasting transactions), you need to connect a keypair to the demos object.
-
-```ts
-const identity = demos.DemosWebAuth.getInstance()
-await identity.create()
-
-const pubKey = await demos.connectWallet(identity.keypair.privateKey)
-assert(demos.walletConnected === true)
-```
-
-You can also connect a wallet using a mnemonic.
-
-```ts
-const mnemonic = "property gym walk decorate laundry grab cabin outer artist nest castle vote"
-
-const pubKey = await demos.connectWallet(mnemonic, {
-    isSeed: true,
-})
-```
-
-Or if you have a bip39 seed.
-
-```ts
-const mnemonic = "property gym walk decorate laundry grab cabin outer artist nest castle vote"
-const seed = bip39.mnemonicToSeedSync(mnemonic)
-
-const pubKey = await demos.connectWallet(seed, {
-    isSeed: true,
-})
-```
-
-<Info>
-The process of converting a mnemonic to a keypair is defined at `Cryptography.newFromSeed` (in `@/encryption/Cryptography.ts`).
-</Info>
-
-<Info>
-You can get the address of the connected wallet using the `demos.getAddress()` method.
-</Info>
-
-With the wallet connected, you can now send authenticated requests to the node.
-
-```ts
-const validityData = await demos.confirm(tx)
-```
-
-### Resetting the demos object
-
-Once you're done, you can reset the demos object.
-
-```ts
-demos.disconnect()
-```
-
-<Warning>
-Calling `demos.disconnect` won't log out the `DemosWebAuth` instance. You need to call `identity.logout()` to reset that.
-</Warning>
-
-
-
-## Decoupling DemosWebAuth from the websdk
-
-_August 30th, 2024_
-
-We've decoupled the `DemosWebAuth` from the helper methods and objects in the websdk. That simply means that you'll now need to pass the keypair to the methods that need it, instead of them reference the global `DemosWebAuth` instance.
-
-Here's a list of affected methods:
-
-#### 1. DemosTransactions.sign
-
-This method was previously using the global `DemosWebAuth` instance to sign transactions. Now you need to pass the keypair to the method.
-
-```ts
-// from:
-DemosTransactions.sign(raw_tx: Transaction)
-
-// to:
-DemosTransactions.sign(raw_tx: Transaction, keypair: IKeyPair)
-```
-
-<Info>
-You can use the keypair connected to the demos object with `DemosTransactions.sign` you can call `demos.tx.sign(tx)` instead.
-</Info>
-
-#### 2. prepareWeb2Payload
-
-The `prepareWeb2Payload` method now requires payload parameters and a keypair for signing the `Transaction`.
-
-```ts
-// from:
-prepareWeb2Payload(
-    action = "GET",
-    url = "https://icanhazip.com",
-    ...
-)
-
-// to:
-prepareWeb2Payload(
-    params: IPrepareWeb2PayloadParams = {
-        action: "GET",
-        url: "https://icanhazip.com",
-        ...
-    },
-    keypair: IKeyPair,
-)
-```
-
-<Info>
-To use the keypair connected to the demos object with `prepareWeb2Payload`, you can call `demos.web2.preparePayload(params)` instead.
-</Info>
-
-#### 3. prepareXMPayload
-
-The `prepareXMPayload` method now requires a `XMScript` and a keypair for signing the `Transaction`.
-
-```ts
-// from:
-prepareXMPayload(xm_payload: XMScript)
-
-// to:
-prepareXMPayload(xm_payload: XMScript, keypair: IKeyPair)
-```
-
-<Info>
-To use the keypair connected to the demos object with `prepareXMPayload`, you can call `demos.xm.preparePayload(xm_payload)` instead.
-</Info>
-
-#### 4. Wallet.transfer
-
-```ts
-// from:
-Wallet.transfer(to: Address, amount: number)
-
-// to:
-Wallet.transfer(to: Address, amount: number, keypair: IKeyPair)
-```
+- [Install and connect](/sdk/getting-started)
+- [SDK errors](/sdk/errors)
+- [Fees and units](/concepts/fees-and-units)
+- [Network rules](/protocol/network-rules)

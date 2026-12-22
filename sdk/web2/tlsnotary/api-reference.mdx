@@ -1,376 +1,394 @@
 ---
-title: "TLSNotary API Reference"
-description: "API reference for TLSNotary cryptographic attestation in the Demos SDK"
+title: "TLSNotary API"
+description: "Reference for the TLSNotary module of the Demos SDK: TLSNotaryService, TLSNotary, charges, limits, reveal rules and errors."
 icon: "code"
 ---
 
-# TLSNotary API Reference
+Written from `@kynesyslabs/demosdk` 4.0.34 (`@kynesyslabs/demosdk/tlsnotary`) and the Demos node at `v1.0.0-rc.33`.
 
-## TLSNotaryService Class
+## Requirements
 
-The `TLSNotaryService` class manages attestation tokens and proof storage. It provides methods for both direct execution and wallet-confirmation flows.
+- **A browser.** Attestation runs the TLSNotary prover in a Web Worker with WebAssembly. `TLSNotary.initialize()` throws in Node.js. The page must be served with `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` (see [Webpack helpers](#webpack-helpers)).
+- **A connected, funded wallet.** `new TLSNotaryService(demos)` needs `demos.connect(...)` and `demos.connectWallet(...)` first. Every attestation pays for a `tlsn_request`, and every store pays for a `tlsn_store`.
+- **A validator with TLSNotary**, reached through the RPC you connect to. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- **On mainnet, an SDK build that pins the mainnet notary.** On chain id `8587492` the SDK uses only the notary URL and keys pinned in the SDK. In 4.0.34 they are placeholders, so `createTLSNotary` throws `This SDK build has no mainnet TLSNotary notary pinned yet (placeholders in tlsnotary/network.ts). Use a release that pins the notary from the key ceremony.` It throws before any transaction is sent. On other networks the SDK uses the notary URL and key that the node reports in `tlsnotary.getInfo`.
 
-```typescript
-import { TLSNotaryService } from '@kynesyslabs/demosdk/tlsnotary';
+## Flow
 
-const service = new TLSNotaryService(demos);
-```
+1. `createTLSNotary({ targetUrl, purpose })` sends a `tlsn_request`, waits until it is in a block, opens a proxy session, and returns a `TLSNotary` instance bound to your account and that request.
+2. `tlsn.attest({ url })` notarises one HTTPS request and returns the presentation.
+3. `storeProof(tokenId, JSON.stringify(presentation), { storage: "onchain" })` sends a `tlsn_store`. It must be in a block within 3600 s of the attestation.
 
-### Methods
+For an identity link, step 3 is a link through the identity API instead; see [Link GitHub, Discord and X accounts](/sdk/identities/web2-accounts).
 
-#### requestAttestation()
+## Charges
 
-Requests an attestation token for a target URL. Burns 1 DEM and returns a proxy URL.
+Your account pays these amounts in testnet DEM. The SDK signs them into the transaction.
 
-```typescript
-const { proxyUrl, tokenId, expiresAt } = await service.requestAttestation({
-    targetUrl: 'https://api.example.com/data'
-});
-```
+| Transaction | Amount | Plus |
+|---|---|---|
+| `tlsn_request` | 1 DEM | the transaction fee |
+| `tlsn_store` | 1 DEM + 1 DEM per started 1024 characters of the proof string: `1 + ceil(proof.length / 1024)` | the transaction fee |
 
-#### requestAttestationWithConfirmation()
+- The store amount is measured on the string you pass to `storeProof`, which is `JSON.stringify(presentation)`. The presentation data is hex inside it, so the string is about twice the presentation's size in bytes, plus its JSON envelope.
+- On mainnet (forks `gasFeeSeparation` and `feeBinding`, from block 0) the node splits these amounts between burn and treasury in the same proportions as the network fee. See [Fees and units](/concepts/fees-and-units) for the transaction fee and how network fees are split.
+- Once the request succeeds on chain, you have paid 1 DEM and the transaction fee. If `attest()` rejects the reveal ranges before notarisation, there is no store charge.
 
-Same as `requestAttestation()` but allows user confirmation before broadcasting. **Recommended for wallet extension apps.**
+Quote a store before you send it:
 
-```typescript
-const response = await service.requestAttestationWithConfirmation(
-    { targetUrl: 'https://api.example.com/data' },
-    {
-        onConfirm: async (details) => {
-            // Show transaction to user for approval
-            // details.txHash, details.amount, details.description
-            return await showUserConfirmDialog(details);
-        }
+```js
+import { denomination } from "@kynesyslabs/demosdk"
+import { calculateStorageFee, presentationByteLength } from "@kynesyslabs/demosdk/tlsnotary"
+
+export function storeQuote(proof) {
+    const feeOs = calculateStorageFee(Math.ceil(proof.length / 1024))
+    return {
+        feeOs,
+        feeDem: denomination.osToDem(feeOs),
+        presentationBytes: presentationByteLength(proof),
     }
-);
-```
-
-#### createTLSNotary()
-
-Convenience method that handles the full setup: request token → get proxy → create TLSNotary instance → initialize WASM.
-
-```typescript
-const { tlsn, tokenId, proxyUrl } = await service.createTLSNotary({
-    targetUrl: 'https://api.example.com/data'
-});
-
-// Ready to attest immediately!
-const result = await tlsn.attest({ url: 'https://api.example.com/data' });
-```
-
-#### createTLSNotaryWithConfirmation()
-
-Same as `createTLSNotary()` but with user confirmation. **Recommended for wallet extension apps.**
-
-```typescript
-const { tlsn, tokenId } = await service.createTLSNotaryWithConfirmation(
-    { targetUrl: 'https://api.example.com/data' },
-    {
-        onConfirm: async (details) => {
-            return await showUserConfirmDialog(details);
-        }
-    }
-);
-```
-
-#### storeProof()
-
-Stores an attestation proof on-chain or IPFS.
-
-```typescript
-const { txHash, storageFee } = await service.storeProof(
-    tokenId,
-    JSON.stringify(presentation),
-    { storage: 'onchain' } // or 'ipfs'
-);
-```
-
-#### storeProofWithConfirmation()
-
-Same as `storeProof()` but with user confirmation. **Recommended for wallet extension apps.**
-
-```typescript
-const { txHash, storageFee } = await service.storeProofWithConfirmation(
-    tokenId,
-    JSON.stringify(presentation),
-    { storage: 'onchain' },
-    {
-        onConfirm: async (details) => {
-            return await showUserConfirmDialog(details);
-        }
-    }
-);
-```
-
-#### calculateStorageFee()
-
-Calculate the fee for storing a proof.
-
-```typescript
-// Returns a bigint in OS (smallest units): 6 DEM for a 5KB proof (1 base + 1 per KB).
-// Convert for display with denomination.osToDem(fee).
-const fee = service.calculateStorageFee(5);
-```
-
-### Response Types
-
-#### AttestationTokenResponse
-
-```typescript
-interface AttestationTokenResponse {
-    proxyUrl: string;      // WebSocket proxy URL for attestation
-    tokenId: string;       // Unique token ID
-    expiresAt: number;     // Unix timestamp when token expires
-    retriesLeft: number;   // Number of retry attempts remaining
-    txHash: string;        // Transaction hash of the attestation request
 }
 ```
 
-#### StoreProofResponse
+For a 10 038-character proof string that holds a 5000-byte presentation, this returns `{ feeOs: 11000000000n, feeDem: '11.0', presentationBytes: 5000 }`.
 
-```typescript
-interface StoreProofResponse {
-    txHash: string;          // Transaction hash
-    storageFee: bigint;      // Total fee burned, as a bigint in OS (smallest units)
-    broadcastStatus: number; // HTTP status (200 = success)
-    broadcastMessage?: string;
-}
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19.
+
+## Limits
+
+| Limit | Value | Where it applies |
+|---|---|---|
+| Store deadline | 3600 s after the attestation, at the time of the block the store lands in | node, `tlsnVerified` (`freshnessWindowSec`, mainnet genesis) |
+| Attested time ahead of block time | at most 60 s | node, `tlsnVerified` (`futureSkewSec`) |
+| Request token life | 500 blocks after the `tlsn_request` block | node |
+| Presentation size | 65536 bytes (decoded presentation data) | node, `tlsnVerified` (`maxPresentationBytes`); the SDK checks it before signing a store |
+| Presentation checks per block | 8, for `tlsn_store` and TLSNotary identity links together | node, fork `tlsnProofBudget` (block 0 on mainnet) |
+| Proxy session lifetime | 5 min after it is granted | each node |
+| Proxy session idle time | 60 s without traffic | each node |
+| Connections per proxy session | 1; the session ends when it closes | each node |
+| Sessions per request token | 3 on a node, one live at a time | each node |
+| Live sessions | 2 per account, 4 per IP address | each node |
+| `requestTLSNproxy` calls | 6 per minute per account, 20 per minute per IP address | each node |
+| Target port | 443 only, unless the node operator sets `TLSNOTARY_ALLOWED_PORTS` | each node |
+| Target address | Public addresses only by default. The development setting `TLSNOTARY_ALLOW_PRIVATE_TARGETS=true` is refused with `PROD=true`. | each node |
+
+On mainnet, the block builder gives stores priority over identity links while preserving each sender’s nonce order. Under `tlsnRefusalAccounting` (from block 0), it leaves a store in the pool for a later block if the block cannot grant it a presentation check.
+
+Check the transaction status before resubmitting. A pending store still needs to land within the 3600 s deadline. A store included as failed uses a nonce and pays the transaction fee.
+
+## TLSNotaryService
+
+```js
+import { TLSNotaryService } from "@kynesyslabs/demosdk/tlsnotary"
 ```
 
-#### TransactionDetails (for confirmation callbacks)
+### constructor
 
-```typescript
-interface TransactionDetails {
-    transaction: any;      // The signed transaction object
-    txHash: string;        // Transaction hash
-    amount: bigint;        // Amount being burned, as a bigint in OS (smallest units)
-    description: string;   // Human-readable description
-    targetUrl?: string;    // For attestation requests
-    tokenId?: string;      // For store transactions
-}
-```
+`new TLSNotaryService(demos)`
 
-### Native Transaction Types
+- `demos`: a `Demos` instance from `@kynesyslabs/demosdk/websdk`.
+- Throws `Demos instance must be connected to a node` or `Wallet must be connected to use TLSNotaryService`.
 
-TLSNotary uses two native transaction types:
+### createTLSNotary
 
-#### tlsn_request
+`createTLSNotary(options, onStatus?)` → `Promise<{ tlsn, tokenId, proxyUrl, expiresAt, requestTxHash }>`
 
-Requests a TLSNotary attestation. Creates an access token for the proxy.
+- `options`: [`RequestAttestationOptions`](#requestattestationoptions).
+- `onStatus(message)`: optional progress callback.
+- Resolves the notary first; on mainnet with 4.0.34 it throws there, before paying. Then it sends the `tlsn_request` (1 DEM), waits for inclusion, opens a proxy session, and returns an initialised `TLSNotary` that trusts only the resolved notary keys and adds the `X-Demos-Bind` header for `options.purpose` (default `"store"`).
+- `tokenId`: the id to pass to `storeProof`. `requestTxHash`: hash of the `tlsn_request`.
 
-```typescript
-// SDK handles this internally
-const tx = await demos.createTransaction({
-    type: "native",
-    data: ["native", {
-        nativeOperation: "tlsn_request",
-        args: [targetUrl]
-    }]
+```js
+const { tlsn, tokenId } = await service.createTLSNotary({
+    targetUrl: "https://api.github.com/users/octocat",
+    purpose: "store",
 })
 ```
 
-**Cost**: 1 DEM (burned as fee)
+### createTLSNotaryWithConfirmation
 
-#### tlsn_store
+`createTLSNotaryWithConfirmation(options, { onConfirm }, onStatus?)` → same as `createTLSNotary`.
 
-Stores the proof on-chain after notarization completes.
+- The SDK builds and signs the `tlsn_request` with the connected wallet, then calls `onConfirm(details)` with [`TransactionDetails`](#transactiondetails).
+- `onConfirm` returns `true` to send or `false` to cancel. It does not sign anything.
+- On `false` it throws `Transaction rejected by user`; nothing is sent.
 
-```typescript
-// SDK handles this internally
-const tx = await demos.createTransaction({
-    type: "native",
-    data: ["native", {
-        nativeOperation: "tlsn_store",
-        args: [proofId, proofData]
-    }]
-})
+### requestAttestation
+
+`requestAttestation(options)` → `Promise<AttestationTokenResponse>`
+
+Sends the `tlsn_request`, waits for inclusion and opens a proxy session, without creating a `TLSNotary` instance. Pass `proxyUrl` as `websocketProxyUrl` to your own `TLSNotary`.
+
+`AttestationTokenResponse`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `proxyUrl` | `string` | WebSocket URL of the proxy session. It ends in the session's secret id: use it as returned and do not share it. |
+| `tokenId` | `string` | Id for `storeProof`. |
+| `expiresAt` | `number` | Client time in ms when the session ends. |
+| `retriesLeft` | `number` | Sessions the token can still open on that node. |
+| `txHash` | `string` | Hash of the `tlsn_request`. |
+| `owner` | `string` | Your address, `0x` + 64 hex. |
+
+The proxy call (`requestTLSNproxy`) is signed by the SDK over its exact body with your wallet and names the node. A node opens a session only for the account that sent the `tlsn_request`.
+
+### requestAttestationWithConfirmation
+
+`requestAttestationWithConfirmation(options, { onConfirm })` → `Promise<AttestationTokenResponse>`. Same confirmation rules as `createTLSNotaryWithConfirmation`.
+
+### storeProof
+
+`storeProof(tokenId, proof, options)` → `Promise<StoreProofResponse>`
+
+- `tokenId`: from `createTLSNotary` or `requestAttestation`.
+- `proof`: `JSON.stringify(presentation)`.
+- `options`: [`StoreProofOptions`](#storeproofoptions).
+- Before signing it refuses anything but on-chain storage and a presentation over the size limit.
+- Returns after the node accepts the transaction. It does not wait for the block.
+
+`StoreProofResponse`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `txHash` | `string` | Hash of the `tlsn_store`. |
+| `storageFee` | `bigint` | Amount in OS. Use `denomination.osToDem(storageFee)` to show DEM. |
+| `broadcastStatus` | `number` | `200` when accepted. |
+| `broadcastMessage` | `string` | The node's message. |
+
+### storeProofWithConfirmation
+
+`storeProofWithConfirmation(tokenId, proof, options, { onConfirm })` → `Promise<StoreProofResponse>`. Same confirmation rules as `createTLSNotaryWithConfirmation`. The 3600 s deadline keeps running while the dialog is open.
+
+### calculateStorageFee
+
+`calculateStorageFee(proofSizeKB)` → `bigint` in OS: `(1 + ceil(proofSizeKB)) × 1 000 000 000`. Throws for a negative or non-finite size. Also exported as a standalone function.
+
+### getToken and getTokenByTxHash
+
+Token lookup returns the node's answer, or `null` when the node reports no token.
+
+- The node's answer has a `token` field; read `result.token`.
+- `status` is `pending`, `stored`, `completed` (used by an identity link), `expired` or `exhausted` (no sessions left on that node).
+
+### RequestAttestationOptions
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `targetUrl` | `string` | required | HTTPS URL to attest. Its host must be the host you attest. |
+| `purpose` | `"store"` \| `"github"` \| `"discord"` \| `"twitter"` \| `"telegram"` | `"store"` | Written into `X-Demos-Bind`. See [Purpose and X-Demos-Bind](#purpose-and-x-demos-bind). |
+| `nonce` | `number` | from the node | Nonce for the `tlsn_request`. |
+| `inclusionTimeoutMs` | `number` | `60000` | How long to wait for the request to be in a block. |
+| `pollIntervalMs` | `number` | `1000` | Delay between inclusion checks. |
+
+### StoreProofOptions
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `storage` | `"onchain"` | `"onchain"` | The only accepted value. |
+| `nonce` | `number` | from the node | Nonce for the `tlsn_store`. |
+| `maxPresentationBytes` | `number` | node's `tlsnotary.getInfo` value, else 65536 | Size limit checked before signing. |
+
+### TransactionDetails
+
+| Field | Type | Meaning |
+|---|---|---|
+| `transaction` | object | The signed transaction. |
+| `txHash` | `string` | Its hash. |
+| `amount` | `bigint` | Amount in OS: 1 DEM for a request, the store amount for a store. |
+| `description` | `string` | For example `TLSNotary attestation request (1 DEM network fee)`. |
+| `targetUrl` | `string` | Request only. |
+| `tokenId` | `string` | Store only. |
+
+## TLSNotary
+
+```js
+import { TLSNotary } from "@kynesyslabs/demosdk/tlsnotary"
 ```
 
-**Cost**: 1 DEM base + 1 DEM per KB (burned as storage fee)
+`createTLSNotary` returns a configured instance. Build one yourself only to verify presentations or to use a `proxyUrl` from `requestAttestation`.
 
-### Cost Structure
+### TLSNotaryConfig
 
-| Operation | Base Cost | Variable Cost | Notes |
-|-----------|-----------|---------------|-------|
-| `tlsn_request` | 1 DEM | - | Initial request fee |
-| `tlsn_store` | 1 DEM | +1 DEM/KB | Storage fee based on proof size |
-| Gas | Standard | - | Network transaction gas |
+| Field | Meaning |
+|---|---|
+| `notaryUrl` | Notary URL. `ws://` and `wss://` are turned into `http://` and `https://`. |
+| `websocketProxyUrl` | Proxy session URL from `requestAttestation`, used as returned. |
+| `trustedNotaryKeys` | Keys a presentation may be signed by. |
+| `notaryPublicKey` | One more trusted key. |
+| `binding` | `{ purpose, sender, requestTxHash }`: adds `X-Demos-Bind`. Set by `createTLSNotary`. |
+| `loggingLevel` | `"Debug"`, `"Info"` (default), `"Warn"` or `"Error"`. |
+| `rpcUrl` | Deprecated and ignored. Use `createTLSNotary`, or pass `proxyUrl` as `websocketProxyUrl`. |
 
-**Example costs:**
-- Small proof (1KB): 1 + 1 + 1 = 3 DEM + gas
-- Medium proof (5KB): 1 + 1 + 5 = 7 DEM + gas
-- Large proof (20KB): 1 + 1 + 20 = 22 DEM + gas
+### initialize
 
-### Error Codes
+`initialize()` → `Promise<void>`. Starts the Web Worker and the WebAssembly. Throws `TLSNotary initialization requires a browser or Web Worker runtime.` where `Worker` is not defined.
 
-| Code | Description | Resolution |
-|------|-------------|------------|
-| `TLSN_INVALID_URL` | URL is not accessible or malformed | Verify URL format and accessibility |
-| `TLSN_TIMEOUT` | Notarization timed out | Retry or check target server |
-| `TLSN_INSUFFICIENT_BALANCE` | Not enough DEM for fees | Top up DEM balance |
-| `TLSN_PROOF_TOO_LARGE` | Proof exceeds maximum size | Reduce response size or use redactions |
-| `TLSN_TOKEN_EXPIRED` | Access token expired | Request will auto-retry |
-| `TLSN_PROXY_UNAVAILABLE` | No proxy available for domain | Wait and retry |
+### attest
 
-## TLSNotary Class
+`attest(request, commit?, onStatus?)` → `Promise<{ presentation, verification }>`
 
-The `TLSNotary` class performs the actual WASM-based attestation. Use it after getting a proxy URL from `TLSNotaryService`.
+`request` (`AttestRequest`):
 
-```typescript
-import { TLSNotary } from '@kynesyslabs/demosdk/tlsnotary';
+| Field | Default | Meaning |
+|---|---|---|
+| `url` | required | HTTPS URL. |
+| `method` | `"GET"` | `GET`, `POST`, `PUT`, `DELETE` or `PATCH`. |
+| `headers` | `{ Accept: "application/json" }` | Request headers. The SDK replaces any `Connection` header with `Connection: close`. On a bound instance it also replaces `X-Demos-Bind`. |
+| `body` | none | Request body. Never revealed by the default rules. |
+| `maxSentData` | `16384` | Bytes the prover may send. |
+| `maxRecvData` | `16384` | Bytes the prover may receive. |
+| `revealResponseBody` | `true` | `false` hides the response body. |
 
-const tlsn = new TLSNotary({
-    notaryUrl: 'http://notary.example.com:7047',
-    websocketProxyUrl: proxyUrl, // From TLSNotaryService
-});
+- `commit`: optional `{ sent: Range[], recv: Range[] }` with `{ start, end }` byte offsets into the transcript. See [Reveal rules](#reveal-rules).
+- `presentation`: the proof (`{ version, data, meta }`, `data` in hex).
+- `verification`: `{ time, serverName, sent, recv, notaryKey, verifyingKey }`. `attest` already verified the presentation against the trusted keys.
 
-await tlsn.initialize(); // Load WASM
+### attestQuick
 
-const result = await tlsn.attest({
-    url: 'https://api.example.com/data',
-    method: 'GET',
-    headers: { 'Accept': 'application/json' },
-});
+`attestQuick({ ...request, commit?, onStatus? })`: the same as `attest` with one options object.
+
+### getTranscript
+
+`getTranscript(request)` → `Promise<{ sent: number[], recv: number[] }>`. Sends the request through the instance's proxy session and returns the raw transcript bytes, without notarising.
+
+A proxy session serves one connection, so an instance that called `getTranscript` cannot then `attest` through the same session. Use a separate request for inspection.
+
+### verify
+
+`verify(presentation)` → `Promise<VerificationResult>`
+
+- Checks the presentation and that its signer is one of `trustedNotaryKeys` or `notaryPublicKey`. With neither set, it reads the key from `notaryUrl`, and throws when it cannot.
+- Throws `NotaryKeyMismatchError` (exported from `@kynesyslabs/demosdk/tlsnotary`) when the signer is not trusted. Use `instanceof` to tell it apart from a malformed proof.
+- Verify only with this method and the keys of the network. `resolveNotary(demos)` returns them.
+
+### destroy, isInitialized, getConfig, updateConfig
+
+`destroy()` ends the worker. `isInitialized()` returns a boolean. `getConfig()` returns a copy of the config. `updateConfig(partial)` changes it for the next attestation.
+
+## Reveal rules
+
+Without `commit`, `attest` reveals:
+
+- **Sent**: the request line, `Host` and `X-Demos-Bind` in full; `Accept`, `Accept-Encoding`, `Connection`, `Content-Length`, `Content-Type` and `User-Agent` in full; every other header by name only; `Authorization`, `Proxy-Authorization` and `Cookie` always by name only. The request body stays hidden.
+- **Received**: the status line and headers of every response (`Set-Cookie` by name only), and the body unless `revealResponseBody` is `false`.
+
+With `commit`:
+
+- Ranges are byte offsets into the raw transcript, not into the response body. The first received bytes are the status line and headers.
+- The SDK adds the request line, `Host` and `X-Demos-Bind` to `sent`.
+- A range over the value of `Authorization`, `Proxy-Authorization`, `Cookie` or `Set-Cookie` throws, for example `TLSNotary reveal ranges expose the value of the authorization request header; reveal its name only`.
+- A range past the end of the transcript throws `TLSNotary <side> range {...} is outside the <n>-byte transcript`.
+- Header order can differ between runs, so offsets taken from one run may not fit the next.
+
+On mainnet, a store or identity link must show one HTTP exchange (fork `txShapeBinding`). Reveal the header names and line endings, including the blank line at the end of each header section. Do not hide whole header lines. In response headers, only the `Set-Cookie` value can be hidden. The node refuses a presentation that reveals a credential header value.
+
+If you hide a response header value, reveal the full request headers or show the first `Connection: close` line in full before any hidden request bytes. The value must be `close` alone. Otherwise, a response with a body must reveal `Content-Length` before the hidden value. That length must exceed the number of hidden response header bytes and match the body length. This exception does not apply to a `HEAD` response, an interim response, 204 or 304.
+
+The SDK checks the actual header order and ranges before notarisation. If it reports that a response header value is hidden while the request hides a value before `Connection: close`, use a fresh session. Keep credential values hidden.
+
+Revealed data is public: the `tlsn_store` transaction carries the presentation, and the node keeps the proof in its TLSNotary record. The state hash includes the stored proof’s SHA-256 digest.
+
+## Purpose and X-Demos-Bind
+
+Every request made by an instance from `createTLSNotary` carries:
+
+```text
+X-Demos-Bind: demos-tlsn:v1:<purpose>:<sender 0x + 64 hex>:<tlsn_request hash, 64 hex>
 ```
 
-### attest() Signature
+- `purpose` is `store` or an identity context: `github`, `discord`, `twitter`, `telegram`. Any other value throws `TLSNotary bind purpose must be one of github, discord, telegram, twitter, store, got "<value>"`.
+- The header is always revealed in full.
+- A proof is bound to one sender, one `tlsn_request` and one purpose. The node refuses a store whose header names another purpose, another account or another request, and stores each attestation once.
+- For an identity link, pass the context as `purpose`. A proof made with the default `"store"` cannot be linked.
 
-```typescript
-attest(
-    request: AttestRequest,
-    commit?: CommitRanges,
-    onStatus?: StatusCallback,
-): Promise<AttestResult>
+## Network helpers
+
+| Export | Value or behaviour |
+|---|---|
+| `resolveNotary(demos)` | `{ notaryUrl, trustedNotaryKeys, maxPresentationBytes, pinned }` for the connected network; throws as described in [Requirements](#requirements). |
+| `TLSN_MAINNET_CHAIN_ID` | `8587492` |
+| `TLSN_MAINNET_NOTARY_URL`, `TLSN_MAINNET_NOTARY_KEYS` | Placeholders in 4.0.34: `isTlsnPlaceholder(value)` takes a string and returns `true` for the URL and for the `hex` of each key. |
+| `TLSN_DEFAULT_MAX_PRESENTATION_BYTES` | `65536` |
+| `TLSN_ATTESTATION_MAX_AGE_SECONDS` | `3600` |
+| `isTlsnVerifiedActive(info)` | Whether fork `tlsnVerified` is active, from `demos.getNetworkInfo()`. |
+| `presentationByteLength(proof)` | Size the node measures: the decoded `data` bytes of a presentation JSON string. |
+| `TLSN_BIND_HEADER` | `"X-Demos-Bind"` |
+| `computeRevealRanges`, `enforceRevealPolicy` | The reveal rules above, on transcript bytes. |
+
+## Webpack helpers
+
+```js
+import {
+    getTlsnWebpackConfig,
+    mergeTlsnWebpackConfig,
+    getCrossOriginHeaders,
+    getTlsnDevServerConfig,
+    getTlsnWasmPath,
+} from "@kynesyslabs/demosdk/tlsnotary/webpack"
 ```
 
-The `commit` ranges and `onStatus` callback are passed as separate positional arguments, not as fields of the `request` object.
+- `getTlsnWebpackConfig({ wasmOutputPath = "tlsn-wasm" })`: copy plugin for the WebAssembly files, browser fallbacks for Node.js modules, `experiments.asyncWebAssembly: true`. Needs `copy-webpack-plugin` installed; without it, it warns and returns no plugin.
+- `mergeTlsnWebpackConfig(config, options)`: the same, merged into your config.
+- `getCrossOriginHeaders()`: `{ "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" }`.
+- `getTlsnDevServerConfig(port = 8080)`: dev server settings with those headers.
+- `getTlsnWasmPath()`: folder of the bundled WebAssembly files.
 
-The `request` (`AttestRequest`) fields are:
+The package is an ES module: load these with `import` (for example from `webpack.config.mjs`).
 
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| `url` | string | Yes | The target HTTPS URL to attest |
-| `method` | `"GET" \| "POST" \| "PUT" \| "DELETE" \| "PATCH"` | No | HTTP method (default: "GET") |
-| `headers` | `Record<string, string>` | No | Custom headers to include |
-| `body` | `string \| object` | No | Request body for POST/PUT/PATCH requests |
-| `maxSentData` | number | No | Max sent data in bytes (default: 16384) |
-| `maxRecvData` | number | No | Max receive data in bytes (default: 16384) |
+## Transactions
 
-### attest() Response
+| Operation | Type | `data` | Amount |
+|---|---|---|---|
+| `tlsn_request` | `native`, sent to your own address | `["native", { nativeOperation: "tlsn_request", args: [targetUrl] }]` | 1 DEM |
+| `tlsn_store` | `native`, sent to your own address | `["native", { nativeOperation: "tlsn_store", args: [tokenId, proof, "onchain"] }]` | `1 + ceil(proof.length / 1024)` DEM |
 
-```typescript
-interface AttestResult {
-    presentation: PresentationJSON;     // The proof data
-    verification: VerificationResult;   // Verification result (time, serverName, sent, recv, notaryKey, verifyingKey)
-}
-```
+At admission the node requires an HTTPS URL with a host for `tlsn_request`. For `tlsn_store`, pass the request hash as 64 lower-case hex characters without a prefix, the proof as a JSON string and `"onchain"` as storage. The presentation needs a nonempty version string of at most 64 characters and nonempty hex data. The node checks both the decoded size and the length of the proof string (at most twice the byte cap plus 4096 characters). Use the `TLSNotaryService` methods; the SDK has no `createTransaction` method.
 
-### verify()
+## Errors
 
-Verify an attestation proof:
+The SDK throws plain `Error` objects. There are no `TLSN_*` error codes.
 
-```typescript
-const result = await tlsn.verify(presentationJSON);
-// result: { time, serverName, sent, recv, notaryKey, verifyingKey }
-```
+| Message | When |
+|---|---|
+| `Only HTTPS URLs are supported for TLS attestation` | `targetUrl` is not `https:`. |
+| `This SDK build has no mainnet TLSNotary notary pinned yet ...` | Mainnet with SDK 4.0.34. Nothing is sent. |
+| `Node does not support TLSNotary or tlsnotary.getInfo failed. ...` | The node does not report a notary. Nothing is sent. |
+| `Failed to submit attestation request: <reason>` | The node refused the `tlsn_request`. |
+| `TLSNotary attestation request <hash> was included as failed` | The request is in a block as failed. |
+| `TLSNotary attestation request <hash> not included after <ms> ms (last state: <state>); it may still land, check it before paying again` | Inclusion timeout. |
+| `Failed to get proxy URL from node (<code>): <reason>` | The node did not open a proxy session. |
+| `No proxy session configured. ...` | A `TLSNotary` without `websocketProxyUrl` tried to attest. |
+| `TLSNotary not initialized. Call initialize() first.` | `attest`, `verify` or `getTranscript` before `initialize`. |
+| `TLSNotary verify needs a trusted notary key: ...` | No trusted key set and the notary key could not be read. |
+| `NotaryKeyMismatchError` | The presentation's signer is not trusted. |
+| `Transaction rejected by user` | `onConfirm` returned `false`. |
+| `TLSNotary proofs are stored on chain only, got storage "<value>"` | `storage` other than `"onchain"`. Nothing is signed. |
+| `TLSNotary presentation is <n> bytes, over the network limit of <limit> bytes` | Presentation too large. Nothing is signed. |
+| `Failed to store proof: <reason>` | The node refused the `tlsn_store`. |
 
-## Wallet Extension Integration
+Reasons the node gives for a refused `tlsn_store` include:
 
-For production dApps, users connect via wallet extensions which handle key management. The SDK supports a 3-step flow for wallet extensions:
+- `tlsn_store presentation refused: attestation is stale: attested at <t>, more than 3600s before the block time <t>`
+- `tlsn_store presentation refused: attestation is from the future: ...`
+- `tlsn_store presentation refused: proof is larger than the 65536-byte presentation cap`
+- `tlsn_store presentation refused: presentation is not signed by a notary key the chain trusts at this height`
+- `tlsn_store presentation refused: X-Demos-Bind names <purpose>, not a store`
+- `tlsn_store presentation refused: X-Demos-Bind names another account than the transaction sender`
+- `tlsn_store presentation refused: X-Demos-Bind names another tlsn_request than the store`
+- `tlsn_store presentation refused: X-Demos-Bind header is not fully revealed`
+- `tlsn_store presentation refused: presentation reveals the <name> header value`
+- `tlsn_store storage "<value>" is refused; only onchain is stored`
 
-### The 3-Step Wallet Flow
+The node also refuses a store when the request is unknown, belongs to another account, is for another host, has expired or was already used.
 
-1. **Generate Transaction**: Create the unsigned transaction
-2. **Sign & Confirm**: Send to wallet extension for user approval and signing
-3. **Broadcast**: Send the signed transaction to the network
+More SDK errors: [SDK errors](/sdk/errors).
 
-The `WithConfirmation` methods implement this pattern:
+## Not in the SDK
 
-```typescript
-// Example: Full attestation with wallet extension flow
-const service = new TLSNotaryService(demos);
-
-// Step 1 & 2: Generate and get user confirmation
-const { tlsn, tokenId } = await service.createTLSNotaryWithConfirmation(
-    { targetUrl: 'https://api.example.com/data' },
-    {
-        onConfirm: async (details) => {
-            // In a dApp, this would show a modal to the user:
-            // "Confirm burning 1 DEM for attestation?"
-            // The wallet extension signs when user approves
-            return await walletExtension.requestApproval(details.transaction);
-        }
-    }
-);
-
-// Step 3: Perform attestation (no blockchain interaction)
-const result = await tlsn.attest({ url: 'https://api.example.com/data' });
-
-// Step 1 & 2 again: Store proof with confirmation
-await service.storeProofWithConfirmation(
-    tokenId,
-    JSON.stringify(result.presentation),
-    { storage: 'onchain' },
-    {
-        onConfirm: async (details) => {
-            // "Confirm burning 6 DEM to store proof?"
-            return await walletExtension.requestApproval(details.transaction);
-        }
-    }
-);
-```
-
-### Custom Headers
-
-```typescript
-const result = await tlsn.attest({
-    url: "https://api.example.com/data",
-    headers: {
-        "Authorization": "Bearer your-token",
-        "X-Custom-Header": "value"
-    }
-});
-```
-
-### POST Requests
-
-```typescript
-const result = await tlsn.attest({
-    url: "https://api.example.com/submit",
-    method: "POST",
-    headers: {
-        "Content-Type": "application/json"
-    },
-    body: JSON.stringify({ key: "value" })
-});
-```
-
-### Commit Ranges (Selective Disclosure)
-
-Control which parts of the request/response to include in the proof:
-
-```typescript
-const result = await tlsn.attest(
-    { url: "https://api.example.com/data" },
-    {
-        sent: [{ start: 0, end: 100 }],  // Include first 100 bytes of request
-        recv: [{ start: 0, end: 500 }],  // Include first 500 bytes of response
-    }
-);
-```
-
-The `attestQuick()` method accepts an `AttestOptions` object where `commit` and `onStatus` are fields:
-
-```typescript
-const result = await tlsn.attestQuick({
-    url: "https://api.example.com/data",
-    commit: {
-        sent: [{ start: 0, end: 100 }],
-        recv: [{ start: 0, end: 500 }],
-    },
-});
-```
-
-<Warning>
-Larger commit ranges result in larger proofs, which increase storage costs. Only include the data you need to prove.
-</Warning>
+| Name | Status |
+|---|---|
+| IPFS storage of proofs | Not accepted. The SDK throws and the node refuses it. Use `storage: "onchain"`. |
+| `TLSN_*` error codes | Do not exist. See [Errors](#errors). |
+| `demos.createTransaction` | Does not exist. Use the `TLSNotaryService` methods. |
+| Wallet-extension signing for TLSNotary | Not in the SDK. The SDK signs with the wallet connected through `demos.connectWallet`. |
+| `TLSNotaryConfig.rpcUrl` | Ignored. Use `createTLSNotary`. |

@@ -1,0 +1,142 @@
+---
+title: "HTTP endpoints"
+description: "The plain HTTP routes a node serves next to the JSON-RPC entry point: method, path, access, answer and status codes."
+icon: "globe"
+---
+
+Next to the JSON-RPC entry point (`POST /`, see [RPC methods](/reference/rpc-methods)), a node serves plain HTTP routes for status, discovery and a few features. This page lists the routes of node `v1.0.0-rc.33`.
+
+All routes are on the RPC port. In Docker direct mode this is `RPC_PORT` from `.env`, default 53550. With the proxy override, use the HTTPS URL served by Caddy. Ports and binds are on [Ports and exposure](/reference/ports-and-exposure).
+
+OmniPoint forwards `/rpc` to a node’s `/` and `/rpc/info` to its `/info`. It selects an upstream for each request. By default it picks the highest-scoring healthy node with fresh data. The gateway’s own `GET /health` and `GET /status` report on its upstreams. Use `GET /rpc/health` for the selected node’s health.
+
+## Rate limits and body size
+
+- The health and version routes are available for monitoring.
+- The node applies rate limits per client address. Over the limit, it answers HTTP 429. Follow `Retry-After` when present.
+- Send a `Content-Length` header with a POST body. The default body limit is 4 MiB (`RPC_MAX_BODY_BYTES`). Some methods have smaller limits. See [RPC limits](/reference/rpc-methods#limits). Larger bodies get HTTP 413.
+
+## Status and discovery
+
+| Method | Path | Access | Answer |
+|---|---|---|---|
+| GET | `/` | anyone | `{ message, yourIP }`: a greeting and your address as the node sees it. |
+| GET | `/info` | anyone | Node info, with `version`, `version_name`, `commitMessage` and `commitHash`. |
+| GET | `/version` | anyone | `{ version, commit }`. `commit` is `null` on an image built without a commit. |
+| GET | `/health` | anyone | Readiness. See [Health](#health). |
+| GET | `/health/live` | anyone | Liveness. See [Health](#health). |
+| GET | `/health/subsystems` | anyone | `{ dormant, subsystems }`: the state of each subsystem. |
+| GET | `/publickey` | anyone | This node's public key, as a JSON string. |
+| GET | `/connectionstring` | anyone | This node's connection string for peers. |
+| GET | `/peerlist` | anyone | The peers this node knows. |
+| GET | `/genesis` | anyone | The genesis data stored in block 0. 503 `STATE_NOT_READY` before block 0 is loaded. |
+| GET | `/genesisBlock` | anyone | The full stored block 0. 503 `STATE_NOT_READY` before it is loaded. |
+| GET | `/identities?limit=&cursor=` | anyone | A page of accounts with their linked identities. See [Identities](#identities). |
+| GET | `/public_logs` | operator | The end of each of the node's public log files, as text. See [Operator-only routes](#operator-only-routes). |
+| GET | `/diagnostics` | operator | The end of the node's diagnostics log, as text. See [Operator-only routes](#operator-only-routes). |
+| GET | `/mcp` | anyone | `{ enabled, transport, status }` of the MCP server. |
+| GET | `/rate-limit/stats` | operator | Rate limiter statistics. See [Operator-only routes](#operator-only-routes). |
+| POST | `/` | see [RPC methods](/reference/rpc-methods) | The JSON-RPC entry point. |
+
+### Health
+
+`/health` and `/health/live` return the same JSON body. Only the HTTP status differs.
+
+| Route | 200 when | 503 when |
+|---|---|---|
+| `/health` (readiness) | the node is ready: `ready: true` | the node is not ready. `not_ready` lists why: `failing`, `dormant`, `booting`, `not_synced`. |
+| `/health/live` (liveness) | `status` is `ok`, `degraded` or `dormant` | `status` is `failing` |
+
+Point a load balancer at `/health`, so it sends no traffic to a node that is booting, dormant or catching up. Point container restarts at `/health/live`, so a node that is catching up is not restarted. The Docker Compose healthcheck uses `/health/live` every 30 s with a 5 s timeout and 3 retries.
+
+The body includes `status` (`ok`, `degraded`, `dormant` or `failing`), `ready`, `not_ready`, `accepting`, `mempool_size`, `uptime_s`, `version`, boot progress, subsystem states and port drift. A dormant node also sends the header `X-Demos-Dormant: true`.
+
+Error text in the body (`errors.last_uncaught`, `main_loop.exit_reason` and each subsystem's `lastError.message`) is filled in only for an operator request (see [Operator-only routes](#operator-only-routes)). Other callers get the same keys with `null`. `/health/subsystems` follows the same rule.
+
+### Identities
+
+`GET /identities?limit=<n>&cursor=<pubkey>` lists accounts in public key order with their `identities`. `limit` is 1 to 1000, default 100.
+
+The answer is `{ success, identities, count, limit, nextCursor }`. Pass `nextCursor` back as `cursor` for the next page. `nextCursor: null` means the end of the list.
+
+When too many listings run at once, the node answers 503 with a `Retry-After` header. Retry after that many seconds.
+
+### Operator-only routes
+
+`GET /public_logs`, `GET /diagnostics` and `GET /rate-limit/stats` answer only:
+
+- a request signed by the network's genesis `sudoPubkey` (see [Signed requests](/reference/signed-requests)), or
+- a request from the node's own host (loopback) that carries no proxy headers (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `Forwarded`).
+
+Anyone else gets 401 `{ "error": "Unauthorized" }`.
+
+## ZK identity
+
+| Method | Path | Answer | Errors |
+|---|---|---|---|
+| GET | `/zk/merkle-root` | `{ rootHash, blockNumber, leafCount }` | 500 |
+| GET | `/zk/merkle/proof/:commitment` | `{ commitment, proof: { siblings, pathIndices, root, leafIndex } }` | 400 for a bad format; 404 when the commitment is not in the tree; 500 |
+| GET | `/zk/nullifier/:hash` | `{ used: false, nullifierHash }`, or `{ used: true, nullifierHash, blockNumber, transactionHash }` | 400 for a bad format; 500 |
+
+`:commitment` and `:hash` take 64 hex digits, with or without `0x`, or a canonical decimal number. For `/zk/nullifier/`, a bare 64-digit value is read as decimal; write hex with `0x` or with at least one letter. For `/zk/merkle/proof/`, a bare 64-digit value is tried as both.
+
+While the node is serving too many ZK requests at once, these routes answer 503 `{ error: "busy", retryAfterSeconds }`. Retry after that many seconds.
+
+## Storage programs
+
+All storage program routes are GET. A read checks the program's ACL against the key a body-bound signature proves: the `identity`, `signature` and `timestamp` headers, a `body-hash` header that is the SHA-256 of an empty body, and an `audience` header naming this node (see [Signed requests](/reference/signed-requests)). Any other request, including one with an `identity` header alone or one signed in the older form, is anonymous and sees public programs only.
+
+| Path | Answer |
+|---|---|
+| `/storage-program/:address` | The program. |
+| `/storage-program/:address/all` | The program's data. |
+| `/storage-program/:address/fields` | The top-level field names. |
+| `/storage-program/:address/field/:field` | The value of a field. |
+| `/storage-program/:address/field/:field/item/:index` | One element of an array field. |
+| `/storage-program/:address/has/:field` | Whether the field exists. |
+| `/storage-program/:address/type/:field` | The type of a field. |
+| `/storage-program/owner/:owner?limit=&offset=` | Programs of that owner the caller may read. `limit` 1 to 200, default 200. |
+| `/storage-program/search?q=<name>&exact=&limit=&offset=` | Programs whose name matches. `exact=true` for an exact match. `limit` 1 to 200, default 50. |
+
+Status codes: 400 for a bad request, 403 when the ACL refuses, 404 when the program or field is not found, 500 on a node error. On 503, wait the number of seconds in `Retry-After`. The 503 body contains `error` and `retryAfterMs` (milliseconds). Other errors carry `errorCode` (`NOT_FOUND`, `PERMISSION_DENIED`, `INVALID_REQUEST`, `FIELD_NOT_FOUND`, `INDEX_OUT_OF_BOUNDS`, `INVALID_FIELD_TYPE`, `INTERNAL_ERROR`).
+
+## TLSNotary
+
+These routes exist only when `TLSNOTARY_ENABLED` is `true`. The Docker Compose file sets it to `true` unless `.env` overrides it.
+
+| Method | Path | Answer |
+|---|---|---|
+| GET | `/tlsnotary/health` | `{ status, service, ... }`; `status` is `healthy`, `unhealthy` (HTTP 503) or `disabled`. |
+| GET | `/tlsnotary/info` | `{ enabled, port, publicKey?, running? }` |
+| POST | `/tlsnotary/verify` | Body `{ "attestation": <string> }`. Answers `{ success, serverName, connectionTime, sentLength, recvLength }`, or `{ success: false, error }` with 400. 503 when the service is off or not running. |
+
+## Validator staking page
+
+`GET /staking`, `POST /staking/rpc` and `POST /staking/submit` serve the page a node operator uses to prove the NFT that backs a validator seat. The routes are registered only on a network that schedules fork `nftValidatorGating` (mainnet: from block 0). They answer only while this node holds no seat; after that they answer 404. See [Validator seats](/operators/validator-seats).
+
+## Examples
+
+Run these on the host of your own node in Docker direct mode.
+
+```bash
+curl -s http://127.0.0.1:53550/version
+```
+
+The answer is a JSON object with two fields: `version`, the node release, and `commit`, the commit the image was built from, or `null` when the image was built without one.
+
+Check readiness and print only the HTTP status:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:53550/health
+```
+
+`200` means ready. `503` means not ready; run `curl -s http://127.0.0.1:53550/health` and read `not_ready` for the reason.
+
+If you changed `RPC_PORT` in `.env`, use that port.
+
+## Related pages
+
+- [RPC methods](/reference/rpc-methods)
+- [nodeCall messages](/reference/node-calls)
+- [Signed requests](/reference/signed-requests)
+- [Ports and exposure](/reference/ports-and-exposure)

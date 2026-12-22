@@ -1,0 +1,440 @@
+---
+title: "Messaging API"
+description: "Reference for L2PSMessagingPeer and MessagingPeer in @kynesyslabs/demosdk: import path, constructor options, methods, handlers, errors and reconnection."
+icon: "book"
+---
+
+Reference for the two messaging clients in `@kynesyslabs/demosdk` 4.0.34. It was written from the SDK source at that version and the node source at `v1.0.0-rc.33`.
+
+| Class | Talks to | Encrypts | Use it for |
+|---|---|---|---|
+| `L2PSMessagingPeer` | L2PS messaging server | No. You pass it an envelope you built. | Messages stored by the node, history, offline delivery |
+| `MessagingPeer` | Signaling server | Yes, with `ml-kem-aes` | Relayed messages between peers that pin each other's keys |
+
+## Import
+
+Both classes load from the `instant-messaging` subpath, or from the `instantMessaging` namespace of the package root. Both forms give the same classes.
+
+```javascript
+import { L2PSMessagingPeer, MessagingPeer } from "@kynesyslabs/demosdk/instant-messaging"
+// Or use instantMessaging.L2PSMessagingPeer and instantMessaging.MessagingPeer
+import { instantMessaging } from "@kynesyslabs/demosdk"
+```
+
+The subpath also exports `PROOF_DOMAIN`, `registerProofMessage`, `historyProofMessage`, `PEER_MESSAGE_DOMAIN`, `peerMessagePreimage` and the frame types.
+
+## Runtime
+
+Both classes open a WebSocket with the global `WebSocket`. Browsers and Node.js 22 and later have it. On Node.js 20 `connect()` fails with `ReferenceError: WebSocket is not defined`. A `WebSocket` class assigned to `globalThis` before `connect()` also works; the `ws` package did on Node.js 20.
+
+Both classes accept `wss://` URLs. They accept `ws://` only for `localhost`, `127.x.x.x` and `[::1]`. Any other `ws://` URL makes the constructor throw `TypeError: remote messaging servers must use authenticated wss:`.
+
+## The servers on the node
+
+The clients open their own WebSocket to the node. Neither goes through the RPC URL.
+
+| | Signaling server | L2PS messaging server |
+|---|---|---|
+| Client class | `MessagingPeer` | `L2PSMessagingPeer` |
+| Port variable and default | `RPC_SIGNALING_PORT`, `3005` | `L2PS_MESSAGING_PORT`, `3006` |
+| Switch and default | `SIGNALING_ENABLED`, `true` | `L2PS_MESSAGING_ENABLED`, `false`. It is on only for the value `true`, in any case. |
+| Docker host publication | `RPC_SIGNALING_BIND`, default `127.0.0.1` | `L2PS_MESSAGING_BIND`, default `127.0.0.1` |
+| Registration mode | `SIGNALING_REGISTER_MODE`: `transitional` (default) or `strict` | none |
+| Does not start when | `SIGNALING_ENABLED=false`. A node on a mainnet chain id does not start it in `transitional` mode. | `L2PS_MESSAGING_ENABLED` is not `true`, or fork `l2psGate` is active (L2PS is off) |
+
+The mainnet parameter sheet sets `SIGNALING_ENABLED=false`. With the reverse-proxy profile the node serves the two servers at `/signaling/` and `/messaging/` on the proxy host. See [Run the messaging servers](/operators/services/messaging-server), [Reverse proxy](/operators/services/reverse-proxy) and [Ports and exposure](/reference/ports-and-exposure).
+
+## L2PSMessagingPeer
+
+### Constructor
+
+```typescript
+new L2PSMessagingPeer(config: L2PSMessagingConfig)
+```
+
+| Option | Type | Meaning |
+|---|---|---|
+| `serverUrl` | `string` | URL of the L2PS messaging server. See [Runtime](#runtime) for the accepted schemes. |
+| `publicKey` | `string` | Your ed25519 public key as hex, 64 to 256 characters, with an optional `0x` or `0X` prefix. The proof names the key exactly as you give it. |
+| `l2psUid` | `string` | The L2PS network to join. It cannot be empty or contain `:`. |
+| `signFn` | `(message: string) => Promise<string> \| string` | Signs a proof string and returns the signature as hex. A `0x` prefix is accepted. |
+
+The constructor throws `TypeError` for a bad `serverUrl`, `publicKey` or `l2psUid`. A `signFn` result that is not a hex string makes the call that needed the proof throw `TypeError: signFn must return a hex signature string`.
+
+The node scopes a connection to one `l2psUid`. `discover()`, `requestPublicKey()` and delivery only reach peers registered with the same `l2psUid` on that node. A registration for a `l2psUid` the node does not host is refused with `L2PS_NOT_FOUND`.
+
+### Proofs and `signFn`
+
+The SDK builds the strings that `signFn` signs. Your function signs the string it receives; it does not build one.
+
+| Call | String signed |
+|---|---|
+| `connect()` and every re-registration | `l2ps-im:v2:register:{nodeKey}:{session}:{l2psUid}:{publicKey}:{timestamp}` |
+| `history()` | `l2ps-im:v2:history:{nodeKey}:{session}:{l2psUid}:{peerKey}:{timestamp}` |
+
+`nodeKey` and `session` come from the `hello` frame the node sends when the socket opens. `timestamp` is the client clock in milliseconds, and the SDK sends the same value in the frame.
+
+- The node refuses a proof whose timestamp is more than 300 seconds from the node clock: `INVALID_PROOF`, `Register timestamp must be within 300s of the node clock`. A history request gets the same text with `History`.
+- The node refuses a proof it has already accepted inside that window: `INVALID_PROOF`, `Register proof already used` or `History proof already used`.
+- The `session` changes when the node restarts, so a proof made before a restart is refused.
+
+To sign with a wallet from `Demos`, pass `raw: true`. Without it `demos.signMessage` refuses the string, because it starts with the protocol prefix `l2ps-im:`.
+
+```javascript
+signFn: async message =>
+    (await demos.signMessage(message, { algorithm: "ed25519", raw: true })).data
+```
+
+The signature comes back as `0x` followed by hex. The SDK and the node both accept it.
+
+### `connect()`
+
+```typescript
+connect(): Promise<{ success: boolean; publicKey: string; l2psUid: string; onlinePeers: string[] }>
+```
+
+Opens the socket, waits for `hello`, sends `register` with a proof, and resolves with the `registered` payload. `onlinePeers` lists the peers already on the same `l2psUid`.
+
+- It rejects with `Connection timeout (10s)` if registration does not finish in 10 seconds. A node that is down or not listening ends this way, and `onError` receives `INTERNAL_ERROR` `WebSocket error`.
+- A refused registration rejects with the node's message, for example `Register proof already used`. The SDK closes the socket.
+- The state handlers see `"reconnecting"` and then `"connected"` on the first connection as well.
+
+### `disconnect()`
+
+```typescript
+disconnect(): void
+```
+
+Stops reconnection, rejects every request still waiting with `Disconnected`, closes the socket, clears the peer list and reports `"disconnected"`.
+
+### `send(to, encrypted, messageHash)`
+
+```typescript
+send(
+    to: string,
+    encrypted: { ciphertext: string; nonce: string; ephemeralKey?: string },
+    messageHash: string,
+): Promise<MessageSentPayload | MessageQueuedPayload>
+```
+
+Sends an envelope to the peer whose public key is `to`. `L2PSMessagingPeer` does not encrypt or decrypt. It sends the envelope as you built it, and the recipient gets it as it is.
+
+For a new message the answer is one of:
+
+| Payload | Meaning |
+|---|---|
+| `{ messageHash, l2psStatus: "submitted" }` | The node sent the message to the recipient’s socket, and the node submitted it to the L2PS mempool. |
+| `{ messageHash, l2psStatus: "failed" }` | The node sent the message to the recipient’s socket, but the L2PS submission has no transaction hash. |
+| `{ messageHash, status: "queued" }` | The recipient was not routable. The node keeps the message and delivers it when the recipient registers, with `offline: true`. |
+
+Errors:
+
+- Before `connect()` has resolved it rejects with `Not registered. Call connect() first.` The same holds for `history()`, `discover()` and `requestPublicKey()`.
+- It rejects with `Timeout waiting for message_sent|message_queued (15000ms)` if no answer arrives in 15 seconds.
+- A node refusal rejects the call with the node's message. See [Errors from L2PSMessagingPeer](#errors-from-l2psmessagingpeer).
+
+### `history(peerKey, options)`
+
+```typescript
+history(
+    peerKey: string,
+    options?: { before?: number; limit?: number },
+): Promise<{ messages: StoredMessage[]; hasMore: boolean }>
+```
+
+Reads the stored conversation between you and `peerKey` on your `l2psUid`, newest first. `before` is a whole-millisecond timestamp: only messages older than it are returned. The node defaults to 50 and clamps the requested `limit` to 1–200. The whole `history_response` frame must fit in 1 MiB. A page can be shorter to fit that limit or longer to keep messages with the same timestamp together. Pass the `timestamp` of the last message as `before` to read the next page while `hasMore` is `true`.
+
+For a cursor that includes the message id, see the [history frame](/sdk/messaging/protocol#limits). The SDK accepts only the timestamp as a cursor.
+
+The node allows up to three active history reads per requesting key. If the call fails with `Too many active history reads`, wait for a read to finish before retrying. Each call signs a new history proof. `peerKey` must be hex, 64 to 256 characters. It times out after 10 seconds.
+
+A `StoredMessage` has `id`, `from`, `to`, `messageHash`, `encrypted`, `l2psUid`, `l2psTxHash` (`string` or `null`), `timestamp` and `status`. `status` is one of `"delivered"`, `"queued"`, `"sent"` or `"failed"`. It says how the message reached the recipient. It does not say how far the L2PS transaction has progressed.
+
+### `discover()`
+
+```typescript
+discover(): Promise<string[]>
+```
+
+Returns the public keys of the peers online on your `l2psUid` and updates `peer.peers`. It times out after 10 seconds.
+
+### `requestPublicKey(targetId)`
+
+```typescript
+requestPublicKey(targetId: string): Promise<string | null>
+```
+
+Returns the registered public key for `targetId` on your `l2psUid`, or `null` if no such peer is online. It times out after 10 seconds.
+
+### Getters
+
+| Getter | Type | Meaning |
+|---|---|---|
+| `isConnected` | `boolean` | The socket is open. |
+| `isRegistered` | `boolean` | The node accepted the registration on this socket. |
+| `peers` | `string[]` | The online peers the client last learned of. |
+
+### Handlers
+
+You can add several handlers of each kind. They run in the order you added them.
+
+| Method | Called when | Argument |
+|---|---|---|
+| `onMessage(handler)` | A `message` frame arrives | `{ from, encrypted, messageHash, offline? }` |
+| `onError(handler)` | An error arrives that no waiting call owns, or a local error occurs. See [Errors from L2PSMessagingPeer](#errors-from-l2psmessagingpeer). | `{ code, message, details? }` |
+| `onPeerJoined(handler)` | A peer registered on your `l2psUid` | `publicKey: string` |
+| `onPeerLeft(handler)` | A peer left your `l2psUid` | `publicKey: string` |
+| `onConnectionStateChange(handler)` | The connection changes state | `"connected"`, `"disconnected"` or `"reconnecting"` |
+
+Each has a matching remover: `removeMessageHandler`, `removeErrorHandler`, `removePeerJoinedHandler`, `removePeerLeftHandler`, `removeConnectionStateHandler`.
+
+### Errors from L2PSMessagingPeer
+
+An error that answers a call you are waiting for rejects that call. The rejection is an `Error` whose `message` is the node's message text. The code, `details` and `retryAfterMs` are not on it. `onError` is not called for that error.
+
+`onError` receives:
+
+- an error frame from the node that no waiting call owns, with `{ code, message, details? }`. The node adds `retryAfterMs` to `RATE_LIMITED` and `L2PS_BACKLOG_FULL`. The SDK type does not declare it;
+- `INTERNAL_ERROR` with `WebSocket error`, when the socket reports an error;
+- `INTERNAL_ERROR` with `Re-registration failed after reconnect`, when re-registration after a reconnect fails;
+- `INVALID_MESSAGE` with `Invalid {type} frame`, when a frame from the node does not match its type and no call owns it.
+
+The node sends these 11 codes:
+
+| Code | Sent when |
+|---|---|
+| `INVALID_MESSAGE` | A frame or a field is malformed or too large, the frame type is unknown, or you send to your own key. |
+| `REGISTRATION_REQUIRED` | `send`, `history`, `discover` or `request_public_key` arrives before registration. |
+| `INVALID_PROOF` | A proof is outside the 300-second window, was already used, or does not verify. |
+| `PEER_NOT_FOUND` | Listed in the node's code list. The L2PS messaging server does not send it at this build. |
+| `L2PS_NOT_FOUND` | The node does not host the `l2psUid`: `L2PS network {l2psUid} not found`. |
+| `L2PS_DISABLED` | Fork `l2psGate` is active: `L2PS is not enabled on this network (fork l2psGate)`. |
+| `L2PS_SUBMIT_FAILED` | The node could not process the message or submit it to the L2PS mempool. |
+| `L2PS_BACKLOG_FULL` | The L2PS backlog cannot take the message now. `retryAfterMs` says when to retry. |
+| `RATE_LIMITED` | Registration, sending, history reads or proof checks have reached a limit. `retryAfterMs` says when to retry. |
+| `QUEUE_FULL` | `Recipient has too many queued messages`. |
+| `INTERNAL_ERROR` | The node failed while handling the frame: `Internal server error`. |
+
+### Reconnection
+
+When the socket closes without a `disconnect()` call, the client reconnects:
+
+- The delay before attempt `n` (counting from 0) is `min(1000 × 2^n, 30000)` milliseconds.
+- It makes at most 10 attempts in a row. A successful open resets the count. After the last failed attempt it stops, and the last state it reported is `"disconnected"`.
+- After the socket opens it waits for `hello`, signs a new register proof and registers again. It then reports `"connected"`. If registration fails it calls `onError` and tries again.
+- A request that was in flight when the socket closed is not sent again. It rejects when its timeout passes.
+
+### Example
+
+```javascript
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { L2PSMessagingPeer } from "@kynesyslabs/demosdk/instant-messaging"
+
+// A throwaway wallet. Messaging sends no transaction and needs no funds.
+const demos = new Demos()
+await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+const peer = new L2PSMessagingPeer({
+    serverUrl: process.env.L2PS_MESSAGING_URL, // wss://... or ws://localhost:3006
+    publicKey: await demos.getEd25519Address(),
+    l2psUid: process.env.L2PS_UID,
+    // The SDK builds the proof string. Sign it as raw ed25519 and return hex.
+    signFn: async message =>
+        (await demos.signMessage(message, { algorithm: "ed25519", raw: true })).data,
+})
+
+peer.onMessage(m => console.log("message from", m.from, m.messageHash))
+peer.onError(e => console.error("unsolicited error:", e.code, e.message))
+
+const registered = await peer.connect()
+console.log("registered, online peers:", registered.onlinePeers)
+
+// The SDK does not encrypt. Build the envelope with your own scheme.
+// This one uses AES-GCM under a key the recipient would need from you.
+const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt"])
+const iv = crypto.getRandomValues(new Uint8Array(12))
+const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode("hello")),
+)
+const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", ciphertext))
+const b64 = bytes => Buffer.from(bytes).toString("base64")
+
+try {
+    const result = await peer.send(
+        process.env.RECIPIENT_KEY,
+        { ciphertext: b64(ciphertext), nonce: b64(iv) },
+        Buffer.from(digest).toString("hex"),
+    )
+    console.log("send answer:", result)
+} catch (error) {
+    console.error("send rejected:", error.message)
+}
+
+const page = await peer.history(process.env.RECIPIENT_KEY, { limit: 20 })
+console.log("history:", page.messages.length, "messages, hasMore:", page.hasMore)
+
+peer.disconnect()
+```
+
+Set `DEMOS_MNEMONIC` to the recovery phrase of a throwaway wallet, `L2PS_MESSAGING_URL` to the node's messaging URL, `L2PS_UID` to the network to join, and `RECIPIENT_KEY` to the recipient's public key. The file is an ES module.
+
+Written for SDK 4.0.34 on Node.js 22.23.3 and node `v1.0.0-rc.33`.
+
+## MessagingPeer
+
+### Constructor
+
+```typescript
+new MessagingPeer(config: MessagingPeerConfig)
+```
+
+| Option | Type | Meaning |
+|---|---|---|
+| `serverUrl` | `string` | URL of the signaling server. See [Runtime](#runtime) for the accepted schemes. |
+| `clientId` | `string` | The id other peers use to address you. |
+| `publicKey` | `Uint8Array` | Your `ml-kem-aes` public key. |
+| `peerKeys` | `Record<string, { encryptionKey: Uint8Array; signingKey: Uint8Array }>` | Keys of the peers you talk to, by client id. Optional. Same as calling `pinPeer` for each. |
+| `trustServerKeyDirectory` | `boolean` | Off by default. Without it, `sendMessage` and incoming messages need pinned keys. |
+| `maxMessageAgeMs` | `number` | The oldest age at which a received message is accepted. Default 7 days. |
+| `crypto` | `UnifiedCrypto` | The crypto provider to sign, encrypt and decrypt with. Optional. Pass `demos.crypto` to use a `Demos` instance's identity. Without it the peer uses the default `ucrypto` instance. |
+
+### Keys
+
+The peer signs its registration with the `ml-dsa` identity of its crypto provider and encrypts with `ml-kem-aes`. Generate the identities before `connect()`.
+
+- With the default provider, call `await ucrypto.generateAllIdentities()`, then take `publicKey` from `await ucrypto.getIdentity("ml-kem-aes")`. Import `ucrypto` from `@kynesyslabs/demosdk/encryption`.
+- With `crypto: demos.crypto`, call `await demos.crypto.generateAllIdentities()` after `connectWallet`. It leaves the wallet's ed25519 key unchanged.
+
+Without the identities, `connect()` fails with `TypeError: Cannot read properties of null (reading 'privateKey')` on Node.js.
+
+`ownKeys()` returns this peer's `{ encryptionKey, signingKey }`. Give them to the peers that will message you, by a route that does not go through the signaling server. `pinPeer(peerId, keys)` stores a peer's keys. It throws `TypeError` unless both keys are non-empty `Uint8Array` values.
+
+### Methods
+
+| Method | Returns | Behavior |
+|---|---|---|
+| `connect()` | `Promise<void>` | Opens the socket and registers. Rejects with `Connection timeout` after 10 seconds. |
+| `disconnect()` | `void` | Stops reconnection and closes the socket. |
+| `registerAndWait()` | `Promise<void>` | Registers and waits for the answer. `connect()` calls it. |
+| `register()` | `void` | Deprecated. Calls `registerAndWait()` and reports failures to `onError`. |
+| `discoverPeers()` | `Promise<string[]>` | The client ids connected to the server. |
+| `sendMessage(targetId, message)` | `Promise<void>` | Encrypts the string `message` to the pinned `encryptionKey` of `targetId`, signs it with the `ml-dsa` key, and hands the frame to the socket. It does not wait for an answer. |
+| `requestPublicKey(peerId)` | `Promise<Uint8Array>` | The key the server reports for `peerId`. `sendMessage` uses it only with `trustServerKeyDirectory`. |
+| `pinPeer(peerId, keys)` | `void` | See [Keys](#keys). |
+| `ownKeys()` | `Promise<{ encryptionKey, signingKey }>` | See [Keys](#keys). |
+| `respondToServer(questionId, response)` | `void` | Answers a `server_question` with a `peer_response`. |
+| `sendToServerAndWait(message, expectedResponseType, options?)` | `Promise<T>` | Sends a frame and waits for a frame of `expectedResponseType`. Options: `timeout` (10 000 ms), `errorHandler`, `retryCount` (0), `filterFn`. |
+| `awaitResponse(messageType, filterFn?, timeout?, requestId?)` | `Promise<T>` | Waits for a frame of `messageType`. |
+
+`sendMessage` throws `No pinned keys for peer {targetId}` when the peer is not pinned and `trustServerKeyDirectory` is not set. The message is a string. The peer sends it as UTF-8 bytes. The class writes progress lines to the console. After `disconnect()`, a Node.js process that called `connect()` can stay open for up to 10 seconds, because the connect timer is not cleared.
+
+### Handlers
+
+| Method | Handler signature | Called when |
+|---|---|---|
+| `onMessage(handler)` | `(message: any, fromId: string) => void` | A message arrives, or a control frame arrives |
+| `onError(handler)` | `(error: { type: string; details: string }) => void` | A server error or a local error occurs |
+| `onPeerDisconnected(handler)` | `(peerId: string) => void` | The server reports that a peer left |
+| `onConnectionStateChange(handler)` | `(state: "connected" \| "disconnected" \| "reconnecting") => void` | The connection changes state |
+| `onServerQuestion(handler)` | `(question: any, questionId: string) => void` | A `server_question` frame arrives |
+
+Each has a matching remover, except `onServerQuestion`: `removeMessageHandler`, `removeErrorHandler`, `removePeerDisconnectedHandler`, `removeConnectionStateHandler`.
+
+`onMessage` gets two kinds of call:
+
+- A received message. `message` is a `Uint8Array` with the decrypted bytes, and `fromId` is the sender's client id.
+- A control frame, such as the answer to `register`, `discover` or a `server_question`. `message` is the frame object `{ type, payload }` and `fromId` is `""`.
+
+Check `message instanceof Uint8Array` before you read it as a message.
+
+### Errors from MessagingPeer
+
+A server error frame has `{ errorType, details }`. The client does both of these:
+
+- It calls `onError` with `{ type: errorType, details }`. It does not call `onMessage`.
+- If a call is waiting for the answer, such as `discoverPeers`, `requestPublicKey` or registration, that call rejects with `Error(details)`.
+
+`sendMessage` does not wait, so a server error for a message reaches only `onError`.
+
+The node's signaling server uses these `errorType` values: `INVALID_MESSAGE`, `CLIENT_ID_TAKEN`, `PEER_NOT_FOUND`, `INVALID_PUBLIC_KEY`, `REGISTRATION_REQUIRED`, `INTERNAL_ERROR`, `INVALID_PROOF`.
+
+The client reports these local errors to `onError` with the same shape:
+
+| `type` | When |
+|---|---|
+| `CONNECTION_ERROR` | The socket reports an error. |
+| `PARSE_ERROR` | A frame is not JSON or has no `type`. |
+| `SEND_ERROR` | The socket refuses a frame. |
+| `REGISTRATION_ERROR` | `register()` or re-registration after a reconnect fails. |
+| `DECRYPT_ERROR` | A message payload is malformed or does not decrypt. |
+| `UNAUTHENTICATED_MESSAGE` | A received message is not signed by the pinned key of the sender it names, is for another peer, is too old, or was delivered before. |
+
+### MessagingPeer reconnection
+
+`MessagingPeer` reconnects with the same schedule as `L2PSMessagingPeer`: `min(1000 × 2^n, 30000)` milliseconds, at most 10 attempts in a row, and the count resets on an open. After the socket re-opens it registers again. Frames queued while the socket was down go out after the registration succeeds. The first `connect()` also reports `"reconnecting"` before `"connected"`.
+
+### On the node
+
+For each message to an online recipient, the signaling server creates a transaction of type `instantMessaging`, signs it with the node's own key and submits it to the node's mempool. The transaction data holds `senderId`, `targetId`, the encrypted `message` and a timestamp. The server then forwards the message to the recipient.
+
+If the recipient is not online, the node may refuse with `PEER_NOT_FOUND`, `Recipient is offline and cannot receive queued messages`.
+
+### Example
+
+```javascript
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { MessagingPeer } from "@kynesyslabs/demosdk/instant-messaging"
+
+// A throwaway identity per peer. Messaging sends no transaction and needs no funds.
+async function makePeer(clientId) {
+    const demos = new Demos()
+    await demos.connectWallet(demos.newMnemonic())
+    await demos.crypto.generateAllIdentities()
+    const { publicKey } = await demos.crypto.getIdentity("ml-kem-aes")
+    return new MessagingPeer({
+        serverUrl: process.env.SIGNALING_URL, // wss://... or ws://localhost:3005
+        clientId,
+        publicKey,
+        crypto: demos.crypto,
+    })
+}
+
+const alice = await makePeer("alice")
+const bob = await makePeer("bob")
+
+// Each peer needs the other's keys. Here both live in one process; real peers
+// exchange them outside the signaling server.
+alice.pinPeer("bob", await bob.ownKeys())
+bob.pinPeer("alice", await alice.ownKeys())
+
+alice.onError(e => console.error("alice error:", e.type, e.details))
+bob.onError(e => console.error("bob error:", e.type, e.details))
+bob.onMessage((message, fromId) => {
+    // Control frames also arrive here, as objects. A message is a Uint8Array.
+    if (message instanceof Uint8Array) {
+        console.log("bob got from", fromId + ":", new TextDecoder().decode(message))
+    }
+})
+
+await alice.connect()
+await bob.connect()
+console.log("peers:", await alice.discoverPeers())
+
+await alice.sendMessage("bob", "hello bob")
+await new Promise(resolve => setTimeout(resolve, 1000))
+
+alice.disconnect()
+bob.disconnect()
+```
+
+Set `SIGNALING_URL` to the signaling server's URL. The file is an ES module.
+
+Written for SDK 4.0.34 on Node.js 22.23.3 and node `v1.0.0-rc.33`.
+
+## Related pages
+
+- [Messaging FAQ](/sdk/messaging/faq)
+- [Messaging overview](/sdk/messaging/overview)
+- [Messaging protocol](/sdk/messaging/protocol)
+- [Messaging quickstart](/sdk/messaging/quickstart)
+- [Run the messaging servers](/operators/services/messaging-server)

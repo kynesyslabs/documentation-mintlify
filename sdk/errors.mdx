@@ -1,0 +1,280 @@
+---
+title: "SDK errors and retries"
+description: "What each SDK call returns or throws when the node is unreachable, slow or refuses a request, which failures the SDK retries, and the node refusals it passes through."
+icon: "wrench"
+---
+
+Written for `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33`. Import names from `@kynesyslabs/demosdk/websdk` unless an entry says otherwise.
+
+Some SDK calls do not throw when the node cannot be reached. They return an object with `result: 500`. Always check the result before you use a value.
+
+## Error classes
+
+| Class | Import | Raised by | Fields |
+|---|---|---|---|
+| `TransportError` | `@kynesyslabs/demosdk/websdk` | Thrown by the typed reads. Returned, not thrown, in the `response` of `rpcCall`, `call` and `nodeCall`. | `message`, `attempts`, `cause` (the HTTP client error; `cause.code` is for example `ECONNREFUSED`) |
+| `BroadcastOutcomeUnknownError` | `@kynesyslabs/demosdk/websdk` | Returned in the `response` of `broadcast` when the node may have taken the transaction. Subclass of `TransportError`. | `txHash`, `attempts`, `cause` |
+| `NodeCallError` | `@kynesyslabs/demosdk/websdk` | Thrown by the typed reads when the node answers with a result other than 200. | `method`, `result`, `reason`, `response`, `extra` |
+| `BroadcastTimeoutError` | `@kynesyslabs/demosdk/websdk` | Thrown by `broadcastAndWait`, `payAndWait` and `transferAndWait`. | `txHash`, `lastSeenState`, `elapsedMs` |
+| `BroadcastFailedError` | `@kynesyslabs/demosdk/websdk` | `broadcastAndWait` with `failFastOnBroadcastError: true`, when the broadcast never reached the node. See [Broadcast and wait](#broadcast-and-wait). | `txHash`, `cause` |
+| `FeeCapExceededError` | `@kynesyslabs/demosdk/websdk` | Thrown by `demos.run.*` when the transaction's cost is above `maxFee`. | `feeOs`, `capOs`, `info` |
+| `NetworkInfoUnavailableError` | `denomination.NetworkInfoUnavailableError` from `@kynesyslabs/demosdk` | Thrown by signing calls when the node gives no network information. | `rpcUrl` |
+| `NetworkFeeUnavailableError` | `denomination.NetworkFeeUnavailableError` from `@kynesyslabs/demosdk` | Thrown by signing calls when the network binds each transaction to its own fee (`gasFeeSeparation`) and the node gives no fee parameters. | `rpcUrl` |
+| `SubDemPrecisionError` | `denomination.SubDemPrecisionError` from `@kynesyslabs/demosdk` | Thrown by `pay` and `transfer` when the amount is not a whole number of DEM and the node has not activated `osDenomination`. | `amountOs`, `subDemRemainderOs` |
+
+## Retries
+
+These are the defaults for RPC POST requests from `Demos`.
+
+- **Retried:** connection errors `ECONNRESET`, `ECONNREFUSED`, `ETIMEDOUT`, `ENOTFOUND`, and HTTP 502, 503 and 504. The SDK makes up to 5 attempts in all. It waits 250 ms before the first retry and doubles the wait each time, up to 8 s. A `Retry-After` header from the node sets the wait instead.
+- **Not retried:** HTTP 500 and every other HTTP error status.
+- **Deadline:** each attempt stops after 120 s. A stopped attempt is not retried, because the node may already have the request.
+- **Reply size:** a reply larger than 512 MiB fails.
+- **Transaction broadcasts are sent once and never retried.**
+- `rpcCall` has its own `retries` argument, 0 by default. When it is above 0, `rpcCall` sends the request again after a non-200 result. It never does this for a broadcast.
+
+On HTTP 429, wait for `Retry-After` when present. For the per-block limits on confirmations and broadcasts, wait for the next block. See [RPC limits](/reference/rpc-methods#limits).
+
+## Calls that return the failure
+
+| Call | Node unreachable | Node answers with an error |
+|---|---|---|
+| `rpcCall(request)` | Returns `{ result: 500, response: TransportError }`, and writes the error to `console.error`. | Returns the node's reply: `result`, `response`, `extra`. |
+| `call(method, …)` | Returns `{ result: 500, response: TransportError }`. | Returns the node's reply. |
+| `nodeCall(message, data)` and `getMempool` | Returns the object `{ result: 500, response: TransportError, … }` in place of the value. | Returns only the node's `response` body, for example the string `"Unknown message"`. The result code is lost. |
+| `getLastBlockNumber`, `getLastBlockHash`, `getBlocks`, `getBlockByNumber`, `getBlockByHash`, `getTxByHash` | Throws a plain `Error`: `<method>: the node returned an error envelope (result 500): …`. | Returns the node's `response` body in place of the value, for example the string `"Unknown message"`. |
+| `getAddressInfo(address)` | Returns an object with `balance: 0n`. | Returns an object with `balance: 0n`. |
+| `getAddressNonce(address)` | Throws, for example `getAddressNonce: node returned no valid nonce for <address>: transport failure after 5 attempt(s): ECONNREFUSED`. | Throws `getAddressNonce: node returned no valid nonce for <address>: <reply>`. |
+
+A balance of `0n` from `getAddressInfo` can mean the node did not answer. To read a balance and know that the node answered, call `rpcCall` and check `result`:
+
+```javascript check-result.mjs
+import { Demos, TransportError } from "@kynesyslabs/demosdk/websdk"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const address = process.env.DEMOS_ADDRESS
+
+const demos = new Demos()
+await demos.connect(rpc)
+
+const reply = await demos.rpcCall({
+    method: "nodeCall",
+    params: [{ message: "getAddressInfo", data: { address } }],
+})
+
+if (reply.result !== 200) {
+    if (reply.response instanceof TransportError) {
+        console.error(`no answer after ${reply.response.attempts} attempt(s): ${reply.response.message}`)
+    } else {
+        console.error("node refused:", reply.result, reply.response, reply.extra)
+    }
+    process.exit(1)
+}
+console.log("balance, OS:", BigInt(reply.response?.balance ?? 0))
+```
+
+*This example was not run with SDK 4.0.34.*
+
+Balances are in OS; see [Fees and units](/concepts/fees-and-units).
+
+## Calls that throw: typed reads
+
+`getTransactionStatus`, `getTransactionProof`, `getFinalizedHead`, `getChainIdentity`, `getBlockSegment`, `getValidatorSet`, `getStorageProof` and `getStorageProgramLimits` keep the node's verdict:
+
+- result 200: they return the answer;
+- any other result: they throw `NodeCallError`, with the message `<method> refused with <result>: <reason>`;
+- no answer: they throw `TransportError`;
+- before `connect`: they throw `[REQUIRED] Not connected to a node`.
+
+`getTransactionStatus` throws `NodeCallError` with result 404 and reason `not_found` for a hash the node does not hold, and 503 with reason `node_not_synced` while the node is behind. In both cases `error.response` is `{ state: "unknown", checkedThroughBlock }`. A transaction the node dropped from its pool is answered with state `dropped`.
+
+```javascript typed-read.mjs
+import { Demos, NodeCallError, TransportError } from "@kynesyslabs/demosdk/websdk"
+
+const rpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+
+const demos = new Demos()
+await demos.connect(rpc)
+
+try {
+    const status = await demos.getTransactionStatus(process.env.DEMOS_TX_HASH)
+    console.log("state:", status.state, "block:", status.blockNumber)
+} catch (error) {
+    if (error instanceof NodeCallError) {
+        // For example 404 "not_found", or 503 "node_not_synced".
+        console.error("refused:", error.result, error.reason, error.response)
+    } else if (error instanceof TransportError) {
+        console.error("no answer:", error.message)
+    } else {
+        throw error
+    }
+    process.exit(1)
+}
+```
+
+*This example was not run with SDK 4.0.34.*
+
+On `NodeCallError` with result 503 and reason `busy`, wait `error.response.retryAfterSeconds` seconds before retrying. If a storage proof request returns 503 with `error.extra.retryAfterMs`, wait that many milliseconds. A single block lookup through `rpcCall` can return result 413 with reason `reply too large`. Fetch the transactions by hash.
+
+## Signing
+
+Signing calls (`sign`, `pay`, `transfer`, `payAndWait`, `transferAndWait`, `store` and the other builders) read from the node. Call `connect` first; see [Create and use a wallet](/sdk/wallets-and-keys).
+
+| Error text | When | Fix |
+|---|---|---|
+| `NetworkInfoUnavailableError`: `Could not read the network rules (getNetworkInfo) from <rpc or "the connected node">: the node did not answer or refused the request (down, rate-limited, or not a Demos node). Nothing was signed; retry, or connect to another node.` | `sign`, `pay`, `transfer`, `payAndWait` or `transferAndWait` without `connect`, or the node does not answer `getNetworkInfo`. The SDK also prints a warning that starts with `getNetworkInfo unavailable on target node`. | Call `connect`, or use another node. |
+| `NetworkFeeUnavailableError`: `Could not read the network fee (getNetworkParameters) from <rpc or "the connected node">. The network binds every transaction to its own fee, so a guessed one would be refused. Nothing was signed; retry, or connect to another node.` | The `gasFeeSeparation` fork is active and the node does not answer `getNetworkParameters`. | Retry, or use another node. |
+| `getLastBlockNumber: the node returned an error envelope (result 500): …` | The node gave the network rules but did not answer the head-height read. | Retry, or use another node. |
+| `sign: the node returned no valid block height, so the transaction's reference block cannot be set` | The node answered, but without a valid head height. | Use another node. |
+| `connect: the node answered HTTP <status>, so the connection was not established` | The URL answered, but not with HTTP 200. | Check the URL, or use another node. |
+| `connect: expectedChainId must be a non-negative integer` | `expectedChainId` was negative, fractional or not a number. | Pass a non-negative integer. |
+| ``sign: the node reported chainId <id>, which does not match expectedChainId <id> pinned at connect. Nothing was signed.`` | `connect` pinned a chain id and the node reports another. | Connect to a node on the chain you pinned. |
+| ``sign: signatureDomain is active but the node reported chainId <value>, which is not a non-negative integer. Nothing was signed.`` | The node's chain id is missing or invalid, and signatures are bound to a chain. | Use another node. |
+| ``sign: the node reports signatureDomain inactive, so a signature would not carry the expectedChainId <id> pinned at connect. Nothing was signed.`` | `connect` pinned a chain id, and the node reports that signatures are not bound to a chain. | Connect to a node on the chain you pinned. |
+| `[REQUIRED] Wallet not connected` | No wallet loaded. | Call `connectWallet`. |
+| `Invalid To address: <to>` | The recipient is not `0x` and 64 hex characters. | Send to an address. |
+| `[DemosTransactions.pay] amountOs must be non-negative, got <amount>` | A negative `bigint` amount. | Pass a positive amount. |
+| `DEM amount "<amount>" exceeds maximum 9 decimal places` | A `number` DEM amount with more than 9 decimal places. | Round to 9 decimals, or pass a `bigint` in OS. |
+| `SubDemPrecisionError` | A fraction of a DEM sent to a node without `osDenomination`. | Send whole DEM, or use a node that has activated `osDenomination`. |
+
+## Confirm
+
+`confirm(signed)` asks the node to check the transaction. It sends nothing to the network.
+
+- The node refuses: `confirm` throws `[Confirm] Transaction is not valid: <node message>`.
+- The node cannot be reached: `confirm` throws `Cannot read properties of undefined (reading 'valid')`.
+
+If the node answers `This node is busy validating transactions; retry shortly`, wait before confirming again.
+
+Node messages you can see after `[Confirm] Transaction is not valid:`:
+
+| Node message | Meaning | Fix |
+|---|---|---|
+| `[Tx Validation] [NONCE ERROR] Transaction nonce error. Expected >=<n>, got: <m>` | The nonce is already used. | Sign again without the `nonce` option; the SDK reads the nonce from the node. |
+| `[Tx Validation] [NONCE ERROR] Transaction nonce too far ahead. Expected <=<n>, got: <m>` | The nonce is more than 16 above the account's confirmed nonce. The node checks this once the `nonceIntegrity` fork is active. | Sign again without the `nonce` option. |
+| `[Tx Validation] [REFERENCE BLOCK ERROR] content.reference_block <r> is outside the allowed window at block <h>; sign the transaction again` | Too many blocks passed between signing and confirm. | Sign again, then confirm at once. |
+| `[Tx Validation] [TYPE ERROR] transaction type "<type>" is not accepted` | The node does not accept this transaction type, for example `escrow`, `ipfs`, `contractCall` or `tokenCreation`. See [Transaction types](/reference/transaction-types). | None: the network does not accept this transaction type. |
+| `[Tx Validation] [FEE ERROR] sender balance X < amount Y + fee Z` | The balance is lower than the amount plus the fee. | Fund the account or send less. |
+| `[Tx Validation] [BALANCE ERROR] Insufficient balance …` | The account cannot pay the amount and the fee. | Fund the account. |
+| `[Tx Validation] [FEE ERROR] the chain advanced while the fee was being quoted; confirm again` | A new block arrived during the check. | Confirm again. |
+
+The reference block is the head height the SDK reads when it signs. A node accepts a transaction whose reference block is at most 10 blocks behind its head once the `referenceBlockRoom10` fork is active, and at most 1 block behind before it. See [Network rules](/protocol/network-rules) for which forks are active.
+
+## Broadcast
+
+`broadcast(validity)` sends the confirmed transaction once. It does not throw on a refusal or a failed connection; check `result`.
+
+| `result` | `response` or `extra` | Meaning | What to do |
+|---|---|---|---|
+| 200 | | The node took the transaction. | Track it with `getTransactionStatus`. |
+| 400 | `extra`: `"Invalid block reference"` | The reference block is outside the window at the node's head. | Sign, confirm and broadcast again. |
+| 400 | `extra.error`: `TX_REFERENCE_BLOCK_OUT_OF_RANGE_AT_INCLUSION`, `extra.message`: `Reference block <r> is outside the window of block <b>, the block this transaction would be included in. …` | The reference block will be outside the window of the next block. | Sign, confirm and broadcast again. |
+| 400 | `extra.error`: `NOT_A_VALIDATOR`, `response.message`: `This node is not a staked validator and does not accept transactions; submit to a validator RPC` | The node does not take transactions. | Send transactions to a validator RPC; see [Networks and endpoints](/concepts/networks-and-endpoints). |
+| 400 | `extra`: `"Invalid signature"` | The confirmation signature did not verify. | Pass the confirmation back unchanged. |
+| 400 | `extra`: `"This node is busy verifying signatures; send the transaction again shortly"` | The validator is busy. | Wait before retrying. |
+| 400 | `extra`: `"Invalid signature key"` | The transaction was confirmed by a different node. | Confirm and broadcast through the same node. |
+| 500 | `response`: `TransportError`, `attempts` 1 | The connection failed before sending, or the node refused the HTTP request. | Check the cause and the [RPC limits](/reference/rpc-methods#limits) before trying again. |
+| 500 | `response`: `BroadcastOutcomeUnknownError`, message `The node may have accepted the transaction <hash>. Check its status before submitting another transaction.` | The node may have the transaction, but its answer was lost. | Read `getTransactionStatus(error.txHash)` before you send anything again. |
+
+`broadcast` throws `[Broadcast] Transaction is not valid: <message>` if you pass validity data whose `valid` is `false`.
+
+This sample signs, confirms and broadcasts 1 DEM to your own address, and checks each step:
+
+```javascript send-checked.mjs
+import { Demos, BroadcastOutcomeUnknownError, NodeCallError } from "@kynesyslabs/demosdk/websdk"
+import { denomination } from "@kynesyslabs/demosdk"
+
+// Use the same validator for confirmation and broadcast.
+const rpc = process.env.DEMOS_RPC
+if (!rpc) throw new Error("Set DEMOS_RPC to a validator RPC URL")
+
+const demos = new Demos()
+await demos.connect(rpc)
+const me = await demos.connectWallet(process.env.DEMOS_MNEMONIC)
+
+// Sends 1 DEM to your own address.
+const amount = denomination.demToOs("1")
+const signed = await demos.pay(me, amount) // signs only
+const validity = await demos.confirm(signed) // throws if the node refuses the transaction
+const tx = validity.response.data.transaction
+console.log("amount:", amount, "OS =", denomination.osToDem(amount), "DEM")
+console.log("fee fields:", tx.content.transaction_fee)
+
+const sent = await demos.broadcast(validity)
+if (sent.result !== 200) {
+    if (sent.response instanceof BroadcastOutcomeUnknownError) {
+        console.error("outcome unknown; check", sent.response.txHash, "before you send again")
+    } else {
+        console.error("broadcast refused:", sent.result, sent.extra ?? sent.response)
+    }
+    process.exit(1)
+}
+
+const deadline = Date.now() + 60_000
+while (Date.now() < deadline) {
+    try {
+        const status = await demos.getTransactionStatus(tx.hash)
+        if (["included", "failed", "dropped"].includes(status.state)) {
+            console.log("state:", status.state, "block:", status.blockNumber)
+            process.exit(0)
+        }
+    } catch (error) {
+        if (!(error instanceof NodeCallError)) throw error // 404 until the node holds it
+    }
+    await new Promise(resolve => setTimeout(resolve, 1000))
+}
+console.error("no final state within 60 s for", tx.hash)
+process.exit(1)
+```
+
+*This example was not run with SDK 4.0.34.*
+
+Use a throwaway wallet. You pay the transaction fee in testnet DEM even when you send to yourself. See [Fees and units](/concepts/fees-and-units).
+
+## Broadcast and wait
+
+`broadcastAndWait(validity, options)` broadcasts once, then reads `getTransactionStatus` until the state is `included` or `failed`. `payAndWait` and `transferAndWait` sign, confirm and then call it.
+
+| Option | Default | Effect |
+|---|---|---|
+| `timeoutMs` | `60000` | How long to wait for `included` or `failed`. |
+| `pollIntervalMs` | `500` | Time between status reads. |
+| `failFastOnBroadcastError` | `false` | Throw `BroadcastFailedError` at once when the broadcast never reached the node: connection refused, host not found, or `EAI_AGAIN`. |
+| `waitForResultCommitment` | `false` | Also wait for `resultCommittedInBlock`. Not available on `payAndWait` and `transferAndWait`. |
+
+When the node refuses the broadcast with a 4xx result other than 408, it throws at once, before any status read: `[Broadcast] node refused the transaction (txHash=<hash>): <reason>`. The node will not include that transaction.
+
+With `failFastOnBroadcastError: true`, a broadcast that never reached the node throws `BroadcastFailedError` with the message `Broadcast failed before inclusion polling could begin (txHash=<hash>): <cause>`.
+
+It throws `BroadcastTimeoutError` with the message `Broadcast timed out after <ms>ms (txHash=<hash>, lastSeenState=<state>)` when:
+
+- the transaction did not reach `included` or `failed` in time;
+- the broadcast failed on the connection and `failFastOnBroadcastError` is off. It waits for the timeout and reports `lastSeenState=unknown`;
+- the node dropped the transaction (`lastSeenState=dropped`);
+- with `waitForResultCommitment`, no commitment arrived in time.
+
+A status read that is being retried can make the wait end later than `timeoutMs`.
+
+`BroadcastTimeoutError` does not mean the transaction failed. Read `getTransactionStatus(error.txHash)` before you send it again.
+
+## Programmatic transactions (`demos.run.*`)
+
+`demos.run.*` signs, confirms and broadcasts in one call, with a fee ceiling.
+
+| Error text | When | Fix |
+|---|---|---|
+| `FeeCapExceededError`: `[programmatic-tx] fee <fee> DEM exceeds the maxFee ceiling of <cap> DEM; transaction was signed and confirmed but NOT broadcast. Raise 'maxFee' or pass a 'confirm' callback to override.` | The transaction's cost is above `maxFee`. The cost is the fee plus what the signed transaction burns or may be charged. The default is 5 DEM. | Raise `maxFee`, or pass `null` or `Infinity` to switch the ceiling off. |
+| `[programmatic-tx] confirm response did not report a fee to check against maxFee` | The node's confirm answer has no complete fee, so the ceiling cannot be checked. | Pass a `confirm` callback, or switch the ceiling off. |
+| `[programmatic-tx] the transaction signs no ceiling for what it may be charged …` | Part of the cost has no signed upper bound, so the ceiling cannot be checked. | Pass a `confirm` callback, or switch the ceiling off. |
+| `[programmatic-tx] broadcast was not accepted (<result>) for <hash>: <reason>` | The node answered the broadcast with a result other than 200. When the broadcast fails on the connection, `demos.run.*` throws the `TransportError` or `BroadcastOutcomeUnknownError` instead. | Read `getTransactionStatus(<hash>)` before you send again. |
+
+With `confirm: "manual"`, `demos.run.*` stops after confirm and returns `broadcasted: false` with the fee in `feeOs` and `feeDem`.
+
+## Related pages
+
+- [Create and use a wallet](/sdk/wallets-and-keys)
+- [Send DEM](/sdk/transactions/send)
+- [Read the chain](/sdk/read-the-chain)
+- [Fees and units](/concepts/fees-and-units)
+- [Network rules](/protocol/network-rules)
+- [Networks and endpoints](/concepts/networks-and-endpoints)

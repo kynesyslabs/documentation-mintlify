@@ -1,0 +1,93 @@
+---
+title: "Node operator overview"
+description: "What a Demos node needs on its host: Docker with the compose plugin, free disk space, and a host clock kept in sync by NTP."
+icon: "server"
+---
+
+A Demos node is one process that keeps a copy of the chain in Postgres, serves RPC, and talks to its peers. Validators also sign blocks. This page lists what the host must provide before you install, and the checks the node runs at start.
+
+## How a node runs
+
+The supported way to run a beta node is the signed release: check out the signed release tag, then start the release image with Docker Compose. The image is the one the release workflow published, pinned by tag and digest. You do not build it on your host. The node, Postgres and the optional services all run in containers.
+
+## What the host needs
+
+- Docker Engine 20.10 or newer.
+- The `docker compose` plugin. The legacy `docker-compose` script does not work.
+- git 2.34 or newer with `ssh-keygen`, to verify the signed release tag.
+- `python3`. The validator steps and `scripts/node-doctor` use it to read `docker compose config`.
+
+You do not need Bun, Postgres or a Rust toolchain on the host. Check what you have:
+
+```bash
+docker --version
+docker compose version
+git --version
+python3 --version
+```
+
+Docker Engine 29 and newer keep images and build cache under `/var/lib/containerd`, and keep build cache until it fills a large share of that disk. On a host that rebuilds images, set a cache limit in `/etc/docker/daemon.json` before the first build, then run `sudo systemctl restart docker`:
+
+```json
+{
+  "live-restore": true,
+  "builder": { "gc": { "enabled": true, "defaultKeepStorage": "10GB" } }
+}
+```
+
+`builder.gc` caps the build cache at 10 GB. `live-restore` keeps containers running while the Docker daemon restarts.
+
+### Free disk space
+
+The node refuses to start when less than `MIN_DISK_SPACE` GiB is free. The default is 5 GiB. It measures the directory in `DISK_SPACE_PATH`. Under Docker Compose that is `/app/data` unless you set it, which is the node's data volume, `demos_node_data`. The refusal reads:
+
+```text
+[BOOT] Refusing to start: <path>: only <n> GiB of disk free, below MIN_DISK_SPACE=5 GiB. Free disk space (or lower MIN_DISK_SPACE, 0 turns the check off) and start again.
+```
+
+## Host clock
+
+The node uses the host clock as it is. It never corrects the clock itself. Block timestamps, block checks and peer authentication all read that one clock. Keep it right with the host's NTP service: chrony or `systemd-timesyncd`. A Docker container shares the host clock, so the host's NTP covers it.
+
+### What the node checks
+
+At start, and every 10 minutes after that, the node asks four NTP servers in parallel: `pool.ntp.org`, `time.google.com`, `time.windows.com` and `time.apple.com`. It needs at least two answers within 2 seconds of each other. It then logs the offset with a `[CLOCK]` prefix and publishes it as the metric `demos_clock_offset_seconds`. A positive value means the host is ahead.
+
+| Measured offset | What the node does |
+|---|---|
+| Up to 1 s | Logs the offset. |
+| Over 1 s | Logs a warning. Other members refuse to sign a block stamped more than 5 s ahead of their own clock. |
+| Over 5 s, ahead or behind, at start, with `PROD=true` | Refuses to start. |
+| Over 5 s at start, without `PROD=true` | Logs an error and starts anyway. |
+| Fewer than two servers answer, or they disagree | Logs a warning and starts on the host clock. |
+
+The refusal at start reads:
+
+```text
+[CLOCK] The host clock is <n>s ahead of NTP (<k> servers agree), more than the 5s members accept between a block timestamp and their clock, so this node would stall rounds. Fix the host's NTP (chrony or systemd-timesyncd) and start again.
+```
+
+The probe needs outbound UDP port 123.
+
+### Check the host clock
+
+```bash
+timedatectl
+```
+
+Look for `System clock synchronized: yes` and `NTP service: active`. With chrony installed, `chronyc tracking` shows `Leap status : Normal`. If NTP is off, turn it on:
+
+```bash
+sudo timedatectl set-ntp true
+```
+
+Alert on `demos_clock_offset_seconds` above 1 second.
+
+## Related pages
+
+- [Configure the node](/operators/configure)
+- [Back up and restore a node](/operators/backup-and-restore)
+- [Health and readiness](/operators/health-and-readiness)
+- [Network time](/protocol/network-time): how block timestamps are checked
+- [Boot refusals](/reference/boot-refusals)
+- [Ports and exposure](/reference/ports-and-exposure)

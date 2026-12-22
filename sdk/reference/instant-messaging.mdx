@@ -1,0 +1,153 @@
+---
+title: "Instant messaging subpath"
+description: "Values and types exported by @kynesyslabs/demosdk/instant-messaging in SDK 4.0.34: L2PSMessagingPeer, MessagingPeer and the proof helpers."
+icon: "signal"
+---
+
+Generated from the `@kynesyslabs/demosdk` 4.0.34 exports map and `src/instant_messaging/` in the SDK source. Node behaviour is that of `v1.0.0-rc.33`.
+
+```typescript
+import { L2PSMessagingPeer } from "@kynesyslabs/demosdk/instant-messaging"
+```
+
+The subpath exports 7 values and 35 types. Import the types from this subpath too: the package root does not export `SerializedEncryptedMessage` or the other messaging types by name. There is no `instant_messaging` subpath.
+
+| Value | Kind |
+|---|---|
+| `L2PSMessagingPeer` | class: client of a node's L2PS messaging server |
+| `MessagingPeer` | class: client of a node's signaling server (legacy messaging) |
+| `PROOF_DOMAIN` | string `"l2ps-im:v2"` |
+| `registerProofMessage` | function |
+| `historyProofMessage` | function |
+| `PEER_MESSAGE_DOMAIN` | string `"demos-im:v1:message:"` |
+| `peerMessagePreimage` | function |
+
+Both classes open a `WebSocket` with the global `WebSocket` constructor. Node.js 22 has one; Node.js 20 does not, so on Node.js 20 provide one before you call `connect()`.
+
+For a guide, see [Messaging](/sdk/messaging/overview).
+
+## Node side
+
+| Server | Client | Default |
+|---|---|---|
+| L2PS messaging server | `L2PSMessagingPeer` | Off: `L2PS_MESSAGING_ENABLED=false`. It turns on only for the value `true` (any case). Launch validators run the L2PS messaging server, with `L2PS_MESSAGING_ENABLED=true`. |
+| Signaling server | `MessagingPeer` | The code default is on; the mainnet parameter sheet sets `SIGNALING_ENABLED=false`. |
+
+Ports and binds are on [Ports and exposure](/reference/ports-and-exposure).
+
+## `L2PSMessagingPeer`
+
+```typescript
+new L2PSMessagingPeer({ serverUrl, publicKey, l2psUid, signFn, nodeKey? })
+```
+
+| Config field | Notes |
+|---|---|
+| `serverUrl` | `wss://` URL, or `ws://` on `localhost`, `127.x.x.x` or `[::1]` only. Otherwise the constructor throws `remote messaging servers must use authenticated wss:`. |
+| `publicKey` | Your ed25519 public key: 64 to 256 hex characters, optional `0x`. Otherwise it throws `publicKey must be a hex string of 64-256 characters, optionally prefixed with 0x or 0X`. |
+| `l2psUid` | The subnet to join. |
+| `signFn` | `(message: string) => Promise<string> \| string`. Signs proof strings with your ed25519 key; returns hex. |
+| `nodeKey` | Optional. The node's identity key; registration is refused when the node names another key. |
+
+The constructor opens no connection.
+
+| Member | Signature | Notes |
+|---|---|---|
+| `connect` | `() => Promise<RegisteredResponse["payload"]>` | Opens the socket and registers with a signed proof. |
+| `disconnect` | `() => void` | |
+| `send` | `(to: string, encrypted: SerializedEncryptedMessage, messageHash: string)` | Sends a ciphertext you made. The class does not encrypt. Resolves on `message_sent` or `message_queued`; waits up to 15 s. |
+| `history` | `(peerKey: string, options?: { before?: number; limit?: number })` | Signed request; waits up to 10 s. |
+| `discover` | `() => Promise<string[]>` | Online peers in the subnet. |
+| `requestPublicKey` | `(targetId: string) => Promise<string \| null>` | |
+| `onMessage`, `onError`, `onPeerJoined`, `onPeerLeft`, `onConnectionStateChange` | `(handler) => void` | Each has a matching `remove...Handler`. |
+| `isConnected`, `isRegistered`, `peers` | getters | |
+
+It reconnects up to 10 times.
+
+For `send`, keep the entire message within 256 KiB and `messageHash` within 2048 bytes. The encrypted object takes only `ciphertext` (up to 128 KiB), `nonce` (up to 16 bytes) and an optional `ephemeralKey` (up to 66 bytes). Use nonempty strings for the ciphertext and nonce.
+
+For `history`, pass `before` as a whole millisecond timestamp. The default page size is 50 messages and the maximum is 200. A reply can be shorter to fit 1 MiB. Check `hasMore`. Keep at most three history reads active per key.
+
+The server replenishes its verification budget at 10 registration proofs and 15 history proofs per second. Keep proof timestamps within 5 minutes of the node clock. On `RATE_LIMITED`, pause before retrying. The error frame carries `retryAfterMs`. A waiting SDK call rejects with the message alone. Address limits use the socket address unless the operator enables proxy trust and the connection comes from a trusted proxy. In that case the server uses the last hop in `X-Forwarded-For`.
+
+## `MessagingPeer`
+
+```typescript
+new MessagingPeer({ serverUrl, clientId, publicKey, peerKeys?, trustServerKeyDirectory?, maxMessageAgeMs?, crypto? })
+```
+
+| Config field | Notes |
+|---|---|
+| `serverUrl`, `clientId`, `publicKey` | Required. |
+| `peerKeys` | `Record<clientId, { encryptionKey, signingKey }>`: each peer's ML-KEM and ML-DSA public keys, learned out of band. |
+| `trustServerKeyDirectory` | Default `false`. Use peer keys obtained and checked through a trusted channel. |
+| `maxMessageAgeMs` | Default 7 days. Older received messages are refused. |
+| `crypto` | Pass `demos.crypto` to sign and encrypt with that `Demos` instance's identity. Without it, the global `unifiedCrypto` instance is used. |
+
+`sendMessage` encrypts only to a pinned key and signs every message. A received message reaches `onMessage` only when it is signed by the pinned key of the peer it names.
+
+| Member | Notes |
+|---|---|
+| `connect()`, `disconnect()` | |
+| `pinPeer(peerId, keys)`, `ownKeys()` | |
+| `register()`, `registerAndWait()` | |
+| `discoverPeers()` | `Promise<string[]>` |
+| `sendMessage(targetId, message)` | `Promise<void>` |
+| `requestPublicKey(peerId)` | `Promise<Uint8Array>` |
+| `awaitResponse(type, filterFn?, timeout?, requestId?)`, `sendToServerAndWait(message, expectedType, options?)` | |
+| `onServerQuestion(handler)`, `respondToServer(questionId, response)` | |
+| `onMessage`, `onError`, `onPeerDisconnected`, `onConnectionStateChange` | Each has a matching `remove...Handler`. |
+
+## Proof helpers
+
+| Name | Signature | Returns |
+|---|---|---|
+| `registerProofMessage` | `(nodeKey, session, l2psUid, publicKey, timestamp)` | `l2ps-im:v2:register:<nodeKey>:<session>:<l2psUid>:<publicKey>:<timestamp>` |
+| `historyProofMessage` | `(nodeKey, session, l2psUid, peerKey, timestamp)` | `l2ps-im:v2:history:<nodeKey>:<session>:<l2psUid>:<peerKey>:<timestamp>` |
+| `peerMessagePreimage` | `(fromId, targetId, messageId, sentAt, serializedCipherText, serializedEncryptedData)` | `Uint8Array`: `demos-im:v1:message:` followed by the JSON array of the six fields |
+
+`registerProofMessage` and `historyProofMessage` throw `proof fields must be non-empty strings without ':'` or `proof timestamp must be a non-negative integer`. `nodeKey` and `session` come from the node's `hello` frame; `L2PSMessagingPeer` fills them in for you.
+
+## Types
+
+Type-only exports (35): `L2PSMessagingConfig`, `L2PSMessageHandler`, `L2PSErrorHandler`, `L2PSPeerHandler`, `L2PSConnectionStateHandler`, `MessagingCrypto`, `MessagingPeerKeys`, `SignedPeerMessage`, `MessagingPeerConfig`, `Message`, `MessageEnvelope`, `MessageType`, `ClientMessageType`, `ServerMessageType`, `ProtocolFrame`, `RegisterMessage`, `SendMessage`, `HistoryMessage`, `DiscoverMessage`, `RequestPublicKeyMessage`, `HelloFrame`, `RegisteredResponse`, `IncomingMessage`, `MessageSentResponse`, `MessageQueuedResponse`, `HistoryResponse`, `DiscoverResponse`, `PublicKeyResponse`, `PeerJoinedNotification`, `PeerLeftNotification`, `ErrorResponse`, `SerializedEncryptedMessage`, `StoredMessage`, `MessageStatus`, `ErrorCode`.
+
+## Example
+
+```typescript
+import {
+    L2PSMessagingPeer,
+    registerProofMessage,
+    PROOF_DOMAIN,
+} from "@kynesyslabs/demosdk/instant-messaging"
+
+const publicKey = "ab".repeat(32) // your ed25519 public key, hex
+
+// The constructor checks its input and opens no connection.
+const peer = new L2PSMessagingPeer({
+    serverUrl: "wss://node.example.org/l2ps-messaging",
+    publicKey,
+    l2psUid: "example_subnet",
+    signFn: async () => "", // sign with your ed25519 key here
+})
+console.log(peer.isConnected) // false
+
+try {
+    new L2PSMessagingPeer({ serverUrl: "ws://node.example.org:3006", publicKey, l2psUid: "example_subnet", signFn: async () => "" })
+} catch (e) {
+    console.log(e.message) // remote messaging servers must use authenticated wss:
+}
+
+console.log(PROOF_DOMAIN) // l2ps-im:v2
+console.log(registerProofMessage("nodekey", "session1", "example_subnet", publicKey, 1700000000000).split(":").slice(0, 3).join(":"))
+// l2ps-im:v2:register
+```
+
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19. Save as an `.mjs` file. The server URL is an example and is never contacted.
+
+## Related pages
+
+- [Messaging](/sdk/messaging/overview)
+- [Messaging API reference](/sdk/messaging/api-reference)
+- [L2PS subpath](/sdk/reference/l2ps)
+- [Ports and exposure](/reference/ports-and-exposure)

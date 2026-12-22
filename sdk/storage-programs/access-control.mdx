@@ -1,344 +1,146 @@
 ---
-title: "Access Control"
-description: "Configure who can read, write, and delete a Storage Program using the v4.0.3 ACL: owner, public, and restricted modes plus allowlists, blacklists, and groups."
+title: "Access control"
+description: "Who can read, write, delete and change the rules of a storage program."
 icon: "lock"
 ---
-# Access Control
 
-Every Storage Program carries a `StorageProgramACL` that the node consults on every read, write, and delete. This guide covers the ACL data model, the resolution priority the node uses to grant or deny a request, each of the three modes, and how to mutate the ACL after deployment.
+Every storage program has an owner and an access control list (ACL). The node checks them when a storage read call asks for a program's data, and on each operation that changes the program. The rules differ by operation: read, write and delete each have their own. Written for SDK 4.0.34 and node `v1.0.0-rc.33`.
 
-This page assumes you already have a connected `demos` instance and an `ownerAddress`. If not, start with [Getting Started](./getting-started).
+## The owner
 
-## The ACL data model
+The owner is the account that signed the create transaction. Ownership cannot be transferred. The owner can always write to the program, delete it and change its ACL.
 
-The ACL lives on the program payload as `acl` and is fully typed in `@kynesyslabs/demosdk`:
+Only the owner can change the ACL. Check the `owner` field of every program your app reads: any account can create a program, so the owner is what tells you who controls it.
 
-```typescript
-import type {
-    StorageProgramACL,
-    StorageACLMode,
-    StorageGroupPermissions,
-} from "@kynesyslabs/demosdk/storage"
+## The ACL
 
-// type StorageACLMode = "owner" | "public" | "restricted"
-
-interface StorageProgramACL {
-    /** Default behavior when no allowed/blacklist/group rule matches. */
-    mode: StorageACLMode
-    /** Addresses explicitly granted access. */
-    allowed?: string[]
-    /** Addresses explicitly denied. Takes precedence over allowed and groups. */
-    blacklisted?: string[]
-    /** Named groups, each with members and a permission set. */
-    groups?: Record<string, StorageGroupPermissions>
-}
-
-interface StorageGroupPermissions {
-    members: string[]
-    permissions: ("read" | "write" | "delete")[]
+```ts
+{
+  mode: "owner" | "public" | "restricted",
+  allowed?: string[],          // addresses that may read (restricted mode only)
+  blacklisted?: string[],      // addresses refused
+  groups?: {
+    [name: string]: {
+      members: string[],
+      permissions: ("read" | "write" | "delete")[],
+    },
+  },
 }
 ```
 
-A few invariants that come straight from the SDK source:
+If you create a program without an ACL, the mode is `owner`. The node reads only `acl`. The older payload fields `accessControl` and `allowedAddresses` have no effect.
 
-- The owner of a program (the `deployerAddress` passed to `createStorageProgram`) always has full access. They are not listed in `allowed` and cannot be put on `blacklisted`.
-- `mode` is the only required field. The other three (`allowed`, `blacklisted`, `groups`) are independent and can be combined freely.
-- If you omit `acl` entirely on `createStorageProgram`, the SDK fills in `{ mode: "owner" }`.
+On mainnet, `storageAclCap` applies from block 0. Check the whole ACL before you create a program or replace its ACL.
 
-## Resolution priority
+- Use only the fields above. The UTF-8 encoding of `JSON.stringify(acl)` can take up to 8 192 bytes.
+- Count up to 128 entries across `allowed`, `blacklisted` and all group member lists together. Repeated addresses count each time.
+- Use up to 16 groups. Each name takes 1 to 64 UTF-16 code units. Give each group a `members` array and a `permissions` array. Use each of `read`, `write` and `delete` at most once per group.
+- Use 2 to 256 lowercase hex digits per address, optionally prefixed with `0x`. Copy the full signer address, including its `0x` prefix, for write and delete checks. Read checks compare hex keys in lowercase with a common `0x` prefix.
 
-The node walks the ACL in this exact order on every operation. The first rule that matches wins.
+For example, `ACL allowed entries must be addresses in lowercase hex` means you need to check each address in `allowed`. If you see `ACL has <n> entries, more than 128`, count group members too.
 
-1. **Owner** — the program's deployer always has FULL ACCESS (read, write, delete).
-2. **Blacklisted** — if the requester is in `blacklisted`, the request is DENIED, even if they also appear in `allowed` or in a group.
-3. **Allowed** — if the requester is in `allowed`, the requested permission is granted.
-4. **Groups** — each group is checked; if the requester is a member of a group whose `permissions` include the requested action, it's granted.
-5. **Mode fallback** — when nothing above matches:
-   - `owner` → DENIED
-   - `public` → READ-only (write and delete are denied)
-   - `restricted` → DENIED
+## Rules by operation
 
-That ordering is what makes `blacklisted` strictly stronger than `allowed` and groups, and what makes `public` a true "anyone can read" default without needing to list every reader.
+The owner is not listed in the rows below; the owner's rights are in [The owner](#the-owner), with one exception for `blacklisted` described further down.
 
-## Mode reference
+| Operation | `owner` mode | `public` mode | `restricted` mode |
+| --- | --- | --- | --- |
+| Read | Owner only | Anyone; no signature needed | Addresses in `allowed`, and members of a group with `read` |
+| Write, and the field and item operations | Owner only | Owner only | Members of a group with `write` |
+| Delete | Members of a group with `delete` | Members of a group with `delete` | Members of a group with `delete` |
+| Change the ACL | Owner only | Owner only | Owner only |
 
-All three modes use the same payload-builder flow described in [Getting Started](./getting-started#step-3-sign-confirm-broadcast): build the payload, `demos.storagePrograms.sign(payload)`, `demos.confirm(tx)`, then `demos.broadcast(validityData)`.
+- `allowed` gives read access, in `restricted` mode only. To let someone write or delete, put them in a group with `write` or `delete`.
+- `blacklisted` takes precedence over `allowed` and over groups. A listed address cannot write or delete, and cannot read a `restricted` program.
+- `groups` grant `read` and `write` in `restricted` mode only. A group with `delete` grants delete in every mode.
+- In `owner` and `restricted` mode, the node refuses a read that does not carry a body-bound signature for your address.
 
-### Owner mode
+<Warning>
+Never list the owner's address in `blacklisted`. In `public` mode the node then refuses the owner's reads.
+</Warning>
 
-Default mode. Only the program's owner can read, write, or delete. Use it for personal data you never intend to share.
+## Read a program that is not public
 
-```typescript
+The node checks the ACL against your address only when the read carries a body-bound signature: a signature over the exact request that names the node. `demos.bodyBoundNodeCall` sends one. `demos.storagePrograms.read` and the `StorageProgram` read helpers do not. The node answers them as an anonymous read, so they return programs in `public` mode only, and a program in `owner` or `restricted` mode answers 403. See [Read storage programs](/sdk/storage-programs/rpc-queries#who-can-read-what).
+
+The samples on this page use `@kynesyslabs/demosdk` 4.0.34 on Node.js 20.19.0 or later, as ES modules (`.mjs`). Set `DEMOS_RPC` to a validator RPC URL for your network. See [Networks and endpoints](/concepts/networks-and-endpoints).
+
+```js
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+const rpc = process.env.DEMOS_RPC
+const mnemonic = process.env.DEMOS_MNEMONIC
+const address = process.env.STORAGE_ADDRESS
+if (!rpc || !mnemonic || !address) throw new Error("Set DEMOS_RPC, DEMOS_MNEMONIC and STORAGE_ADDRESS")
+
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(mnemonic)
+
+const reply = await demos.bodyBoundNodeCall("getStorageProgram", { storageAddress: address })
+
+if (reply.result !== 200) {
+    // 403 PERMISSION_DENIED: this address may not read it
+    console.error(reply.result, reply.response, reply.extra?.retryAfterMs)
+} else if (reply.response === null) {
+    console.log("No program at this address, or it was deleted")
+} else {
+    console.log("owner:", reply.response.owner)
+    console.log("data:", reply.response.data)
+}
+```
+
+The answer of the node call has no `acl` field. The HTTP route `GET /storage-program/<address>`, which `demos.storagePrograms.read` calls, includes it.
+
+## Change the ACL
+
+Use a disposable program you own. Set `STORAGE_ADDRESS` to its address and `DEMOS_MNEMONIC` to the recovery phrase of its throwaway owner wallet. Fund that wallet with testnet DEM. Set `READER_ADDRESS` and `EDITOR_ADDRESS` to the two members’ full Demos addresses.
+
+`StorageProgram.updateAccessControl` builds the payload. Only the owner can send it. The new ACL replaces the old one completely: send the whole ACL, with `mode`, every time.
+
+```js
+import { Demos } from "@kynesyslabs/demosdk/websdk"
 import { StorageProgram } from "@kynesyslabs/demosdk/storage"
 
-const nonce = await demos.getAddressNonce(ownerAddress)
+const rpc = process.env.DEMOS_RPC
+const mnemonic = process.env.DEMOS_MNEMONIC
+const address = process.env.STORAGE_ADDRESS
+const reader = process.env.READER_ADDRESS
+const editor = process.env.EDITOR_ADDRESS
+if (!rpc || !mnemonic || !address || !reader || !editor) {
+    throw new Error("Set DEMOS_RPC, DEMOS_MNEMONIC, STORAGE_ADDRESS, READER_ADDRESS and EDITOR_ADDRESS")
+}
 
-const payload = StorageProgram.createStorageProgram(
-    ownerAddress,
-    "personalNotes",
-    { todo: ["draft proposal", "review PR"] },
-    "json",
-    { mode: "owner" },
-    { nonce },
-)
+const demos = new Demos()
+await demos.connect(rpc)
+await demos.connectWallet(mnemonic)
+
+const payload = StorageProgram.updateAccessControl(address, {
+    mode: "restricted",
+    allowed: [reader],
+    groups: {
+        editors: { members: [editor], permissions: ["read", "write"] },
+    },
+})
 
 const tx = await demos.storagePrograms.sign(payload)
-await demos.broadcast(await demos.confirm(tx))
+const validity = await demos.confirm(tx)
+console.log("fee quote:", validity.response.data.transaction.content.transaction_fee)
+const { hash, status } = await demos.broadcastAndWait(validity)
+if (status.state !== "included") throw new Error(`ACL update ended as ${status.state} (${hash})`)
+console.log("ACL updated:", hash)
 ```
 
-Any non-owner read, write, or delete falls through to step 5 and is denied.
+After this update, `reader` can read, `editor` can read and write, and the owner keeps full access. No other account has access. An ACL update costs 2 testnet DEM at launch. Only the transaction fee applies. See [Fees and units](/concepts/fees-and-units).
 
-### Public mode
+If a sender other than the owner sends the update, the node refuses it with `Only owner can update access control`.
 
-Anyone can read. Only the owner can write or delete. Use it for announcements, profiles, indexes, or anything you want to publish openly.
+## What the modes do not do
 
-```typescript
-const payload = StorageProgram.createStorageProgram(
-    ownerAddress,
-    "publicProfile",
-    { displayName: "Alice", bio: "Web3 builder" },
-    "json",
-    { mode: "public" },
-    { nonce },
-)
-```
+The modes are rules for the storage read and write calls. They do not encrypt data. Encrypt sensitive data before you store it.
 
-Non-owner writes and deletes still hit the mode fallback and are denied — `public` only relaxes reads.
+## Related pages
 
-### Restricted mode
-
-Reads, writes, and deletes are denied by default. Access is granted only through explicit `allowed` entries or `groups`. Use it for team workspaces, multi-tenant data, or any non-public dataset with a known set of collaborators.
-
-```typescript
-const payload = StorageProgram.createStorageProgram(
-    ownerAddress,
-    "teamRoster",
-    { members: [], pendingInvites: [] },
-    "json",
-    {
-        mode: "restricted",
-        allowed: ["demos1alice...", "demos1bob..."],
-    },
-    { nonce },
-)
-```
-
-A pure `{ mode: "restricted" }` with no `allowed` and no `groups` is identical to `owner` mode — only the deployer gets through.
-
-## `allowed` and `blacklisted`
-
-These two lists are independent of `mode` and can be combined with any mode.
-
-- `allowed` grants the listed addresses all permissions (read, write, delete).
-- `blacklisted` denies the listed addresses every permission, no matter what `mode`, `allowed`, or `groups` say. It is checked before `allowed` and groups, so blacklisting always wins.
-
-A typical pattern: a public dataset where you've identified a few abusive addresses you want to lock out.
-
-```typescript
-const payload = StorageProgram.createStorageProgram(
-    ownerAddress,
-    "publicFeed",
-    { posts: [] },
-    "json",
-    {
-        mode: "public",
-        blacklisted: ["demos1spam...", "demos1abuser..."],
-    },
-    { nonce },
-)
-```
-
-Or a restricted program where one specific address gets full access while the rest of the world is denied:
-
-```typescript
-const payload = StorageProgram.createStorageProgram(
-    ownerAddress,
-    "auditLog",
-    { entries: [] },
-    "json",
-    {
-        mode: "restricted",
-        allowed: ["demos1auditor..."],
-    },
-    { nonce },
-)
-```
-
-<Note>
-The owner cannot be denied. Putting the owner's address in `blacklisted` has no effect — rule 1 (owner = full access) is checked before rule 2.
-</Note>
-
-## Groups
-
-Groups let you express role-based access without flattening every member into a single `allowed` list. Each group has a `members` array and a `permissions` array drawn from `"read"`, `"write"`, and `"delete"`.
-
-```typescript
-const payload = StorageProgram.createStorageProgram(
-    ownerAddress,
-    "teamDocument",
-    { title: "Q1 Plan", body: "" },
-    "json",
-    {
-        mode: "restricted",
-        groups: {
-            editors: {
-                members: ["demos1alice...", "demos1bob..."],
-                permissions: ["read", "write"],
-            },
-            viewers: {
-                members: ["demos1carol...", "demos1dave..."],
-                permissions: ["read"],
-            },
-        },
-    },
-    { nonce },
-)
-```
-
-In that example:
-
-- The owner can do anything (rule 1).
-- Alice and Bob can read and write but not delete.
-- Carol and Dave can read.
-- Anyone else falls through to the `restricted` mode fallback and is denied.
-
-A single address in multiple groups gets the union of those groups' permissions. `blacklisted` still overrides every group membership.
-
-## Mutating the ACL after creation
-
-Use `StorageProgram.updateAccessControl(storageAddress, acl)` to replace the ACL on an existing program. **Only the program's owner can submit this transaction** — any other signer is rejected at the node.
-
-```typescript
-// Open up an internal program to the public for read-only access.
-const aclPayload = StorageProgram.updateAccessControl(
-    storageAddress,
-    { mode: "public" },
-)
-
-const tx = await demos.storagePrograms.sign(aclPayload)
-await demos.broadcast(await demos.confirm(tx))
-```
-
-The `acl` argument is the new ACL in full — the node replaces the stored ACL with what you send. To add a member to a group, read the current ACL, mutate the `groups` map, and submit the whole object back:
-
-```typescript
-import type { StorageProgramACL } from "@kynesyslabs/demosdk/storage"
-
-const program = await StorageProgram.getByAddress(rpcUrl, storageAddress)
-if (!program) throw new Error("Program not found")
-
-// `program` does not return the ACL directly today — keep the ACL you set
-// on creation in your own state, or re-derive it from your application logic
-// before calling updateAccessControl.
-
-const nextAcl: StorageProgramACL = {
-    mode: "restricted",
-    groups: {
-        editors: {
-            members: ["demos1alice...", "demos1bob...", "demos1eve..."],
-            permissions: ["read", "write"],
-        },
-    },
-}
-
-const aclPayload = StorageProgram.updateAccessControl(storageAddress, nextAcl)
-const tx = await demos.storagePrograms.sign(aclPayload)
-await demos.broadcast(await demos.confirm(tx))
-```
-
-A few constraints worth remembering:
-
-- The owner of a program is set at creation time and cannot be changed via `updateAccessControl`. Ownership is permanent.
-- `updateAccessControl` is a regular Storage Program transaction — it incurs the same per-chunk fee as any other write. See [Getting Started → Fees](./getting-started#fees).
-- The new ACL takes effect once the transaction is included in a block. In-flight reads against the previous ACL may still succeed until the new state is committed.
-
-## Quick decision guide
-
-| You want… | Use |
-| --- | --- |
-| Personal data only you can touch | `mode: "owner"` |
-| Open read, owner-only writes | `mode: "public"` |
-| A small fixed set of collaborators | `mode: "restricted"` + `allowed` |
-| Different roles with different permissions | `mode: "restricted"` + `groups` |
-| Block known-bad addresses | any mode + `blacklisted` |
-| Open to all readers but tightened for writes | `mode: "public"` (writes are owner-only by definition) |
-
-## Convenience helpers
-
-The SDK exposes a few static helpers on `StorageProgram` that return prebuilt ACL objects so you don't have to spell them out:
-
-```typescript
-StorageProgram.privateACL()
-// { mode: "owner" }
-
-StorageProgram.publicACL()
-// { mode: "public" }
-
-StorageProgram.restrictedACL(["demos1alice...", "demos1bob..."])
-// { mode: "restricted", allowed: [...] }
-
-StorageProgram.groupACL({
-    editors: { members: ["demos1alice..."], permissions: ["read", "write"] },
-})
-// { mode: "restricted", groups: {...} }
-
-StorageProgram.blacklistACL("public", ["demos1spam..."])
-// { mode: "public", blacklisted: ["demos1spam..."] }
-```
-
-All of these return a `StorageProgramACL` you can pass straight into `createStorageProgram` or `updateAccessControl`.
-
-## Programmatic permission checks
-
-If you want to predict whether a given address would be granted a permission against a given ACL — for example, to gate UI elements before submitting a transaction — use `StorageProgram.checkPermission`:
-
-```typescript
-import { StorageProgram } from "@kynesyslabs/demosdk/storage"
-
-const acl: StorageProgramACL = {
-    mode: "restricted",
-    groups: {
-        editors: {
-            members: ["demos1alice..."],
-            permissions: ["read", "write"],
-        },
-    },
-    blacklisted: ["demos1spam..."],
-}
-
-StorageProgram.checkPermission(acl, ownerAddress, ownerAddress, "delete")
-// true  — owner always wins
-
-StorageProgram.checkPermission(acl, ownerAddress, "demos1alice...", "write")
-// true  — granted via the editors group
-
-StorageProgram.checkPermission(acl, ownerAddress, "demos1alice...", "delete")
-// false — editors do not include "delete"
-
-StorageProgram.checkPermission(acl, ownerAddress, "demos1spam...", "read")
-// false — blacklisted, even with no other rule
-```
-
-This helper runs the exact resolution priority described above, so it's a faithful preview of what the node will do.
-
-## Legacy access control (deprecated)
-
-Before v3.1.0, programs used a single string field `accessControl: "private" | "public" | "restricted" | "deployer-only"` plus a top-level `allowedAddresses` array. That shape is **deprecated** and only kept on `StorageProgramPayload` for backward compatibility with old clients. New code should always use `acl`.
-
-The mapping if you're migrating older payloads:
-
-| Legacy `accessControl` | New `acl.mode` |
-| --- | --- |
-| `"private"` | `"owner"` |
-| `"deployer-only"` | `"owner"` |
-| `"public"` | `"public"` |
-| `"restricted"` | `"restricted"` (move `allowedAddresses` into `acl.allowed`) |
-
-The SDK still exposes `StorageProgram.createStorageProgramLegacy` and `StorageProgram.updateAccessControlLegacy` for that legacy shape, both marked `@deprecated`. Don't call them in new code — the new `acl` form is strictly more expressive and is the only one that supports `blacklisted` and `groups`.
-
-## Where to go next
-
-- [Operations](./operations) — full lifecycle of a Storage Program (create, write, granular updates, delete) and how the ACL applies at each step.
-- [RPC Queries](./rpc-queries) — passing a requester identity to ACL-gated reads and listing programs by owner.
-- [API Reference](./api-reference) — every `StorageProgram` static helper, payload shape, and response type.
-- [Cookbook](/sdk/cookbook/storage-programs/examples) — end-to-end recipes including team workspaces and public profiles.
+- [Storage programs](/sdk/storage-programs/overview)
+- [Write, update and delete](/sdk/storage-programs/operations)
+- [Read storage programs](/sdk/storage-programs/rpc-queries)

@@ -1,0 +1,153 @@
+---
+title: "Web2 proxy (DAHR)"
+description: "What the node's DAHR web2 proxy does, its RPC actions and replies, the limits and their environment variables, and how to turn it off."
+icon: "globe"
+---
+
+Written from the source of node `v1.0.0-rc.33` and SDK `@kynesyslabs/demosdk` 4.0.34.
+
+DAHR (Data Agnostic HTTPS Relay) lets a client fetch an HTTP or HTTPS URL through a Demos node. The node makes the request, returns the response with hashes over its body and headers, and the client records the result on chain in a `web2Request` transaction.
+
+The feature is on by default. This page is for operators who want to know what it does on their node and how to limit or disable it. For the client side, see [DAHR reference](/sdk/web2/dahr-reference).
+
+## Flow
+
+1. The client calls the RPC method `web2ProxyRequest` with `raw.action` `CREATE`. The node opens a session and replies with `result: 200` and `response: { dahr }`, the serialized session, which carries the session id.
+2. The client calls `web2ProxyRequest` again with `raw.action` `START_PROXY`, the session id, the URL, method, headers and optional body. The node checks the URL, fetches it through a short-lived local proxy bound to `127.0.0.1`, and replies with the result (fields below).
+3. The SDK method `startProxy` then builds a `web2Request` transaction holding the request and the result's status, headers and hashes, signs it with the caller's wallet, and broadcasts it. On the beta mainnet that transaction pays the normal transaction fee in testnet DEM. See [Fees and units](/concepts/fees-and-units).
+
+Keep the session on the same node. At broadcast, the node checks that the result matches the response it fetched. A mismatch returns result `409`.
+
+The SDK needs a connected wallet to sign the RPC headers for `web2ProxyRequest`. It signs the `web2Request` transaction separately.
+
+Everything in the `web2Request` transaction is public: the URL, the method, the request headers, and the response status, headers and hashes. Do not put secrets in URLs or headers.
+
+## Request fields
+
+`web2Request.raw` carries:
+
+| Field | Meaning |
+|---|---|
+| `action` | `CREATE` or `START_PROXY`. Any other value gets `400` `Unsupported action: <action>`. |
+| `url` | Target URL. |
+| `method` | HTTP method. |
+| `headers` | Supply request headers as an object with at most 128 entries. An invalid shape or too many headers returns result `400`. |
+| `parameters` | List of `{ name, value }`. The node reads `allowNonSuccessStatus` from it. |
+
+## Result fields
+
+A successful `START_PROXY` returns `result: 200` and a `response` with:
+
+| Field | Meaning |
+|---|---|
+| `status` | HTTP status from the origin. |
+| `statusText` | Status message from the origin. |
+| `headers` | Response headers, without `set-cookie`. |
+| `data` | Response body as a string. |
+| `responseHash` | SHA-256 over the UTF-8 bytes of `data`. |
+| `responseHeadersHash` | SHA-256 over the canonicalized response headers. |
+| `requestHash` | SHA-256 over the request body. Present only when a body was sent. |
+
+## Non-2xx answers
+
+By default the node returns only 2xx origin answers. Redirects are not followed, so a 3xx answer is refused too. A refused answer gets:
+
+- `result: 502`
+- `response: null`
+- the message `Origin responded with HTTP <status>; non-2xx responses are not attested unless the request sets the allowNonSuccessStatus parameter`
+
+To accept any status, the request must carry `{ "name": "allowNonSuccessStatus", "value": true }` in `raw.parameters`. Only the boolean `true` counts. In SDK 4.0.34, pass `allowNonSuccessStatus: true` to `startProxy`, which adds that entry.
+
+## URL rules
+
+The node refuses a URL with `result: 400` when:
+
+| Rule | Message |
+|---|---|
+| Scheme is not `http` or `https` | `Invalid URL scheme. Only http(s) are allowed` |
+| URL holds a user name or password | `Invalid URL: embedded credentials are not allowed` |
+| No host name | `Invalid URL: URL must have a hostname` |
+| Host is `localhost` or ends in `.localhost` | `Localhost targets are not allowed` |
+| Host is an IP address outside public unicast space (loopback, private, link-local, reserved) | `Private, link-local, or loopback targets are not allowed` |
+| Normalized URL in `START_PROXY` exceeds 4096 characters | `Invalid URL: longer than 4096 characters` |
+| URL cannot be parsed | `Invalid URL format` |
+
+A host name is resolved when the request is made, and the node connects only to public addresses.
+
+TLS certificates of `https` targets are verified. `WEB2_INSECURE_TLS=true` turns verification off; the node refuses to start with it when `PROD=true`.
+
+The relay rejects a target that resolves to a known node address on this network with `Target is a node of this network`.
+
+## Request headers
+
+The relay drops hop-by-hop headers. If the request includes both `identity` and `signature`, the relay also drops the peer authentication headers. It discards any caller-supplied relay marker and sets `x-demos-dahr-relay: 1`. The node RPC returns HTTP `403` for requests with that marker.
+
+The SDK rejects credential headers such as `Authorization` and `X-API-Key` when you pass them to `startProxy` in `options.headers`.
+
+## Sessions
+
+- A session expires after `WEB2_SESSION_TTL_MS` without use. Default `900000` (15 minutes).
+- A `START_PROXY` with an unknown or expired session id gets `400` `DAHR instance not found`.
+- When a caller already holds `WEB2_MAX_SESSIONS_PER_CALLER` sessions, its next `CREATE` closes its least recently used session. There is no error.
+
+## Limits
+
+The HTTP body of a `web2ProxyRequest` must fit in 64 KiB, including the payload for `START_PROXY`. Larger requests get HTTP `413`. The RPC also checks the JSON size of `params[0]` against the same 64 KiB limit. The limit on response bytes is separate.
+
+The fetch and session limits below are local to your node. Set them in `.env`; the Compose file passes each one to the `node` service, and an empty value means the default.
+
+| Variable | Default | What it limits |
+|---|---|---|
+| `WEB2_SESSION_TTL_MS` | `900000` (15 min) | Idle lifetime of a session. |
+| `WEB2_MAX_SESSIONS_PER_CALLER` | `16` | Sessions one caller holds. A new one closes the least recently used. |
+| `WEB2_MAX_SESSIONS_TOTAL` | `1024` | Sessions on the node, all callers. Over it, `CREATE` gets `429`. |
+| `WEB2_MAX_INFLIGHT_PER_CALLER` | `2` | Fetches one caller has running at once. |
+| `WEB2_MAX_FETCHES_PER_MINUTE_PER_CALLER` | `10` | Fetches one caller starts per minute. |
+| `WEB2_MAX_BYTES_PER_HOUR_PER_CALLER` | `104857600` (100 MiB) | Origin response bytes one caller pulls per hour. |
+| `WEB2_MAX_INFLIGHT_TOTAL` | `32` | Fetches running at once on the node, all callers. |
+| `WEB2_MAX_RESPONSE_BYTES` | `10485760` (10 MiB) | Largest origin response. A larger one fails with `Origin response exceeds <bytes> bytes`. |
+| (fixed) | 30 s | Time limit for one origin request. |
+
+The count settings take positive integers only; the node refuses to start with any other value.
+
+Configure caller limits and proxy trust according to your deployment. See [Reverse proxy](/operators/services/reverse-proxy).
+
+### The 429 reply
+
+Over a fetch limit or the node-wide session limit, the node replies with `result: 429` and:
+
+```json
+{ "error": "WEB2_FETCH_LIMITED", "reason": "<reason>", "retryAfterSeconds": <seconds> }
+```
+
+| `reason` | Limit hit |
+|---|---|
+| `caller-inflight` | `WEB2_MAX_INFLIGHT_PER_CALLER` |
+| `caller-rate` | `WEB2_MAX_FETCHES_PER_MINUTE_PER_CALLER` |
+| `caller-bytes` | `WEB2_MAX_BYTES_PER_HOUR_PER_CALLER` |
+| `node-inflight` | `WEB2_MAX_INFLIGHT_TOTAL` |
+| `node-sessions` | `WEB2_MAX_SESSIONS_TOTAL` |
+
+## Turn it off
+
+Set `WEB2_ENABLED=false` in `.env` and recreate the node container. Then:
+
+- `web2ProxyRequest` gets `result: 403` with `Web2 (DAHR) requests are disabled on this node (WEB2_ENABLED=false)`.
+- Your node refuses to confirm `web2Request` transactions with the same message.
+
+`WEB2_ENABLED` configures DAHR service on this node.
+
+## Other replies
+
+| `result` | When |
+|---|---|
+| `400` | `CREATE` failed: `An error occurred while handling the web2 request`. |
+| `500` | Any other failure during the fetch; the message is in `extra`. |
+
+## Related pages
+
+- [DAHR reference](/sdk/web2/dahr-reference)
+- [Web2 overview](/sdk/web2/overview)
+- [Fees and units](/concepts/fees-and-units)
+- [Environment variables](/reference/environment-variables)
+- [Networking](/protocol/networking)

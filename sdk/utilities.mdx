@@ -1,72 +1,218 @@
 ---
 title: "Utilities"
-description: "Helper functions exported from @kynesyslabs/demosdk/utils — sleep, address validation, hex/object conversion, and Uint8Array Base64 encoding."
+description: "Helpers exported from @kynesyslabs/demosdk/utils: sleep, address checks, nonce helpers, Base64 for bytes, hex and object conversion, and amount conversion."
 icon: "scissors"
 ---
 
-# Utilities
+This page lists the helpers in the `@kynesyslabs/demosdk/utils` subpath of SDK 4.0.34. Import them by name:
 
-The `@kynesyslabs/demosdk/utils` subpath exposes small pure-function helpers used across the SDK. They are all framework-free and safe to import in browser or Node code.
+```javascript
+import { sleep, normalizeHexAddress } from "@kynesyslabs/demosdk/utils"
+```
+
+The samples are ES modules (save them as `.mjs`) and use top-level `await`. They run offline.
+
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19.
 
 ## Sleep
 
-```typescript
+### `sleep(ms)`
+
+Returns a `Promise` that resolves after `ms` milliseconds.
+
+- **Input:** `ms`, a finite number from 1 to `MAX_TIMER_DELAY_MS` (2147483647).
+- **Errors:** throws `RangeError` with the text `delay must be a finite number of milliseconds from 1 to 2147483647, got <ms>` for anything else, including `0`, fractions below 1, `NaN` and `Infinity`.
+
+```javascript
 import { sleep } from "@kynesyslabs/demosdk/utils"
 
-await sleep(1500) // wait 1.5 seconds
+await sleep(1500)
+console.log("waited 1.5 s")
+
+try {
+    await sleep(0)
+} catch (error) {
+    console.log(error.name, error.message)
+}
 ```
 
-`sleep(ms)` returns a `Promise<void>` that resolves after the given number of milliseconds.
+Output:
 
-## Address validation
-
-```typescript
-import { validateEd25519Address } from "@kynesyslabs/demosdk/utils"
-
-validateEd25519Address("0x1234...64hex...")  // true / false
+```text
+waited 1.5 s
+RangeError delay must be a finite number of milliseconds from 1 to 2147483647, got 0
 ```
 
-`validateEd25519Address(address)` returns `true` when `address` matches `/^0x[0-9a-f]{64}$/i` — a `0x` prefix followed by exactly 64 hex characters (case-insensitive). Use it to fail fast on malformed input before constructing transactions.
+### `assertTimerDelay(ms, label?)` and `MAX_TIMER_DELAY_MS`
 
-## Uint8Array ↔ Base64
+`assertTimerDelay` runs the same check as `sleep` and returns `ms`. The optional `label` replaces the word `delay` in the error text. `MAX_TIMER_DELAY_MS` is `2147483647`.
 
-```typescript
-import {
-    serializeUint8Array,
-    deserializeUint8Array,
-} from "@kynesyslabs/demosdk/utils"
+## Addresses
+
+A Demos address is `0x` followed by 64 lowercase hex digits.
+
+### `validateEd25519Address(address)`
+
+Returns `true` when `address` is `0x` (or `0X`) followed by exactly 64 hex digits. It checks the shape only, and it accepts upper-case digits.
+
+### `normalizeHexAddress(address)`
+
+Returns `0x` plus the input in lower case. It adds the `0x` prefix if the input has none, and replaces `0X` with `0x`. It does not check the result: run `validateEd25519Address` on it afterwards.
+
+The node refuses a transaction whose sender or recipient address has an upper-case hex digit. Call `normalizeHexAddress` on every address you receive from a user or another system before you build a transaction with it.
+
+```javascript
+import { normalizeHexAddress, validateEd25519Address } from "@kynesyslabs/demosdk/utils"
+
+const input = "0x" + "AB".repeat(32)
+console.log(validateEd25519Address(input))
+
+const address = normalizeHexAddress(input)
+if (!validateEd25519Address(address)) throw new Error("Not a Demos address: " + input)
+console.log(address === "0x" + "ab".repeat(32))
+```
+
+Output:
+
+```text
+true
+true
+```
+
+## Nonces
+
+### `assertValidNonce(nonce)`
+
+Returns `nonce` if it is a non-negative integer of type `number`. Otherwise it throws `Error` with the text `Invalid nonce: expected a non-negative integer, got <nonce>`. A numeric string such as `"3"` is refused.
+
+### `resolveNonce(customNonce, fetchCurrent, reserve?)`
+
+Picks the nonce for a new transaction:
+
+1. If `customNonce` is not `undefined`, returns it after `assertValidNonce`.
+2. Else, if `reserve` is given, awaits it and returns its value after `assertValidNonce`.
+3. Else, awaits `fetchCurrent()` and returns that value plus 1.
+
+`fetchCurrent` and `reserve` are functions that return a `Promise<number>`.
+
+```javascript
+import { assertValidNonce, resolveNonce } from "@kynesyslabs/demosdk/utils"
+
+console.log(assertValidNonce(5))
+console.log(await resolveNonce(undefined, async () => 7))
+console.log(await resolveNonce(3, async () => 7))
+
+try {
+    assertValidNonce(-1)
+} catch (error) {
+    console.log(error.message)
+}
+```
+
+Output:
+
+```text
+5
+8
+3
+Invalid nonce: expected a non-negative integer, got -1
+```
+
+## Uint8Array and Base64
+
+### `serializeUint8Array(bytes)`
+
+Returns the bytes as a Base64 string.
+
+### `deserializeUint8Array(base64)`
+
+Returns the `Uint8Array` for a Base64 string. It reverses `serializeUint8Array`.
+
+```javascript
+import { deserializeUint8Array, serializeUint8Array } from "@kynesyslabs/demosdk/utils"
 
 const bytes = new Uint8Array([1, 2, 3, 4])
 const b64 = serializeUint8Array(bytes)
-const back = deserializeUint8Array(b64) // same bytes
+const back = deserializeUint8Array(b64)
+console.log(b64, Array.from(back))
 ```
 
-`serializeUint8Array(u8)` returns a Base64 string. `deserializeUint8Array(base64)` returns the original `Uint8Array`. Useful when carrying binary payloads through JSON (e.g. wire formats that require string fields).
+Output:
+
+```text
+AQIDBA== [ 1, 2, 3, 4 ]
+```
 
 ## Data manipulation
 
-The `dataManipulation` namespace bundles object-to-hex and forge-buffer helpers used by the wire serializers:
+The `dataManipulation` namespace holds hex and object helpers.
 
-```typescript
+| Helper | Returns |
+| --- | --- |
+| `ObjectToHex(obj)` | `Promise<string>`: the JSON text of `obj`, hex-encoded, **without** a `0x` prefix. |
+| `HexToObject(hex)` | `Promise<any>`: the object parsed back from that hex. |
+| `ForgeToHex(bytes)` | `string`: the bytes as hex **with** a `0x` prefix. |
+| `HexToForge(hex)` | `Uint8Array` of length 64, filled from a `0x`-prefixed hex string. |
+| `copyCreate(obj)` | A copy made with `JSON.parse(JSON.stringify(obj))`. Fields that JSON cannot hold, such as functions and `undefined` values, are dropped. |
+
+The two hex helpers differ in their prefix: strip or add `0x` when you pass a value from one to the other.
+
+```javascript
 import { dataManipulation } from "@kynesyslabs/demosdk/utils"
 
 const hex = await dataManipulation.ObjectToHex({ foo: "bar" })
 const obj = await dataManipulation.HexToObject(hex)
+console.log(hex, obj)
 
-const forgeHex = dataManipulation.ForgeToHex(forgeBuffer) // "0x..."
-const forgeBuf = dataManipulation.HexToForge(forgeHex)    // Uint8Array(64)
+const prefixed = dataManipulation.ForgeToHex(new Uint8Array([0xde, 0xad, 0xbe, 0xef]))
+console.log(prefixed)
 
-const cloned = dataManipulation.copyCreate(obj) // deep clone via JSON round-trip
+console.log(dataManipulation.copyCreate({ a: 1, skip: undefined }))
 ```
 
-| Helper | Purpose |
-| --- | --- |
-| `ObjectToHex(obj)` | JSON-stringify and hex-encode an object. Async (returns `Promise<string>`). |
-| `HexToObject(hex)` | Inverse of `ObjectToHex`. Async. |
-| `ForgeToHex(buf)` | Convert a node-forge buffer to `0x`-prefixed hex. |
-| `HexToForge(hex)` | Convert a 64-byte hex string to a `Uint8Array(64)` accepted by node-forge. |
-| `copyCreate(obj)` | Deep-clone via `JSON.parse(JSON.stringify(...))`. Loses functions / dates / undefined; intended for plain payloads. |
+Output:
 
-<Info>
-Prefer the WebSDK-level helpers (`Demos.signMessage`, `denomination.demToOs`, etc.) for everyday use. Reach for `utils` only when you need raw byte/hex manipulation that the higher-level surface doesn't cover.
-</Info>
+```text
+7b22666f6f223a22626172227d { foo: 'bar' }
+0xdeadbeef
+{ a: 1 }
+```
+
+## Amount conversion
+
+`utils` re-exports five functions from the `denomination` module. 1 DEM = 1 000 000 000 OS; see [Fees and units](/concepts/fees-and-units).
+
+| Function | Input | Returns |
+| --- | --- | --- |
+| `demToOs(dem)` | DEM as `number` or `string` | OS as `bigint` |
+| `osToDem(os)` | OS as `bigint` | DEM as `string` |
+| `formatDem(os)` | OS as `bigint` | DEM as `string` with the unit, for display |
+| `toOsString(os)` | OS as `bigint` | OS as a decimal `string` |
+| `parseOsString(s)` | OS as a decimal `string` | OS as `bigint` |
+
+```javascript
+import { demToOs, formatDem, osToDem, parseOsString, toOsString } from "@kynesyslabs/demosdk/utils"
+
+const os = demToOs("1.5")
+console.log(os)
+console.log(osToDem(os))
+console.log(formatDem(os))
+console.log(toOsString(os))
+console.log(parseOsString("1500000000"))
+```
+
+Output:
+
+```text
+1500000000n
+1.5
+1.5 DEM
+1500000000
+1500000000n
+```
+
+## Related pages
+
+- [Fees and units](/concepts/fees-and-units)
+- [Utils, encryption and denomination](/sdk/reference/utils-and-encryption)
+- [Send DEM](/sdk/transactions/send)

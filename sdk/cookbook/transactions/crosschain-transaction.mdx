@@ -1,97 +1,122 @@
 ---
-title: "Crosschain Transaction"
-description: "You can perform a crosschain transaction via the DEMOS network with the help of the DEMOS sdk."
-icon: "square-1"
+title: "Send a cross-chain transaction"
+description: "Sign a Sepolia payment, wrap it in an XM script and have a Demos node relay it."
+icon: "link"
 ---
 
-# Crosschain Transaction
+This recipe signs a payment on Ethereum Sepolia with your EVM key, wraps it in an XM script, and sends it to a Demos node in a `crosschainOperation` transaction. The node relays the signed payment to Sepolia.
 
-You can perform a crosschain transaction via the DEMOS network with the help of the DEMOS sdk. 
+## Before you start
 
-Here is how you can send tokens on Sepolia testnet via DEMOS using the sdk:
+- **SDK:** `@kynesyslabs/demosdk@4.0.34`, in an ES module (the sample uses top-level `await`).
+- **Network.** The sample reads `DEMOS_RPC` and defaults to `https://omnipoint.demos.network/rpc`. Use the same staked validator for confirmation and broadcast. See [Networks and endpoints](/concepts/networks-and-endpoints).
+- **A funded Demos wallet.** The Demos transaction pays a fee in testnet DEM, and a new recovery phrase holds no DEM. Fund the address from the faucet at `https://faucet.demos.network` and put the recovery phrase in `DEMOS_MNEMONIC`. See [Fees and units](/concepts/fees-and-units).
+- **A funded Sepolia key.** The EVM key pays the amount and the Sepolia gas. Put the private key in `EVM_PRIVATE_KEY`. Never print it or commit it.
+- **A Sepolia RPC URL** for your own client, in `EVM_RPC`. The SDK reads the fee data and signs against it.
+- **A recipient** on Sepolia, in `EVM_TO`.
+- **A node with XM switched on.** An operator can turn cross-chain operations off with `XM_ENABLED=false`.
 
-### 0. Imports
+## Sample
 
-The following imports will be needed to create the transaction.
-
-```typescript
+```ts
+// xm-send.mjs
 import {
-  Demos,
-  prepareXMPayload,
-  prepareXMScript,
-} from "@kynesyslabs/demosdk/websdk";
+    Demos,
+    prepareXMPayload,
+    prepareXMScript,
+} from "@kynesyslabs/demosdk/websdk"
+import { EVM } from "@kynesyslabs/demosdk/xmcore"
 
-import { EVM } from "@kynesyslabs/demosdk/xm-websdk";
-```
+const demosRpc = process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc"
+const mnemonic = process.env.DEMOS_MNEMONIC
+const sepoliaRpc = process.env.EVM_RPC
+const sepoliaKey = process.env.EVM_PRIVATE_KEY
+const to = process.env.EVM_TO
+if (!mnemonic || !sepoliaRpc || !sepoliaKey || !to) {
+    throw new Error(
+        "Set DEMOS_MNEMONIC, EVM_RPC, EVM_PRIVATE_KEY and EVM_TO",
+    )
+}
 
-### 1. Creating the EVM payload
+// 1. Sign a Sepolia payment with your EVM key.
+const evm = await EVM.createForChain(sepoliaRpc, 11155111)
+if (!evm.connected) throw new Error("Check that EVM_RPC serves Sepolia")
+await evm.connectWallet(sepoliaKey)
+const signedPayment = await evm.preparePay(to, "0.0001") // amount in ETH
 
-You can create the payload for Sepolia via the crosschain module of the sdk as follows:
-
-```typescript
-const sepolia_rpc = "https://rpc.ankr.com/eth_sepolia"
-const evm = await EVM.create(sepolia_rpc);
-await evm.connectWallet(
-  "e0a00e307....." // fill in with your sepolia private key
-);
-
-const evm_tx = await evm.preparePay(
-    "0xda3ea78Af43E6B1c63A08cD0058973F14e5556b0",
-    "0.000000001",
-)
-```
-
-The `evm_tx` will be a signed transaction to move 0.000000001 Sepolia ETH from the connected wallet to`0xda3ea78Af43E6B1c63A08cD0058973F14e5556b0`.
-
-### 2. Converting the payload into an XMScript
-
-The [XMScript](../../cross-chain/the-xmscript) contains information that helps a DEMOS node understand what to do with a signed crosschain payload.
-
-```typescript
+// 2. Wrap it in an XM script.
 const xmscript = prepareXMScript({
-  chain: "eth",
-  subchain: "sepolia",
-  signedPayloads: [evm_tx],
-  type: "pay",
-});
-```
+    chain: "eth",
+    subchain: "sepolia",
+    signedPayloads: [signedPayment],
+    type: "pay",
+})
 
-The `xmscript` will be embedded into a DEMOS transaction and sent to the DEMOS network in the upcoming sections.
-
-### 3. Creating a DEMOS instance
-
-A DEMOS identity is needed to sign the outgoing DEMOS transaction.
-
-```typescript
+// 3. Connect to Demos with a funded wallet.
 const demos = new Demos()
-
-const demos_rpc = "https://node2.demos.sh";
-await demos.connect(demos_rpc);
-
-const mnemonic = demos.newMnemonic()
+await demos.connect(demosRpc)
 await demos.connectWallet(mnemonic)
+
+// 4. Build and sign the Demos transaction that carries the script.
+const tx = await prepareXMPayload(xmscript, demos)
+
+// 5. Confirm, broadcast and wait for a block.
+const validity = await demos.confirm(tx)
+console.log("Signed fee fields (OS):", validity.response.data.transaction.content.transaction_fee)
+const { hash, broadcast, status } = await demos.broadcastAndWait(validity)
+console.log(`Transaction ${hash}: ${status.state} in block ${status.blockNumber}`)
+console.log("Node answer:", JSON.stringify(broadcast.response))
 ```
 
-### 4. Converting the XMScript to a Demos transaction
+## Steps
 
-You can convert the `xmscript` into a DEMOS transaction by calling `prepareXMPayload` and passing the `xmscript` and the `Demos` instance.
+<Steps>
+  <Step title="Sign the Sepolia payment">
+    `EVM.createForChain(sepoliaRpc, 11155111)` checks that the RPC serves Sepolia. `preparePay(to, amount)` signs a payment of `amount` ETH, given as a string. Nothing is sent to Sepolia yet.
+  </Step>
+  <Step title="Build the XM script">
+    `prepareXMScript` puts the signed payment into one operation with chain `eth`, subchain `sepolia` and task type `pay`. See [XM scripts](/sdk/cross-chain/the-xmscript).
+  </Step>
+  <Step title="Connect to Demos">
+    Call `connect` before anything that signs. Signing reads the network rules from the node.
+  </Step>
+  <Step title="Build the Demos transaction">
+    `prepareXMPayload(xmscript, demos)` builds a `crosschainOperation` transaction, sets its nonce from the node and signs it with your Demos wallet. To set the nonce yourself, pass `{ nonce }` as the third argument.
+  </Step>
+  <Step title="Confirm and broadcast">
+    `confirm` has the node validate the transaction. The reply carries the signed fee fields. Only native sends get a total fee quote. `broadcastAndWait` submits it and polls until the Demos transaction is `included` or `failed`.
+  </Step>
+</Steps>
 
-```typescript
-const tx = await prepareXMPayload(xmscript, demos);
-```
+### Which Sepolia RPC the node uses
 
-The `tx` will be a signed Demos transaction containing the Sepolia tx.
+The node sends the signed payment through its own configured RPC endpoint for the chain. `prepareXMScript` accepts an `rpc` field, but the node uses it only if its operator has listed that host in `XM_RPC_ALLOWLIST`. Leave `rpc` out.
 
-### 5. Broadcasting to a Demos node
+### Signing window
 
-You can now broadcast the transaction as shown:
+A signed Demos transaction names a reference block. On mainnet the node accepts it only while that block is at most 10 blocks behind the chain head. Confirm soon after `prepareXMPayload`; if you wait longer, build and sign again.
 
-```typescript
-// confirm tx
-const validityData = await demos.confirm(tx);
-console.log("validityData", validityData);
+## Check it worked
 
-// execute
-const res = await demos.broadcast(validityData);
-console.log("res", res);
-```
+On success, the script prints `included` and a block number for the Demos transaction. Check the node answer for the XM outcome. Confirm the payment separately on Sepolia. Check the hash again later with `await demos.getTransactionStatus(hash)`.
+
+## If it fails
+
+| Message | What to do |
+|---|---|
+| `[Confirm] Transaction is not valid: [Tx Validation] [FEATURE DISABLED] Cross-chain (XM) operations are disabled on this node (XM_ENABLED=false)` | This node does not run cross-chain operations. Use another RPC URL. |
+| `[Confirm] Transaction is not valid: [Tx Validation] [STRUCTURE ERROR] XM script ...` | The node refused the script's shape, for example an unknown chain or task type. Build it with `prepareXMScript` as above. |
+| `[Confirm] Transaction is not valid: [Tx Validation] [NONCE ERROR] ...` | The nonce is already used or too far ahead. Build and sign the transaction again without a custom nonce. |
+| `[Confirm] Transaction is not valid: [Tx Validation] [REFERENCE BLOCK ERROR] ... sign the transaction again` | Too many blocks passed since signing. Build and sign again. |
+| `NetworkInfoUnavailableError` | `connect` was not called, or the node did not answer. Check `DEMOS_RPC`. |
+
+More error texts are on [SDK errors](/sdk/errors).
+
+Written for `@kynesyslabs/demosdk@4.0.34`, node `v1.0.0-rc.33` on the beta mainnet, Node.js 22.23.3, 2026-12-19. Only `prepareXMScript` ran, offline with a stand-in payload. The full sample was type-checked.
+
+## Related pages
+
+- [Cross-chain overview](/sdk/cross-chain/overview)
+- [EVM chains](/sdk/cross-chain/evm)
+- [XM scripts](/sdk/cross-chain/the-xmscript)
+- [Fees and units](/concepts/fees-and-units)

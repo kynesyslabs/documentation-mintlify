@@ -1,0 +1,116 @@
+---
+title: "MCP tools and troubleshooting"
+description: "The seven read-only tools the node's MCP server serves, their inputs, outputs and errors, how to read the server's status, and fixes for common problems."
+icon: "toolbox"
+---
+
+The node's MCP server serves seven tools. All of them are read-only: none changes the node, its chain or its peers. To turn the server on and reach it, see [Enable the MCP server](/operators/services/mcp-server).
+
+## Calling a tool
+
+An MCP client calls a tool with a `tools/call` request. With the MCP TypeScript SDK client, pass one object: `client.callTool({ name, arguments })`. Tools without input accept an empty `arguments` object or none.
+
+A tool returns its result as MCP text content that holds a JSON string. For example, a node with one peer answers `get_peer_count` with:
+
+```json
+{ "content": [{ "type": "text", "text": "{\"peerCount\":1}" }] }
+```
+
+Parse `content[0].text` as JSON to read the fields:
+
+```js
+const data = JSON.parse(result.content[0].text) // { peerCount: 1 }
+```
+
+## Tools
+
+| Tool | Input | Output fields |
+|---|---|---|
+| `get_network_status` | none | `serverPort`, `connectionString`, `signingAlgorithm`, `isSignalingServerStarted`, `lastBlockNumber`, `lastBlockHash`, `rpcFee` |
+| `get_node_identity` | none | `publicKey`, `publicIP`, `signingAlgorithm` |
+| `get_last_block` | none | `number`, `hash`, `proposer`, `status`, `content` |
+| `get_block_by_number` | `blockNumber` (number, minimum `0`, required) | `number`, `hash`, `proposer`, `status`, `content` |
+| `get_chain_height` | none | `height`, `lastBlockHash` |
+| `get_peer_list` | none | `peerCount`, `peers` (each with `identity`, `connectionString`, `isConnected`) |
+| `get_peer_count` | none | `peerCount` |
+
+Notes on the fields:
+
+- `publicKey` is an array of byte values, not a hex string. It is `null` when the node has no key pair loaded.
+- `height` is the number of the last block, the same value as `number` from `get_last_block`.
+- `isConnected` is always `true`: the tool lists the peers in the node's peer list that have an identity, and does not test the connection. `get_peer_count` counts the same peers.
+- `proposer` is a string.
+- `rpcFee` is the RPC fee in DEM. Its initial value comes from `RPC_FEE`.
+- `tools/list` describes each tool's input as JSON Schema. The tools without input have an object schema with no properties.
+
+The same data is on the node's public RPC port: blocks through the node calls `getLastBlock`, `getBlockByNumber` and `getLastBlockNumber` (see [Node calls](/reference/node-calls)), and the node's key, connection string and peers through `GET /publickey`, `GET /connectionstring` and `GET /peerlist` (see [HTTP endpoints](/reference/http-endpoints)).
+
+## Errors
+
+The server reports these errors when a tool call fails.
+
+| Case | Error message |
+|---|---|
+| The node cannot serve a block read right now or the reply is too large (`get_last_block` or `get_block_by_number`) | `Tool execution failed: Block read busy` |
+| The block does not exist (`get_block_by_number`) | `Tool execution failed: Failed to get block <blockNumber>` |
+| The input does not match the schema, for example a negative or missing `blockNumber` | `Tool execution failed: ` followed by the validation details |
+| A tool name the server does not serve | `Tool '<name>' not found` |
+
+## Server status
+
+### `GET /mcp`
+
+The node's RPC port (default `53550`) answers `GET /mcp`:
+
+```json
+{"enabled":false,"transport":"sse","status":"stopped"}
+```
+
+| Field | Meaning |
+|---|---|
+| `enabled` | `true` when the MCP server started in this run. It is `false` when `MCP_ENABLED` is off, when the node booted without peers, and when the start failed. |
+| `transport` | Always `"sse"`. |
+| `status` | `"running"` when the server started and listens on its port, else `"stopped"`. |
+
+### `GET /health/subsystems`
+
+The same port answers `GET /health/subsystems` with two fields: `dormant`, and `subsystems` with one entry per subsystem. The `mcp` entry tells you why the server is or is not running:
+
+| `status` | When | Other fields |
+|---|---|---|
+| `ready` | The server started. | `port` (where it listens), `requestedPort` (the port it asked for), `enabled: true` |
+| `skipped` | `MCP_ENABLED` is off. | `extra.reason: "MCP_ENABLED=false"`, `enabled: false` |
+| `skipped` | The node booted with an empty peer list (dormant mode). | `extra.reason: "no peers"` |
+| `failed` | The start threw an error. | `lastError` is set; the node log has the error |
+
+### Metrics
+
+When the node's metrics are on, two gauges carry the same state with the label `subsystem="mcp"`:
+
+- `demos_subsystem_up` is `1` when the entry is `ready`, else `0`.
+- `demos_subsystem_skipped` is `1` when the entry is `skipped`, else `0`.
+
+A failed start shows as `0` on both. See [Metrics and alerts](/reference/metrics-and-alerts).
+
+## Troubleshooting
+
+Read the node log with `docker compose logs node`. Run the `curl` checks from inside the container with `docker compose exec node`.
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `mcp` entry `skipped` with reason `MCP_ENABLED=false` | The flag is off or has a value other than `true` or `1`. | Set `MCP_ENABLED=true` in `.env` and recreate the node container. |
+| `mcp` entry `skipped` with reason `no peers` | The node's peer list was empty at boot. The node starts the MCP server only during boot. | Fix the node's peers (see [Join a network](/operators/join-network)), then restart the node. |
+| `mcp` entry `failed`; log line with `[MCP] Failed to start MCP server:` | The server could not start. The rest of the log line is the error. | Fix the cause the error names. The node keeps running without MCP meanwhile. |
+| Log line with `[PORT] mcp drifted from <requested> to <port>` | The requested port was taken inside the container. | Connect to the `port` shown in `GET /health/subsystems`, or set a free `RPC_MCP_PORT`. |
+| Changing `MCP_SERVER_PORT` has no effect | Docker Compose does not pass `MCP_SERVER_PORT` to the container. | Set `RPC_MCP_PORT` in `.env` and recreate the node container. |
+| Connection refused on port `3001` from the host or another machine | Compose does not publish the MCP port, and the server listens on `localhost` inside the container. | Connect from inside the container with `docker compose exec node`. Do not publish the port or open a firewall port for it. |
+| `POST /message` answers `401` with `{"error":"Invalid or missing sessionId"}` | The `sessionId` is missing, or its SSE stream is closed. | Open `GET /sse`, keep it open, and post to `/message` with that session’s `sessionId` query parameter. |
+| With `docker-compose.proxy.yml`, the node exits at boot with `[PROXY] Proxy mode is enabled but MCP_BASIC_AUTH_HASH is unset or still the placeholder, so the proxy would reject every caller.` | `MCP_ENABLED=true` in proxy mode needs a real bcrypt hash. | Set `MCP_BASIC_AUTH_HASH` to a hash from `caddy hash-password`, or set `PROXY_ALLOW_PLACEHOLDER_AUTH=true` to keep the route closed. See [Reverse proxy](/operators/services/reverse-proxy). |
+| The proxy’s `/mcp/` route cannot reach MCP | The proxy cannot reach a server that listens on `localhost` inside the node container. | Use `docker compose exec node` instead. The MCP server has no remote access. |
+
+## Related pages
+
+- [Enable the MCP server](/operators/services/mcp-server)
+- [Health and readiness](/operators/health-and-readiness)
+- [Boot refusals](/reference/boot-refusals)
+- [Ports and exposure](/reference/ports-and-exposure)

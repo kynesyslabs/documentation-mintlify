@@ -1,0 +1,144 @@
+---
+title: "Sudo endpoints"
+description: "The three RPC methods only the genesis sudo key may call, how they are signed, their parameters, replies and errors, and the operator route GET /rate-limit/stats."
+icon: "user-lock"
+---
+
+Written from the source of node `v1.0.0-rc.33`.
+
+Three RPC methods (the SUDO methods) answer only to the sudo key: `rate-limit/unblock`, `getCampaignData` and `awardPoints`. They use the main RPC route, `POST /` on `RPC_PORT`.
+
+## Who may call them
+
+The sudo key is the `properties.sudoPubkey` field of the network's genesis block: an ed25519 public key, `0x` and 64 lowercase hex characters. It is the same key on every node of a network. There is no per-node setting. If the genesis names no `sudoPubkey`, no one can call these methods.
+
+If you run a node but do not hold that key, you cannot call these methods on it. For your own node, use [`GET /rate-limit/stats`](#get-rate-limitstats).
+
+## How a call is signed
+
+A SUDO call must use the body-bound signature form, signed for the node it is sent to. The request carries these headers:
+
+| Header | Value |
+|---|---|
+| `identity` | `ed25519:` followed by the sudo public key (`0x` and 64 hex characters) |
+| `timestamp` | Milliseconds since the Unix epoch |
+| `body-hash` | SHA-256 of the exact request body, hex |
+| `audience` | The public key of the node called, lowercase hex without `0x` |
+| `signature` | Signature over the SHA-256 of `DEMOS_HTTP_AUTH_V2:<genesis block hash>:<identity>:<timestamp>:<body-hash>:<audience>` |
+
+The full format is in [Signed requests](/reference/signed-requests).
+
+The timestamp must:
+
+- be within 5 minutes of the node's clock;
+- be no more than 5 seconds ahead of the node's clock;
+- be no more than 2 seconds before the node last started;
+- be later than the last SUDO call this node accepted. The node keeps that time in a file named `<identity>.sudo-floor.json`, next to its signing record on the state volume.
+
+A call signed for one node is refused by every other node. Call each node separately.
+
+`demos.call` in the SDK sends the older signature form, which these methods refuse with HTTP 401. Use the node's `scripts/sudo-call.ts`.
+
+## Call a SUDO method
+
+The release image contains `scripts/sudo-call.ts`. It reads the sudo key's recovery phrase from a file, fetches the node's genesis hash and public key, signs the call and prints the reply.
+
+```bash
+docker compose run --rm --no-deps \
+  -v "$PWD/sudo.mnemonic:/run/sudo.mnemonic:ro" \
+  node bun scripts/sudo-call.ts \
+  --rpc "$NODE_RPC" --method getCampaignData \
+  --mnemonic-file /run/sudo.mnemonic
+```
+
+- `--rpc`: the RPC URL of the node to call. Set `NODE_RPC` in your shell.
+- `--method`: `rate-limit/unblock`, `getCampaignData` or `awardPoints`.
+- `--params`: the JSON `params` array. Default `[]`.
+- `--mnemonic-file`: the recovery phrase of the sudo key. Instead of the file, the script also reads the variable `SUDO_MNEMONIC`.
+
+The script refuses a plain `http` URL to a host other than `localhost`, `127.0.0.1` or `[::1]`. Set `SUDO_CALL_ALLOW_HTTP=1` to allow it over a network path you trust.
+
+The script exits with `0` when the node answered with HTTP 2xx, `1` on any other HTTP status, and `2` when it could not make the call.
+
+## Methods
+
+### `rate-limit/unblock`
+
+Lifts rate-limit blocks on client IP addresses.
+
+- **Params:** an array of IP address strings. The array is `params` itself.
+- **Reply:** `result: 200`, `response: { message: "Rate limit unblock processed", results }`, with one entry per address in `results`.
+- **Errors:** `result: 400`, `response: "Invalid input. Expected an array of strings."` when `params` is not an array.
+
+```bash
+--method rate-limit/unblock --params '["203.0.113.4"]'
+```
+
+### `getCampaignData`
+
+Returns incentive campaign figures computed from the GCR.
+
+- **Params:** none.
+- **Reply:** `result: 200`, the figures in `response`.
+
+```bash
+--method getCampaignData
+```
+
+### `awardPoints`
+
+Builds an incentive award transaction, signs it with the node's own key and adds it to the node's mempool. The award applies when a block includes it.
+
+- **Params:** `params[0]` is an object with:
+  - `message`: an array of accounts, each with a positive `points` and one of:
+    - `username` and `platform` (`twitter`, `discord`, `telegram` or `github`);
+    - `chain` (as `chain.subchain`, for example `eth.mainnet`) and `address`;
+    - `address` (a Demos address).
+  - `bucket`: `"weeklyChallenge"` for ordinary points, or `"validatorRewards"` for validator points, which are kept apart.
+- **Reply:** `result: 200`, `response: { awardedAccounts }`. `awardedAccounts` is `{ success, message, txhash, confirmationBlock }` when the award was queued (`message: "Points awarded"`), or `{ success: false, message, error? }` when it was not.
+- **Errors:**
+  - `result: 400`, `response: { error: "Invalid params: missing message" }` when `params[0].message` is missing.
+  - `success: false` with `bucket is required: ...` or `unknown bucket ...` for a missing or unknown `bucket`.
+  - `success: false` with `this node does not sign with the genesis award signer key` when the node's own key is not the genesis `sudoPubkey`. Other nodes refuse an award that this key did not sign, so only a node that runs with the sudo key can create one.
+
+This example awards 10 ordinary points to the account that linked the GitHub user `octocat`:
+
+```bash
+--method awardPoints --params '[{"bucket":"weeklyChallenge","message":[{"username":"octocat","platform":"github","points":10}]}]'
+```
+
+## Errors common to all three
+
+| HTTP status | Body | Cause |
+|---|---|---|
+| 401 | `{ "error": "Invalid signature", "details": "..." }` | Bad signature, a request signed for another node (`Request is for another node`), or a timestamp outside the window (`Auth timestamp outside acceptable window`, `Auth timestamp predates this node's start`, `Auth timestamp is ahead of this node's clock`). An older-form request gets `Missing timestamp header — update your SDK (auth now requires a timestamp-bound signature)`. |
+| 401 | `result: 401`, `response: "<method> requires a body-bound signature"` | No `body-hash` header. |
+| 401 | `result: 401`, `response: "<method> must be signed for this node: name its public key as the audience"` | No `audience` header. |
+| 401 | `result: 401`, `response: "sudo call dated <time> is not after the last one this node accepted (<time>); sign it again"` | Timestamp not later than the last accepted sudo call. |
+| 200 | `result: 401`, `response: "Unauthorized sender"` | Valid signature from a key that is not the genesis `sudoPubkey`. |
+
+Check both the HTTP status and `result`.
+
+## `GET /rate-limit/stats`
+
+Returns the node's rate limiter statistics as JSON. It is allowed when:
+
+- the request carries a valid signature from the genesis `sudoPubkey`; or
+- it comes from the node's own loopback address and carries none of the headers `x-forwarded-for`, `x-real-ip`, `cf-connecting-ip`, `forwarded`.
+
+Otherwise it answers HTTP 401 with `{ "error": "Unauthorized" }`.
+
+Under Docker Compose, send the request from inside the node container, so that it arrives on loopback:
+
+```bash
+docker compose exec node curl -fsS http://localhost:53550/rate-limit/stats
+```
+
+`53550` is the default `RPC_PORT`. If you set `RPC_PORT` in `.env`, use that value.
+
+## Related pages
+
+- [Signed requests](/reference/signed-requests)
+- [RPC methods](/reference/rpc-methods)
+- [HTTP endpoints](/reference/http-endpoints)
+- [Points](/protocol/incentives/points)

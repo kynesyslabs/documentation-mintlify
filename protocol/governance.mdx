@@ -1,0 +1,114 @@
+---
+title: "Network governance"
+description: "How validators change network parameters by proposal and vote: what can change, how votes are weighed, and when a change takes effect. Not active on mainnet."
+icon: "scale-balanced"
+---
+
+Network governance lets validators change a short list of network parameters with an on-chain proposal and a vote. A proposal that gets at least two thirds of the voting weight takes effect at a block height its proposer chose. Every node applies it at the same block.
+
+<Warning>
+Not active on mainnet: fork `networkGovernance` has no activation height. Until a height is scheduled, the node refuses proposals and votes with `network governance is not active at this height`.
+</Warning>
+
+## Status
+
+The mainnet genesis template sets `networkGovernance` to `activationHeight: null`. The fork gates two transaction types, `networkUpgrade` (a proposal) and `networkUpgradeVote` (a vote). While the fork is inactive, the node refuses both types, and any transaction that carries a governance edit, at RPC intake, at pool admission and when a block is applied.
+
+Turning governance on is a change to the fork schedule at a chosen height. See [Network rules](/protocol/network-rules) for which forks are on.
+
+## What a proposal can change
+
+A proposal names the parameters it changes and their new values. These are the keys it may name:
+
+| Key | What it sets |
+|---|---|
+| `minValidatorStake` | Minimum validator stake, in OS |
+| `networkFee` | The network component of the flat per-transaction fee, in DEM |
+| `rpcFee` | The RPC component of the flat per-transaction fee, in DEM |
+| `additionalFee` | An extra flat fee component, in DEM; 0 by default |
+| `networkFeeBurnPct`, `networkFeeTreasuryPct` | How the network fee is split between burn and treasury |
+| `additionalFeeBurnPct`, `additionalFeeTreasuryPct` | The same split for the additional fee |
+| `specialOpsBurnPct`, `specialOpsTreasuryPct`, `specialOpsRpcPct` | The split of the special-operations fee |
+| `featureFlags` | Named features switched on or off |
+
+A proposal that names any other key is refused. Two keys in particular cannot change by proposal:
+
+- `shardSize` never changes by proposal. The committee size comes from the genesis block and changes only with a new genesis.
+- `blockTimeMs` is not in the governable set today. Block time comes from `CONSENSUS_TIME`.
+
+## Parameters before any proposal
+
+The node starts from the values in its environment, or from the built-in default when the variable is unset. Active proposals are applied on top.
+
+| Setting | Built-in default | Mainnet parameter sheet |
+|---|---|---|
+| `NETWORK_FEE` | 1 DEM | 1 |
+| `RPC_FEE` | 1 DEM | 1 |
+| `MIN_VALIDATOR_STAKE` | 1 000 000 000 000 OS (1000 DEM) | 1000000000000 |
+| `CONSENSUS_TIME` | unset: 10 s blocks | 10 |
+
+There is no `SHARD_SIZE` variable. The committee size is `properties.shardSize` in the genesis block, between 3 and 100. The mainnet template sets 10.
+
+The mainnet sheet is `docs/mainnet/parameters.env` in the node repository. Docker Compose passes these values from the node's `.env` file to the node container. Every validator must run the same values.
+
+## Fees are flat
+
+Transactions that pay gas have a flat transaction fee. The size of its payload does not change the fee. On mainnet, from block 0 (fork `gasFeeSeparation`), a native send pays the amount plus `NETWORK_FEE` plus `RPC_FEE`. With the mainnet values that is the amount plus 2 DEM, in testnet DEM. See [Fees and units](/concepts/fees-and-units) for units and for what each transaction type pays.
+
+A passed proposal on `networkFee`, `rpcFee` or `additionalFee` changes these flat amounts for fee-paying transactions once the change takes effect.
+
+## How a proposal moves
+
+<Steps>
+<Step title="Confirmation and snapshot">
+The proposal is applied in a block. The node records the last block number it has at that moment as the proposal's snapshot block. The validator set at the snapshot block is the electorate for this proposal.
+</Step>
+<Step title="Voting window">
+The tally block is the snapshot block plus 100. Votes are accepted up to the tally block.
+</Step>
+<Step title="Tally">
+At the first block at or after the tally block, the node counts the weight of the approving votes. The proposal passes if that weight is at least ceil(2 × W / 3), where W is the total weight at the snapshot block. W must be above 0. A validator that does not vote counts as a no. A proposal that does not pass is rejected.
+</Step>
+<Step title="Activation">
+The proposer sets `effectiveAtBlock` in the proposal. It must be at least the snapshot block plus 150. The proposal becomes active at the first block whose number is at or above `effectiveAtBlock`.
+</Step>
+<Step title="Refresh">
+When the block that activated a proposal is committed, the node reloads its network parameters. The new values apply from then on.
+</Step>
+</Steps>
+
+### Vote weight
+
+- While fork `nftValidatorGating` is active at the snapshot block, each validator seat counts 1. Stake does not matter. On mainnet this fork is on from block 0.
+- Otherwise a vote counts the validator's stake at the snapshot block.
+
+The rule is read at the snapshot block, so the votes and the total W always follow the same rule.
+
+### How active proposals combine
+
+The node builds its parameters in a fixed order. It starts from the environment values, then folds the active proposals in order of `effectiveAtBlock`, lowest first. Proposals with the same `effectiveAtBlock` go in order of `proposalId`. Each proposal overwrites the keys it names, so a later proposal wins on a key. For `featureFlags`, each named flag is overwritten and the others stay.
+
+So the order is: active proposals, then environment, then the built-in default.
+
+### Same on every node
+
+The tally and the activation run inside the database transaction of the block. They commit or roll back with the block. The node refreshes its in-memory parameters only after the commit, so memory is never ahead of the database. If that refresh fails, the node logs the error and keeps the values it has loaded. Block work then waits for a successful read before it checks fees on the next block.
+
+## Parameter locks
+
+A proposal that is pending, approved or activating holds every key it names. A later proposal that names any held key is skipped: the node does not apply it. The first proposal in block order keeps the key. A rejected proposal and an active proposal no longer hold their keys.
+
+## What governance does not do
+
+- It does not run while `networkGovernance` is inactive. There are no proposals, votes or parameter changes on mainnet today.
+- It does not change `shardSize`.
+- It does not change block time.
+- It does not charge by payload size. Fees are flat.
+- It does not apply a change before `effectiveAtBlock`, or before the voting window has closed.
+
+## Related pages
+
+- [Network rules](/protocol/network-rules): which forks are on, and from which block.
+- [Fees and units](/concepts/fees-and-units): DEM, OS and what each transaction pays.
+- [Governance in the SDK](/sdk/governance): the proposal and vote transactions.
+- [Validator seats](/operators/validator-seats): how a seat is held.

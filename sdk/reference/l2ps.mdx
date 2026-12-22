@@ -1,0 +1,179 @@
+---
+title: "L2PS subpath"
+description: "Values exported by @kynesyslabs/demosdk/l2ps in SDK 4.0.34: the L2PS class, settlement helpers, history signing helpers and the channel namespaces."
+icon: "shield-halved"
+---
+
+Generated from the `@kynesyslabs/demosdk` 4.0.34 exports map and `src/l2ps/` in the SDK source. Node behaviour is that of `v1.0.0-rc.33`.
+
+```typescript
+import { L2PS } from "@kynesyslabs/demosdk/l2ps"
+```
+
+The subpath exports 22 values: one class, 17 functions and constants, and four namespaces. For what a subnet is and how settlement works, see [L2PS](/protocol/l2ps). For a task-based guide, see [Private transfers with L2PS](/sdk/l2ps).
+
+## `L2PS` class
+
+One `L2PS` instance holds the AES-256-GCM key of one subnet. Instances are kept in a static registry keyed by their id.
+
+| Member | Signature | Returns | Notes |
+|---|---|---|---|
+| `L2PS.create` | `(privateKey?: string, iv?: string)` | `Promise<L2PS>` | `privateKey` is 64 hex characters or a 32-byte forge byte string. Omitted: 32 random bytes. `iv` is used as given and only decrypts payloads that carry no `nonce`. Omitted: 12 random bytes. An empty `iv` throws. |
+| `L2PS.getInstance` | `(id: string)` | `L2PS \| undefined` | Looks up the registry. |
+| `L2PS.getInstances` | `()` | `L2PS[]` | Every registered instance. |
+| `L2PS.hasInstance` | `(id: string)` | `boolean` | |
+| `L2PS.removeInstance` | `(id: string)` | `boolean` | `false` when the id is not registered. |
+| `getId` | `()` | `string` | SHA-256 of the key, 64 hex characters. The `id` field is private in the type definitions; read it with `getId()`. |
+| `getConfig` / `setConfig` | `()` / `(config: L2PSConfig)` | `L2PSConfig \| undefined` / `void` | `setConfig` throws `Valid configuration with UID is required` without `config.uid`. |
+| `config` | `L2PSConfig \| undefined` | | Public field. When set, `config.uid` is the subnet uid written into every payload; otherwise the instance id is used. |
+| `getKeyFingerprint` | `()` | `Promise<string>` | First 16 hex characters of the key hash. |
+| `encryptTx` | `(tx: Transaction, senderIdentity?)` | `Promise<L2PSTransaction>` | Wraps a signed transaction in an `l2psEncryptedTx` transaction with amount 0. |
+| `decryptTx` | `(tx: L2PSTransaction, options?: { chainId?: number; requireL2psDomain?: boolean })` | `Promise<Transaction>` | Decrypts, then checks the inner hash and the inner signature. |
+| `encryptBytes` | `(plaintext: Uint8Array)` | `Promise<L2PSEncryptedBytes>` | Encrypts any bytes under the subnet key. |
+| `decryptBytes` | `(payload: L2PSEncryptedBytes)` | `Promise<Uint8Array>` | Inverse of `encryptBytes`. |
+| `toJSON` | `()` | `{ id, config }` | The key and IV are not serialised. |
+
+### Encryption
+
+- Each `encryptTx` and `encryptBytes` call uses a fresh 12-byte nonce. The nonce is returned in the payload and is also bound into the authentication tag.
+- `encryptTx` pads the serialised transaction with spaces to a multiple of 1024 bytes before it encrypts it.
+- The outer `l2psEncryptedTx` transaction is public. Its `to` is the sender, not the inner receiver.
+
+### `decryptTx` checks
+
+`decryptTx` throws `Decryption failed: <reason>` when any check fails. In order, it checks that:
+
+1. the transaction type is `l2psEncryptedTx`;
+2. the payload's `l2ps_uid` matches this instance (`Transaction encrypted for different L2PS`);
+3. the AES-GCM tag verifies;
+4. the inner transaction's `hash` equals the payload's `original_hash` and recomputes from its content;
+5. the inner transaction is signed by the key in `content.from`.
+
+For a new submission, build the `l2psEncryptedTx` envelope with `encryptTx`. Keep its per-call nonce and sign the outer transaction before submitting it. Keep the JSON in `content.data[1]` within 65,536 characters. The node opens the sealed payload and checks the inner hash and signature. It refuses a malformed envelope. If the verification pool gives no answer during batching, the row stays queued.
+
+Pass `chainId` and set `requireL2psDomain: true` when calling `decryptTx` to check the L2PS signature domain.
+
+### Example
+
+```typescript
+import { L2PS } from "@kynesyslabs/demosdk/l2ps"
+
+// A new subnet key. Members of one subnet share the same key.
+const subnet = await L2PS.create()
+subnet.setConfig({
+    uid: "example_subnet",
+    config: { created_at_block: 0, known_rpcs: [] },
+})
+
+const sealed = await subnet.encryptBytes(new TextEncoder().encode("hello"))
+console.log(Object.keys(sealed)) // [ 'l2ps_uid', 'ciphertext', 'tag', 'nonce' ]
+console.log(sealed.l2ps_uid) // example_subnet
+
+const opened = await subnet.decryptBytes(sealed)
+console.log(new TextDecoder().decode(opened)) // hello
+
+console.log(subnet.getId().length) // 64
+console.log(JSON.stringify(subnet)) // {"id":"<64 hex>","config":{...}}, no key material
+```
+
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19. Save as an `.mjs` file: it uses top-level `await`.
+
+## Settlement helpers
+
+A private transfer carries a commitment and a signature so that validators outside the subnet can apply its balance change without seeing the receiver or the amount. All amounts are in OS; see [Fees and units](/concepts/fees-and-units).
+
+| Name | Kind | Value or signature |
+|---|---|---|
+| `buildSettledL2PSTransfer` | function | `(demos: Demos, options: SettledL2PSTransferOptions) => Promise<Transaction>`. Builds and signs the inner native send, ready for `encryptTx`. |
+| `l2psSettlementCommitment` | function | `(o: { from, to, amount, fee, nonce, salt }) => bigint`. Poseidon hash of the two 128-bit halves of each account, then amount, fee, nonce and salt. Throws when a value is out of range. |
+| `l2psSettlementMessage` | function | `(chainId: number, l2psUid: string, commitment: bigint) => Uint8Array`. UTF-8 bytes of `l2ps-settlement:v2:<chainId>:<l2psUid>:<commitment as 0x + 64 hex>`. |
+| `l2psSettlementSalt` | function | `() => bigint`. 31 random bytes. |
+| `l2psAccountLimbs` | function | `(account: string) => [bigint, bigint]`. `account` is `0x` + 64 lowercase hex. |
+| `l2psFieldToHex` | function | `(x: bigint) => string`. `0x` + 64 hex. |
+| `l2psHexToField` | function | `(hex: string) => bigint`. Throws unless `0x` + 64 lowercase hex. |
+| `l2psTxSignaturePreimage` | function | `(hash, chainId, l2psUid)`. Bytes of `demos-l2ps:v1:<chainId>:<l2psUid>:<hash>`. |
+| `L2PS_SETTLEMENT_VERSION` | number | `1` |
+| `L2PS_SETTLEMENT_SIGNATURE_DOMAIN` | string | `"l2ps-settlement:v2:"` |
+| `L2PS_TX_SIGNATURE_DOMAIN` | string | `"demos-l2ps:v1:"` |
+| `L2PS_SETTLEMENT_AMOUNT_LIMIT` | bigint | `2n ** 128n`. The SDK checks amounts and fees against this exclusive limit. The node also caps a settlement fee at `Number.MAX_SAFE_INTEGER` OS. |
+| `L2PS_SETTLEMENT_NONCE_LIMIT` | bigint | `2n ** 64n` |
+| `L2PS_SETTLEMENT_SALT_BYTES` | number | `31` |
+
+### `buildSettledL2PSTransfer` options
+
+| Option | Type | Default |
+|---|---|---|
+| `to` | `string` | required |
+| `amount` | `bigint` (OS) | required; `0n` up to `2n ** 128n` excluded |
+| `l2psUid` | `string` | required |
+| `fee` | `bigint` (OS) | the fee the SDK stamps on a native send for the connected node. A lower fee throws `fee <fee> is below the native transfer fee <fee>`. |
+| `nonce` | `number` | with `settle: true`, the sender's next L2PS nonce in `l2psUid` (from `demos.getL2PSNonce`). With `settle: false`, the account nonce sequence |
+| `chainId` | `number` | the chain id the connected node reports |
+| `settle` | `boolean` | `true` |
+| `innerSignatureDomain` | `"l2ps" \| "l1"` | `"l2ps"` when the node is past `signatureDomain` |
+
+It needs a connected ed25519 wallet (`L2PS settlement needs an ed25519 wallet`) and, for settlement, a node past the `osDenomination` fork. The L2PS nonce is separate from the account's L1 nonce. In a settlement batch, each transfer must use the sender's next nonce in that subnet. For multiple transfers from one sender, use consecutive nonces in batch order. With `l2psSubnetCap` active at mainnet genesis, one account can hold settlement nonces in up to 32 subnets.
+
+### Example
+
+```typescript
+import {
+    l2psSettlementCommitment,
+    l2psSettlementMessage,
+    l2psSettlementSalt,
+    l2psFieldToHex,
+} from "@kynesyslabs/demosdk/l2ps"
+
+const commitment = l2psSettlementCommitment({
+    from: "0x" + "11".repeat(32),
+    to: "0x" + "22".repeat(32),
+    amount: 1_000_000_000n, // OS
+    fee: 2_000_000_000n, // OS
+    nonce: 1n, // the sender's L2PS nonce in this subnet
+    salt: l2psSettlementSalt(),
+})
+console.log(l2psFieldToHex(commitment).length) // 66
+
+const message = l2psSettlementMessage(8587492, "example_subnet", commitment)
+console.log(new TextDecoder().decode(message).startsWith("l2ps-settlement:v2:8587492:example_subnet:0x")) // true
+```
+
+Tested with SDK 4.0.34 on Node.js 22.23.3, offline, 2026-12-19. Save as an `.mjs` file.
+
+## History signing helpers
+
+`demos.getL2PSHistory(l2psUid, options)` on the `Demos` class reads an account's subnet history from a node in the subnet. It signs the message below with the connected ed25519 key and sends it with the nodeCall `getL2PSAccountTransactions`. See [WebSDK reference](/sdk/reference/websdk).
+
+| Name | Kind | Value or signature |
+|---|---|---|
+| `l2psHistoryAuthMessage` | function | `(l2psUid, address, timestamp) => string`. Returns `getL2PSHistory:<l2psUid>:<address>:<timestamp>`. |
+| `legacyL2psHistoryAuthMessage` | function | `(address, timestamp) => string`. Returns `getL2PSHistory:<address>:<timestamp>`. The node build this page describes does not accept this form. |
+| `L2PS_HISTORY_AUTH_WINDOW_MS` | number | `300000` (5 minutes) |
+
+The node refuses a request whose timestamp is more than 5 minutes behind or 60 seconds ahead of its clock, with 401 `Request expired or invalid timestamp.` Use a subnet id of at most 128 characters. The default page limit is 100 entries and the maximum is 1000. The reply size limit can shorten a page (2 MiB for public callers and 12 MiB for trusted peers). While `hasMore` is true, use the reply's `nextOffset` as the next `offset`. SDK 4.0.34 passes this field through, but the `L2PSHistoryPage` type omits it. In TypeScript, check `"nextOffset" in page` and that the value is a number before using it.
+
+Keep at most two history reads in flight per caller. If the node returns `result` 503 with `busy`, wait one second before retrying.
+
+A node with `L2PS_HISTORY_REQUIRE_V2=true` accepts only a version 2 signature and answers 401 `This node requires a version 2 history signature.` SDK 4.0.34 does not build that signature. The default is `false`.
+
+## Namespaces
+
+These namespaces sign with the account's ed25519 key, not with the subnet key. Writing to the chain goes through [storage programs](/sdk/storage-programs/overview) and pays storage fees.
+
+| Namespace | Members |
+|---|---|
+| `binding` | Membership bindings that link a channel member to an identity claim: `createMembershipBinding`, `verifyMembershipBinding`, `anchorMembershipBinding`, `resolveMember`, `subnetMemberIdFromL2PS`, `bindingSigningBytes`, `bindingProgramName`, `stripBindingSignature`, `signatureFromHex`, `signatureToHex`, `BINDING_DOMAIN_PREFIX`, `L2psBroadcastError` |
+| `channel` | Signed channel messages and transcripts: `ChannelSession`, `RfqSession`, `L2PSChannelTransport`, `InMemoryChannelIdRegistry`, `signChannelMessage`, `verifyChannelMessage`, `channelMessageSigningBytes`, `stripChannelMessageSignature`, `buildUnsignedTranscript`, `signTranscript`, `verifyTranscript`, `transcriptSigningBytes`, `transcriptHashHex`, `stripTranscriptSignatures`, `exportTranscript`, `finalizeRfq`, `envelopeHashHex`, `isSenderInMembers`, `checkLiveness`, `monotonicClock`, `signatureFromHex`, `signatureToHex`, `CHANNEL_MESSAGE_DOMAIN_PREFIX`, `TRANSCRIPT_DOMAIN_PREFIX`, `DEFAULT_LIVENESS` |
+| `anchor` | Transcripts encrypted with `encryptBytes` and anchored on chain: `anchorEncryptedTranscript`, `decryptAnchoredTranscript`, `verifyAnchorIntegrity`, `anchorProgramName`, `L2psBroadcastError` |
+| `agreement` | Agreement documents co-signed by every party; only the hash goes on chain: `buildUnsignedAgreement`, `signAgreement`, `coSignAgreement`, `verifyAgreement`, `verifyAgreementSignatures`, `agreementHash`, `agreementHashHex`, `agreementSigningBytes`, `stripAgreementSignatures`, `commitRfq`, `signatureFromHex`, `signatureToHex`, `AGREEMENT_DOMAIN_PREFIX` |
+
+## Types
+
+Type-only exports: `L2PSConfig`, `L2PSEncryptedPayload`, `L2PSEncryptedBytes`, `L2PSHistoryEntry`, `L2PSHistoryOptions`, `L2PSHistoryPage`, `L2PSSettlementOpening`, `SettledL2PSTransferOptions`, `L2PSTransferSettlement`, `L2PSInnerSendPayload`.
+
+## Related pages
+
+- [L2PS](/protocol/l2ps)
+- [Private transfers with L2PS](/sdk/l2ps)
+- [Instant messaging subpath](/sdk/reference/instant-messaging)
+- [Network rules](/protocol/network-rules)

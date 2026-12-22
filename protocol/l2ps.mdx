@@ -1,0 +1,194 @@
+---
+title: "L2PS subnets and settlement"
+description: "How L2PS private transfers are encrypted in a subnet and settled on L1 as proven net changes, what validators see, and what it costs."
+icon: "shield-halved"
+---
+
+L2PS (Layer 2 Privacy Subnet) lets the members of a subnet send DEM to each other privately. A transfer is encrypted for the subnet and sent to a member node. Member nodes group transfers into batches and settle each batch on L1 as a set of net balance changes with a proof. Every validator checks the proof and the senders' signatures, then applies the same balance changes.
+
+## On at launch
+
+- On mainnet the `l2psSettlement` fork is active from block 0, so settlement is the only L2PS model. This page describes only that model.
+- The `l2psGate` fork turns L2PS off. It has no activation height on mainnet, so L2PS is on.
+
+Fork names and heights: [Network rules](/protocol/network-rules).
+
+## Subnets
+
+A subnet is a directory on a node, `data/l2ps/<uid>/`, with a `config.json` that names the key and IV files. The default names are `private_key.txt` and `iv.txt`. A subnet has no on-chain registration. The uid is 1 to 128 characters of `A-Z`, `a-z`, `0-9`, `_` and `-`.
+
+New payloads are encrypted with the subnet key and a fresh nonce for each encryption. The IV in `iv.txt` only decrypts older payloads that carry no nonce. The node accepts a non-empty IV of any even number of hex digits.
+
+To create or join a subnet, see [Set up an L2PS subnet and the ZK keys](/operators/services/l2ps-and-zk).
+
+## Roles
+
+| Role | What it does | What it needs to start |
+|---|---|---|
+| Member (holds the subnet's files) | Accepts the subnet's encrypted transfers, plans them into batches, proves each batch in a separate prover process and submits it to L1 | The settlement verification key, plus the settlement proving key and circuit, and a prover process that starts |
+| Validator that is not a member | Checks every settlement batch and applies its balance changes | The settlement verification key |
+
+While `l2psSettlement` is scheduled, a node that lacks what its role needs refuses to start. The release image contains all the keys. Each prover process takes one core and about 1 GB of memory while it proves. `L2PS_SETTLEMENT_PROVERS` sets how many a member runs at once: 1 to 16, default 1.
+
+## How a transfer settles
+
+1. The sender builds a signed transfer with the SDK. It carries a settlement commitment and the fee, and it uses the sender's L2PS nonce in that subnet.
+2. The sender encrypts it with the subnet key and sends it to a member node.
+3. The member opens the envelope, checks the inner signature and admits the transfer for batching. When it syncs transfers from other members, it reads from staked validators and checks each transfer before storing it. The aggregator runs every 10 seconds by default.
+4. The member proves each batch and submits it as an `l2psBatch` transaction. On mainnet, batch producers take turns filling the available places in a block.
+5. Every validator checks the proof and the signed transfers, and applies the same net balance changes in the block that carries the batch.
+
+| Limit | Value |
+|---|---|
+| Transfers per batch | 9 |
+| Accounts per batch | 18 |
+| Settlement batches per block | 20 |
+| Default aggregator interval | 10 seconds |
+
+### Transfer statuses
+
+A member's queue (the node's `l2ps_mempool` table) tracks each transfer with one of seven statuses:
+
+| Status | Meaning |
+|---|---|
+| `pending` | Received, not yet validated or decrypted |
+| `processed` | Decrypted and validated, ready for execution |
+| `executed` | Executed in the subnet, ready for a batch |
+| `deferred` | Executed, but no settlement batch can place it at the current tip |
+| `batched` | In a batch that waits for block inclusion |
+| `confirmed` | Its batch is in a block |
+| `failed` | Did not execute, or a deferred transfer that no batch placed in time |
+
+These seven belong to the queue. The history that `demos.getL2PSHistory` returns comes from the node's `l2ps_transactions` table, and its `status` is one of four: `pending`, `batched`, `confirmed` or `failed`. See [L2PS](/sdk/l2ps).
+
+## Nonces
+
+Each account has one L2PS nonce per subnet, separate from its L1 nonce. A private transfer does not use or wait for the L1 nonce. A sender may queue transfers up to 18 past its L2PS nonce in that subnet. A settlement batch must start at each sender’s next nonce in that subnet and use consecutive nonces for that sender. Earlier batches in the same block can advance that nonce. A transfer with a gap waits in the queue.
+
+On mainnet, an account can hold L2PS nonces in at most 32 subnets (`l2psSubnetCap`).
+
+Any node answers the nodeCall `getL2PSNonce` with `{ l2psUid, address }`. In the SDK, use `demos.getL2PSNonce(address, uid)`.
+
+## Fees
+
+Each private transfer costs at least the native transfer fee. With the beta mainnet settings, the minimum is 2 DEM. You pay this fee in testnet DEM. The fee is split between burn and treasury. Keep enough DEM in the sender’s L1 account for the amounts and fees of all its queued transfers across subnets.
+
+From block 0 on mainnet, `l2psBatchSeats` also charges the batch producer the L1 transaction fee. To submit batches, the member node must be a staked validator and its account must cover that fee. See [Fees and units](/concepts/fees-and-units).
+
+## What validators see
+
+A settlement batch is public, like every L1 transaction.
+
+| Public in every batch | Hidden |
+|---|---|
+| Each transfer's signer, nonce and fee | Each transfer's receiver and amount, where the batch's net changes do not reveal them |
+| Every account the batch touches, receivers included | |
+| The net balance change of each touched account | |
+
+Amounts and receivers stay hidden only when transfers in the same batch net out against each other. When they do not, for example in a batch that holds one transfer, the net changes show that transfer's receiver and amount.
+
+## Send a private transfer
+
+This sample sends one private transfer through a member node.
+
+```bash
+npm install @kynesyslabs/demosdk@4.0.34
+```
+
+Set these environment variables:
+
+- `L2PS_MEMBER_RPC`: the RPC URL of a staked validator that belongs to the subnet.
+- `DEMOS_MNEMONIC`: the mnemonic of a throwaway wallet that holds the amount plus the fee. See [Wallets and keys](/sdk/wallets-and-keys).
+- `L2PS_UID`, `L2PS_KEY_FILE`, `L2PS_IV_FILE`: the subnet uid and the files that hold its key and IV (hex), from the subnet owner.
+
+```js private-transfer.mjs
+// Node.js 22, ES module (top-level await).
+// Usage: node private-transfer.mjs <receiver 0x...> <amount in OS>
+import { readFileSync } from "node:fs"
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+import { L2PS, buildSettledL2PSTransfer } from "@kynesyslabs/demosdk/l2ps"
+
+const OS_PER_DEM = 1_000_000_000n
+const dem = os => `${os / OS_PER_DEM}.${(os % OS_PER_DEM).toString().padStart(9, "0")} DEM`
+
+const memberRpc = process.env.L2PS_MEMBER_RPC
+const mnemonic = process.env.DEMOS_MNEMONIC
+const uid = process.env.L2PS_UID
+const keyHex = readFileSync(process.env.L2PS_KEY_FILE, "utf8").trim()
+const ivHex = readFileSync(process.env.L2PS_IV_FILE, "utf8").trim()
+const to = process.argv[2]
+const amount = BigInt(process.argv[3])
+
+const demos = new Demos()
+await demos.connect(memberRpc)
+await demos.connectWallet(mnemonic)
+
+// The key is passed as 64 hex characters, the IV as raw bytes.
+const subnet = await L2PS.create(keyHex, Buffer.from(ivHex, "hex").toString("binary"))
+subnet.setConfig({ uid, config: { created_at_block: 0, known_rpcs: [memberRpc] } })
+
+// The signed inner transfer, with its settlement commitment and fee.
+const inner = await buildSettledL2PSTransfer(demos, { to, amount, l2psUid: uid })
+const fee = BigInt(inner.content.data[1].settlement.fee)
+console.log(`amount ${amount} OS (${dem(amount)}), fee ${fee} OS (${dem(fee)})`)
+console.log(`L2PS nonce ${inner.content.nonce}`)
+
+// The outer envelope: the encrypted transfer, signed by the sender.
+const encrypted = await subnet.encryptTx(inner)
+const outer = await demos.tx.prepare()
+outer.content.type = "l2psEncryptedTx"
+outer.content.to = encrypted.content.to
+outer.content.amount = 0
+outer.content.data = encrypted.content.data
+outer.content.nonce = inner.content.nonce
+outer.content.timestamp = Date.now()
+const signed = await demos.sign(outer)
+
+const validity = await demos.confirm(signed)
+if (!validity?.response?.data?.valid) {
+    throw new Error(`refused: ${validity?.response?.data?.message ?? JSON.stringify(validity)}`)
+}
+const sent = await demos.broadcast(validity)
+if (sent?.result !== 200) {
+    throw new Error(`not accepted: ${JSON.stringify(sent)}`)
+}
+console.log("accepted by the member node")
+```
+
+Check whether the sender's L2PS nonce has reached the nonce the sample printed. Any node can answer:
+
+```js check-nonce.mjs
+// Node.js 22, ES module. Usage: node check-nonce.mjs <address 0x...> <subnet uid>
+import { Demos } from "@kynesyslabs/demosdk/websdk"
+
+const demos = new Demos()
+await demos.connect(process.env.DEMOS_RPC ?? "https://omnipoint.demos.network/rpc")
+console.log(await demos.getL2PSNonce(process.argv[2], process.argv[3]))
+```
+
+`getL2PSNonce` throws when the node gives no valid answer. For RPC URLs, see [Networks and endpoints](/concepts/networks-and-endpoints).
+
+Tested with: not run against a network. `L2PS.create`, `setConfig`, `encryptTx`, `buildSettledL2PSTransfer` and `getL2PSNonce` read against `@kynesyslabs/demosdk@4.0.34` and node `v1.0.0-rc.33`, 2026-12-19.
+
+## Read your history
+
+Subnet transfers are encrypted, so explorers cannot show them. A sender reads its own history from a member node with `demos.getL2PSHistory(uid, { limit, offset, since })`. The request is signed by the connected wallet.
+
+- The node accepts two signature forms. The version 2 form also binds the node and the page values. Operators can require it by setting `L2PS_HISTORY_REQUIRE_V2=true` in the Compose `.env` file. SDK 4.0.34 sends the unversioned form. Use a member that accepts that form for `demos.getL2PSHistory`.
+- Use a timestamp in whole milliseconds, as an integer or a decimal string without leading zeros. The node returns RPC result `400` for a malformed timestamp and `401` for a timestamp outside the time window. A signature that fails verification gives RPC result `403`.
+
+## What L2PS does not do
+
+- It does not hide who sends: each transfer's signer, nonce and fee are public.
+- It does not hide receivers and amounts that a batch's net changes reveal.
+- It has no on-chain list of subnets.
+
+Before `l2psSettlement`, L2PS used a hash relay to validators and applied batch edits on the entry node only. Both are off under `l2psSettlement`.
+
+## Related pages
+
+- [Set up an L2PS subnet and the ZK keys](/operators/services/l2ps-and-zk)
+- [L2PS in the SDK](/sdk/l2ps)
+- [L2PS SDK reference](/sdk/reference/l2ps)
+- [Fees and units](/concepts/fees-and-units)
+- [Network rules](/protocol/network-rules)

@@ -1,0 +1,88 @@
+---
+title: "Messaging"
+description: "The two SDK messaging clients: what each needs from a node, what each encrypts, and what the node records."
+icon: "messages"
+---
+
+The SDK has two messaging clients. Each opens a WebSocket to a server that runs inside a node. The two servers are different programs, so a node can run one, both or neither.
+
+This page describes `@kynesyslabs/demosdk` 4.0.34 and node `v1.0.0-rc.33`.
+
+| | `MessagingPeer` | `L2PSMessagingPeer` |
+|---|---|---|
+| Server on the node | Signaling server | L2PS messaging server |
+| Default port | 3005 (`RPC_SIGNALING_PORT`) | 3006 (`L2PS_MESSAGING_PORT`) |
+| Default in the node code | On (`SIGNALING_ENABLED=true`) | Off (`L2PS_MESSAGING_ENABLED=false`) |
+| Built-in encryption | Yes: ML-KEM-768 and AES-256-GCM | No: you pass ciphertext you made |
+| History | No | Yes, `history()` |
+| Offline delivery | Only on a node in `strict` register mode | Yes: queued, delivered when the recipient registers |
+| Reply to the sender | None on success; failures arrive in `onError` | `message_sent` or `message_queued` |
+| What the node records | One node-signed `instantMessaging` transaction per message | One database row and one L2PS transaction per message |
+
+## What the node must run
+
+**Signaling server (`MessagingPeer`).** The node code starts it unless `SIGNALING_ENABLED=false`. Two settings change that on a network that is not a test network:
+
+- The mainnet launch settings sheet sets `SIGNALING_ENABLED=false`.
+- A node whose chain id is not a test network's does not start signaling in the default `SIGNALING_REGISTER_MODE=transitional`. It logs why. It starts signaling there only in `strict` mode.
+
+**L2PS messaging server (`L2PSMessagingPeer`).** It starts only when the operator sets `L2PS_MESSAGING_ENABLED=true`. Then:
+
+- Docker Compose publishes the port on `127.0.0.1` unless `L2PS_MESSAGING_BIND` says otherwise.
+- The node does not start it while fork `l2psGate` is active. The mainnet genesis template gives `l2psGate` no activation height.
+- A client can register only for a subnet that node has loaded. Otherwise the node answers `L2PS_NOT_FOUND`.
+- Launch validators run the L2PS messaging server, with `L2PS_MESSAGING_ENABLED=true`.
+
+Operators: see [Run the messaging servers](/operators/services/messaging-server) and [ports and exposure](/reference/ports-and-exposure).
+
+## What your code needs
+
+- **A global `WebSocket`.** Node.js 22 and later and browsers have one. Node.js 20 has none: `connect()` fails with `ReferenceError: WebSocket is not defined`.
+- **An import path.** Both classes are in the root export, as `instantMessaging.MessagingPeer` and `instantMessaging.L2PSMessagingPeer`. They are also in `@kynesyslabs/demosdk/instant-messaging`, which also exports the `SerializedEncryptedMessage` type. There is no `instant_messaging` subpath.
+- **A server URL the SDK accepts.** Use `wss:` for any remote host. Plain `ws:` is accepted only for `localhost`, `127.x.x.x` and `[::1]`.
+
+## `MessagingPeer`
+
+`MessagingPeer` registers a client id and a public key with the signaling server, then sends messages by id.
+
+- **Encryption.** Each message is encrypted with ML-KEM-768 to the peer's ML-KEM key, then with AES-256-GCM (12-byte IV, 16-byte tag). The sender signs each message with its ML-DSA key.
+- **Keys.** `MessagingPeer` encrypts only to keys you pin with `pinPeer()` or the `peerKeys` option. It delivers a message to your handler only if the pinned key of the named sender signed it. A peer reads its own keys with `ownKeys()` and hands them to the peers that write to it. `sendMessage()` rejects if the target has no pinned keys.
+- **Crypto instance.** It uses the instance you pass as `crypto`, for example `demos.crypto`. Without it, it uses the default `ucrypto` instance.
+- **Registration.** `MessagingPeer` registers with the signaling server.
+- **What the node records.** For each message to an online peer, the node signs an `instantMessaging` transaction with its own key and adds it to its transaction pool. The transaction names the sender id, the target id, a timestamp and the ciphertext. Its fee fields are 0.
+- **Offline recipients.** The node queues a message only in `strict` mode, and only for a target id of the form `0x` and 64 lower-case hex characters. Otherwise the sender gets `PEER_NOT_FOUND`.
+
+## `L2PSMessagingPeer`
+
+`L2PSMessagingPeer` registers a key for one L2PS subnet and sends messages by key.
+
+- **Encryption.** None. `send()` takes `{ ciphertext, nonce, ephemeralKey? }` and sends it as it is. You produce it. `L2PSChannelTransport` (in `@kynesyslabs/demosdk/l2ps`, as `channel.L2PSChannelTransport`) is one producer: it encrypts with a subnet AES-256 key. The [quickstart](/sdk/messaging/quickstart) shows a plain AES-GCM pair.
+- **Proofs.** `connect()` signs a register proof. `history()` signs a separate history proof. The node can rate-limit either call when its proof checks are busy. The node checks each signature with its own signing algorithm (`ed25519` by default). It accepts a proof only if its timestamp is within 5 minutes of the node clock, and it accepts each proof once. The SDK builds the strings. Your `signFn` signs them.
+- **What the node records.** For each message the node stores a database row: sender key, recipient key, `messageHash`, ciphertext, timestamp and status. It also submits an L2PS transaction to the subnet's L2PS mempool. The node signs that transaction, and its fee fields are 0. Under fork `l2psSettlement`, settlement records and proofs cover transfers only, so a message is not proved on L1.
+- **Who you can reach.** A client reaches the clients registered in the same subnet on the same node. A message is sent as a WebSocket frame: you sign no Demos transaction and pay no fee.
+- **Statuses.** The node sets four: `delivered` (the recipient was online), `queued` (it was not), `sent` (delivered later from the queue) and `failed`. The node does not record a batch, L1 proof or finality status for a message.
+- **Duplicates.** The node treats a second `send()` with the same subnet, sender key, recipient key and `messageHash` as a resend. For an accepted message it returns a duplicate reply without routing it again. It retries a failed submission.
+
+## Connection behaviour
+
+Both classes reconnect on their own after a dropped socket. The first retry waits 1000 ms. Each later wait doubles, up to 30 s. They stop after 10 attempts. `L2PSMessagingPeer` registers again after each reconnect.
+
+## What is and is not encrypted
+
+- Neither class has forward secrecy. Whoever gets a recipient's long-term ML-KEM private key, and a copy of the ciphertext, can read every past message sent to that key. A static AES key you share for `L2PSMessagingPeer` has the same property.
+- Sender and recipient ids or keys, message timing and message sizes are not encrypted in either class.
+- On the `MessagingPeer` path the node writes the ids, the timestamp and the ciphertext into an `instantMessaging` transaction. Blocks can carry that transaction type, so treat these fields as public chain data.
+- On the `L2PSMessagingPeer` path the node's database holds the keys, `messageHash`, timestamp and ciphertext.
+
+## What this does not do
+
+- `L2PSMessagingPeer` does not encrypt. The node stores and relays the bytes you give it. Whether anyone else can read a message depends on the key you encrypted it with.
+- Neither class has delivery or read receipts from the recipient. A reply to the sender says only what the node did with the message.
+
+## Next pages
+
+- [Messaging quickstart](/sdk/messaging/quickstart): connect, send and receive with `L2PSMessagingPeer`.
+- [Messaging protocol](/sdk/messaging/protocol): frames and error codes.
+- [Messaging API](/sdk/messaging/api-reference).
+- [Messaging FAQ](/sdk/messaging/faq).
+- [L2PS](/protocol/l2ps): what a subnet is.

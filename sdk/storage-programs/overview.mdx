@@ -1,216 +1,93 @@
 ---
-title: "Storage Programs"
-description: "Storage Programs are a powerful key-value storage solution built into the Demos Network, providing developers with decentralized, persistent data stor..."
+title: "Storage programs"
+description: "What a storage program is, who can change it, and what it costs."
 icon: "database"
 ---
-# Storage Programs (SDK)
 
-## Introduction
+A storage program is a record on the Demos network that holds your data. It has an address, an owner, data in JSON or binary form, and an access control list (ACL). Only transactions change it. Reads go through the node's RPC and send no transaction. Written for SDK 4.0.34 and node `v1.0.0-rc.33`.
 
-Storage Programs are a powerful key-value storage solution built into the Demos Network, providing developers with decentralized, persistent data storage with flexible access control. Think of Storage Programs as smart, programmable databases that live on the blockchain with built-in permission systems.
+## The record
 
-## Quick Links
+| Part | What it is |
+| --- | --- |
+| Address | `stor-` and 40 hex digits, 45 characters in all. |
+| Owner | The account that signed the create transaction. |
+| Name | The `programName` you give at create time. |
+| Data | A JSON value (`encoding: "json"`) or a base64 string of bytes (`encoding: "binary"`). |
+| Metadata | An optional JSON object you attach at create or write time. |
+| ACL | The access rules: `mode` (`owner`, `public` or `restricted`), `allowed`, `blacklisted` and `groups`. See [Access control](/sdk/storage-programs/access-control). |
 
-- [Getting Started](./getting-started)
-- [Operations Guide](./operations)
-- [Access Control](./access-control)
-- [RPC Queries](./rpc-queries)
-- [API Reference](./api-reference)
-- [Cookbook Recipes](/sdk/cookbook/storage-programs/overview)
-- [Backend Architecture](/backend/storage-programs/overview)
+The SDK derives the address before the create transaction is sent. `StorageProgram.createStorageProgram` takes the first 40 hex digits of `sha256("<deployer>:<programName>:<nonce>:<salt>")`. The salt is optional; without one it is an empty string. The node checks that the address has the form `stor-` and 40 hex digits.
 
-## What are Storage Programs?
+The owner is fixed when the program is created. No operation transfers ownership. When your app trusts a program because of who wrote it, check the `owner` field of what you read.
 
-A Storage Program is a deterministic storage container that allows you to:
+## Operations
 
-- **Store arbitrary data**: Store any JSON-serializable data (objects, arrays, primitives)
-- **Control access**: Choose who can read and write your data
-- **Use deterministic addresses**: Predict storage addresses before creation
-- **Query efficiently**: Read data via RPC without transaction costs
-- **Update atomically**: All writes are atomic and consensus-validated
+Nine operations change a program; each is one transaction. Reads are not transactions.
 
-## Key Features
+| Operation | SDK helper | Who can run it | Storage fee |
+| --- | --- | --- | --- |
+| `CREATE_STORAGE_PROGRAM` | `StorageProgram.createStorageProgram` | Any account. The signer becomes the owner. | Yes |
+| `WRITE_STORAGE` | `StorageProgram.writeStorage` | The owner. In `restricted` mode, also members of a group with `write`. | Yes |
+| `SET_FIELD` | `StorageProgram.setField` | Same as `WRITE_STORAGE`. | Yes |
+| `SET_ITEM` | `StorageProgram.setItem` | Same as `WRITE_STORAGE`. | Yes |
+| `APPEND_ITEM` | `StorageProgram.appendItem` | Same as `WRITE_STORAGE`. | Yes |
+| `DELETE_FIELD` | `StorageProgram.deleteField` | Same as `WRITE_STORAGE`. | No |
+| `DELETE_ITEM` | `StorageProgram.deleteItem` | Same as `WRITE_STORAGE`. | No |
+| `UPDATE_ACCESS_CONTROL` | `StorageProgram.updateAccessControl` | The owner only. | No |
+| `DELETE_STORAGE_PROGRAM` | `StorageProgram.deleteStorageProgram` | The owner. In any mode, also members of a group with `delete`. | No |
+| Read | `demos.storagePrograms.read` | Depends on the mode. See [Access control](/sdk/storage-programs/access-control). | No transaction |
 
-- **Flexible access control**: Three modes (`owner`, `public`, `restricted`) cover private, collaborative, and public scenarios, plus allowlists, blacklists, and groups. See the [Access Control guide](./access-control) for details.
-- **Deterministic addressing**: `stor-` identifiers are derived from deployer inputs, so clients can pre-compute addresses before deployment.
-- **Consensus-backed writes**: Mutations are validated via consensus while reads are served instantly over RPC.
-- **Developer-friendly API**: High-level SDK helpers plus raw RPC endpoints give you control at the right abstraction.
-- **Predictable limits**: 1MB payload per program, 64 levels of nesting.
+An address other than the owner that is listed in `blacklisted` cannot write or delete, even when a group grants it. The five field and item operations work on JSON programs only.
 
-## How Storage Programs Work
+How to run each operation: [Write, update and delete](/sdk/storage-programs/operations).
 
-### Architecture
+## Limits and fees
 
-```
-┌─────────────────────────────────────────────────────────┐
-│                    Client Application                     │
-│  (Create, Write, Read, Update Access, Delete)            │
-└─────────────────────────┬───────────────────────────────┘
-                          │
-                ┌─────────┴─────────┐
-                │                   │
-          Write Operations    Read Operations (RPC)
-                │                   │
-                ▼                   ▼
-┌───────────────────────┐  ┌───────────────────────┐
-│  Transaction System   │  │    Query System       │
-│  (Consensus)          │  │    (Direct DB)        │
-└───────┬───────────────┘  └───────┬───────────────┘
-        │                          │
-        ▼                          ▼
-┌──────────────────────────────────────────────────┐
-│         Demos Network Global Chain Registry       │
-│                  (GCR Database)                   │
-│                                                   │
-│  GCR_Main.data = {                               │
-│    variables: { ...your data... },               │
-│    metadata: { programName, deployer, ... }      │
-│  }                                                │
-└──────────────────────────────────────────────────┘
-```
+| Item | Value |
+| --- | --- |
+| Data size | Up to 1 048 576 bytes. For JSON this is the UTF-8 length of `JSON.stringify(data)`; for binary it is the decoded length of the base64 string. The limit applies to the whole data after every write. On create and full write, data and metadata together must also fit this limit. |
+| JSON nesting depth | Up to 64 levels. A top-level object or array is level 1. |
+| JSON counts | Up to 8 192 object members and 65 536 JSON values. The node counts data, metadata and a written value separately. |
+| Metadata | Up to 65 536 UTF-8 bytes of JSON under `storageMetadataCap`. |
+| ACL | Up to 8 192 UTF-8 bytes of JSON and 128 address entries in total under `storageAclCap`. See [Access control](/sdk/storage-programs/access-control). |
+| Pricing chunk | 10 240 bytes. |
+| Storage fee | 1 DEM per started chunk, with a minimum of 1 DEM. Charged on `CREATE_STORAGE_PROGRAM`, `WRITE_STORAGE`, `SET_FIELD`, `SET_ITEM` and `APPEND_ITEM`. |
+| Transaction fee | Charged on every storage transaction, on top of any storage fee. At the launch values it is 2 DEM: `network_fee` 1 DEM plus `rpc_fee` 1 DEM. |
+| Storage proofs | `getStorageProof` takes 1 to 16 addresses and proves them at a block within the last 64 blocks. |
 
-### Data Storage
+The data limit is a storage limit. With gossip enabled, the whole transaction envelope must also fit 256 KiB at broadcast. It includes the signed transaction, its edits and signatures. Allow space for all of them.
 
-Storage Programs are stored in the `GCR_Main` table's `data` column (JSONB):
+So a create with less than 10 240 bytes of data costs 3 DEM: 1 DEM storage fee and 2 DEM transaction fee. An ACL update or a delete costs 2 DEM. Fees are paid in testnet DEM on the beta mainnet; see [Fees and units](/concepts/fees-and-units).
 
-```json
-{
-  "variables": {
-    "username": "alice",
-    "score": 1000,
-    "settings": {
-      "theme": "dark",
-      "notifications": true
-    }
-  },
-  "metadata": {
-    "programName": "myApp",
-    "deployer": "0xdeployer123...",
-    "accessControl": "public",
-    "allowedAddresses": [],
-    "created": 1706745600000,
-    "lastModified": 1706745600000,
-    "size": 2048
-  }
-}
-```
+From block 0 on mainnet (fork `storageFeeSettlement`), the storage fee is split between the burn address and the treasury, as the network fee is. See [Network rules](/protocol/network-rules).
 
-## Use Cases
+The nodeCall `getStorageProgramLimits` reports data, JSON, metadata, pricing and proof limits. It omits the ACL caps.
 
-Looking for implementation-ready patterns? Jump to the [Storage Program Cookbook](../cookbook/storage-programs/examples) for end-to-end recipes covering announcements, team workspaces, user profiles, and more. This overview keeps the focus on concepts so each scenario has a single canonical home.
+## Deleting a program
 
-## Core Concepts
+A delete is soft. The node marks the program deleted and keeps its address. Reads then answer "not found". Only the original owner can create a program at that address again.
 
-### Address Derivation
+## Reading programs
 
-Storage Program addresses are **deterministic** and **predictable**:
+- `demos.storagePrograms.read(address)` calls the HTTP route `GET /storage-program/<address>`. The node answers it as an anonymous read, so it returns programs in `public` mode only. A program in `owner` or `restricted` mode is read only with a request that carries a body-bound signature, which `demos.bodyBoundNodeCall` sends. See [Read storage programs](/sdk/storage-programs/rpc-queries#who-can-read-what).
+- The node also serves reads as nodeCalls: `getStorageProgram`, `getStorageProgramAll`, `getStorageProgramFields`, `getStorageProgramFieldType`, `getStorageProgramValue`, `getStorageProgramItem`, `hasStorageProgramField`, `getStorageProgramsByOwner`, `searchStoragePrograms`, `getStorageProgramLimits` and `getStorageProof`. See [Read storage programs](/sdk/storage-programs/rpc-queries).
+- Reads return the state of applied blocks. A change shows in reads after the block that includes it is applied.
+- The node limits how many requests one client can send. The node also shares a storage read limit across clients. If it returns 503, wait before retrying.
 
-```typescript
-import { StorageProgram } from '@kynesyslabs/demosdk/storage'
+## Where nodes keep it
 
-// Generate address client-side
-const address = StorageProgram.deriveStorageAddress(
-  deployerAddress,  // Your wallet address
-  programName,      // Unique name: "myApp"
-  nonce,           // Sender's account nonce (required)
-  salt             // Optional salt for uniqueness: "v1"
-)
+Each node keeps programs in the table `gcr_storageprogram`, one row per address. Its columns include `storageAddress`, `owner`, `programName`, `encoding`, `data`, `sizeBytes`, `acl`, `metadata`, `createdByTx`, `lastModifiedByTx`, `totalFeesPaid`, `isDeleted`, `deletedByTx` and `interactionTxs` (the last 1 000 transactions that touched the program). See [Global state (GCR)](/protocol/state-gcr).
 
-// Result: "stor-a1b2c3d4e5f6..." (45 characters)
-```
+## What a storage program does not do
 
-**Format**: `stor-` + 40 hex characters
+- It does not run code. The operations above are the only way to change it.
+- The access modes are rules for the storage read and write calls. They do not encrypt data. Encrypt sensitive data before you store it.
+- Ownership does not move. To hand over data, create a new program from the new owner's account.
 
-### Operations Lifecycle
+## Next pages
 
-1. **CREATE**: Initialize new storage program with optional data
-2. **WRITE**: Replace the entire `data` field (does not merge; use granular ops for partial updates)
-3. **READ**: Query data via RPC (no transaction needed)
-4. **UPDATE_ACCESS_CONTROL**: Change access mode or allowed addresses (deployer only)
-5. **DELETE**: Remove entire storage program (deployer only)
-
-### Access Control Modes
-
-Each program chooses one of three modes (`owner`, `public`, `restricted`), optionally combined with allowlists, blacklists, and groups. Rather than duplicating the full matrix here, see the [Access Control guide](./access-control) for the authoritative table, example flows, and security checklists.
-
-### Storage Limits
-
-These limits ensure blockchain efficiency:
-
-```typescript
-import { STORAGE_PROGRAM_CONSTANTS } from '@kynesyslabs/demosdk/storage'
-
-// STORAGE_PROGRAM_CONSTANTS = {
-//   MAX_SIZE_BYTES: 1048576,        // 1MB total
-//   MAX_JSON_NESTING_DEPTH: 64,     // 64 levels of nested objects
-//   PRICING_CHUNK_BYTES: 10240,     // 10KB fee chunk
-//   FEE_PER_CHUNK: OS_PER_DEM,      // 1 DEM per chunk
-// }
-```
-
-**Size Calculation**:
-```typescript
-const size = new TextEncoder().encode(JSON.stringify(data)).length
-```
-
-## Security Considerations
-
-### Data Privacy
-
-- **Private/Deployer-Only modes**: Data is stored on blockchain but access-controlled
-- **Encryption recommended**: For sensitive data, encrypt before storing
-- **Public mode**: Anyone can read - never store secrets
-
-### Access Control
-
-- **Deployer verification**: All operations verify deployer signature
-- **Allowed addresses**: Restricted mode checks whitelist
-- **Admin operations**: Only deployer can update access or delete
-
-### Best Practices
-
-✅ **DO**:
-- Use descriptive program names for easy identification
-- Encrypt sensitive data before storing
-- Use public mode for truly public data
-- Test with small data first
-- Add salt for multiple programs with same name
-
-❌ **DON'T**:
-- Store private keys or secrets unencrypted
-- Exceed 1MB limit (transaction will fail)
-- Use deeply nested objects (>64 levels)
-- Store data that changes very frequently (high transaction costs)
-
-## Performance Characteristics
-
-### Write Operations
-- **Latency**: Consensus time (~2-5 seconds)
-- **Cost**: Transaction fee required
-- **Throughput**: Limited by block production
-- **Validation**: Full validation before inclusion
-
-### Read Operations
-- **Latency**: Less than 100ms (direct database query)
-- **Cost**: Free (no transaction needed)
-- **Throughput**: Unlimited (RPC queries)
-- **Consistency**: Eventually consistent with blockchain state
-
-### Storage Efficiency
-- **Overhead**: ~200 bytes metadata per program
-- **Compression**: JSONB compression in PostgreSQL
-- **Indexing**: Efficient JSONB queries
-- **Scalability**: Horizontal scaling with database
-
-## Getting Started
-
-Ready to build with Storage Programs? Head to the [Getting Started](./getting-started) guide for your first Storage Program.
-
-## Next Steps
-
-- [Getting Started](./getting-started) – create your first Storage Program
-- [Operations](./operations) – explore CRUD and access updates
-- [Access Control](./access-control) – configure permissions safely
-- [RPC Queries](./rpc-queries) – build fast read paths
-- [Cookbook Recipes](../cookbook/storage-programs/examples) – apply patterns in real apps
-- [API Reference](./api-reference) – look up method signatures
+- [Create a storage program](/sdk/storage-programs/getting-started)
+- [Access control](/sdk/storage-programs/access-control)
+- [Write, update and delete](/sdk/storage-programs/operations)
+- [Read storage programs](/sdk/storage-programs/rpc-queries)

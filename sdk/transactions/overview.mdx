@@ -1,0 +1,100 @@
+---
+title: "How a transaction works"
+description: "What a Demos transaction is, the steps from signing to a block, the nonce and reference-block rules, and the transaction types the network accepts."
+icon: "money-check-pen"
+---
+
+A transaction is a signed request to change the chain state, such as moving DEM or storing data. You build it and sign it with the SDK. A node checks it, a block includes it, and the node applies its edits to the state. Written for SDK 4.0.34 and node `v1.0.0-rc.33`.
+
+## The steps
+
+1. **Build.** A builder such as `demos.pay()` or `demos.store()` builds the transaction and signs it for you. To build one by hand, start from `demos.tx.empty()`, which returns an empty transaction: `content` with `type`, `from`, `to`, `amount`, `data`, `nonce`, `timestamp` and `transaction_fee`, plus `signature`, `hash`, `status` and `blockNumber`.
+2. **Sign.** `demos.sign(tx)` reads the chain head, the network rules and the fee parameters from the connected node, completes the transaction and signs it. It needs `demos.connect()` first. See [Send DEM](/sdk/transactions/send) for what it sets.
+3. **Confirm.** `demos.confirm(tx)` asks the node to check the transaction and returns the node's signed answer, called validity data. For a native send the answer includes the fee quote. `confirm` adds nothing to the chain. It throws `[Confirm] Transaction is not valid: <message>` when the node refuses the transaction.
+4. **Broadcast.** `demos.broadcast(validity)` submits the transaction. Check the reply. A transaction in the pending pool still needs a block to include it. `demos.broadcastAndWait(validity)` submits and waits for `included` or `failed` within a timeout.
+5. **Result.** `demos.getTransactionStatus(hash)` reports `pending`, `included`, `failed` or `dropped` for a known hash. The node can return `dropped` even though the SDK type omits it. See [Read the chain](/sdk/read-the-chain#transaction-status).
+
+`demos.payAndWait()` runs steps 1 to 4 for a native send in one call.
+
+## Rules the node enforces
+
+### Send to a validator
+
+Send the broadcast to the validator that signed the confirmation. The node checks its own key and the signature on the validity data before it processes the transaction. On a production node, only a staked validator accepts transactions. Any other node refuses the broadcast with the error code `NOT_A_VALIDATOR` and the message "This node is not a staked validator and does not accept transactions; submit to a validator RPC".
+
+### Reference block
+
+`sign()` writes the current chain head into `content.reference_block`. At confirmation, that block must be at most 10 blocks behind the head (fork `referenceBlockRoom10`, from block 0 on mainnet). After that, `confirm` refuses it with a message that ends `sign the transaction again`. A transaction you signed and then held must be signed again. Every call to `sign()` reads a fresh head. At broadcast the node checks the window for the block that would include the transaction.
+
+### Nonce
+
+Every transaction from an account carries a nonce.
+
+- The nonce must be above the account's confirmed nonce: the nonce of its last transaction in a block.
+- Under fork `nonceIntegrity` (from block 0 on mainnet), the node admits a nonce at most 16 above the confirmed nonce, and one pending transaction per nonce for each sender. At most four transactions per sender can wait for a missing earlier nonce.
+- A block applies an account's transactions in exact order: each one must carry the confirmed nonce plus 1.
+
+`demos.getAddressNonce(address)` returns the confirmed nonce. `demos.getNextNonce(address)` returns the confirmed nonce plus 1. The builders take the confirmed nonce plus 1 unless you pass `options.nonce`. A transaction still waiting in the pool does not move the confirmed nonce. To send several transactions in a row, wait with `demos.waitForNonce(address, target)`, or turn on local numbering with `demos.enableAutoNonce()`.
+
+### A failed transaction still costs
+
+A transaction that a block executes but cannot apply is recorded as `failed`. Under `nonceIntegrity` it still spends its nonce, and it pays its fee when the balance covers it.
+
+## Transaction types
+
+The node recognizes these client transaction types. Some need an active fork or a handler.
+
+| Type | What it does | SDK entry point |
+|---|---|---|
+| `native` | Sends DEM | `demos.pay()`, `demos.transfer()`, `demos.payAndWait()`, `demos.transferAndWait()` |
+| `web2Request` | Web2 request through DAHR | `demos.web2.createDahr()`, then `startProxy()` |
+| `crosschainOperation` | Cross-chain operation (XM) | `prepareXMPayload()`, `demos.xm.createPayload()` |
+| `demoswork` | DemosWork script. At this build the node refuses a script with base steps built by SDK 4.0.34 at broadcast. See [DemosWork](/sdk/demoswork/overview). | `prepareDemosWorkPayload()` |
+| `identity` | Adds or removes a linked identity | `Identities` from `@kynesyslabs/demosdk/abstraction` |
+| `nativeBridge` | Native bridge operation. Not available: the node has no handler that carries it out. See [Bridges](/sdk/bridges/overview). | `NativeBridgeMethods` from `@kynesyslabs/demosdk/bridge` |
+| `l2psEncryptedTx` | L2PS transaction | `encryptTx()` on an `L2PS` instance from `@kynesyslabs/demosdk/l2ps` |
+| `subnet` | Subnet transaction | none |
+| `l2ps_hash_update` | L2PS hash update | `DemosTransactions.createL2PSHashUpdate()` |
+| `storage` | Stores bytes in your account | `demos.store()` |
+| `storageProgram` | Storage program operation | `demos.storagePrograms.sign()` |
+| `d402_payment` | d402 payment | `createPayment()` of the d402 client |
+| `validatorStake` | Takes a validator seat | `DemosTransactions.stake()` |
+| `validatorUnstake` | Leaves a validator seat | `DemosTransactions.unstake()` |
+| `validatorExit` | Exits a validator seat | `DemosTransactions.validatorExit()` |
+| `networkUpgrade` | Governance proposal | `DemosTransactions.proposeNetworkUpgrade()` |
+| `networkUpgradeVote` | Governance vote | `DemosTransactions.voteOnUpgrade()` |
+| `atomicWork` | Not active on mainnet. Its edits require the `atomicWork` fork. | `DemosTransactions.atomicWork()` |
+
+Under fork `nftValidatorGating` (from block 0 on mainnet) the node also accepts `validatorChallenge`, built with `DemosTransactions.challengeValidator()`.
+
+Some of these depend on forks that are not active on mainnet:
+
+- `networkUpgrade` and `networkUpgradeVote`: not active on mainnet, fork `networkGovernance` has no activation height. The node refuses them with "network governance is not active at this height".
+- `atomicWork`: not active on mainnet, fork `atomicWork` has no activation height. The node refuses Work edits with `Work edits are not active at this height`. This fork is separate from `demoswork`.
+
+See the [cross-chain pages](/sdk/cross-chain/overview) before you send a cross-chain operation.
+
+### Types the node refuses
+
+The SDK's `TransactionContent` type still lists types the network does not accept:
+
+- `escrow`, `ipfs`, `contractDeploy`, `contractCall`, `tokenCreation`, `tokenExecution`, `NODE_ONLINE` and `l2psInstantMessaging`. The node has no implementation for them and refuses them with `transaction type "<type>" is not accepted`.
+- `genesis` and `instantMessaging`, like `l2psBatch`, are written by nodes only. A client transaction of these types is refused with `<type> transactions are authored by nodes only`.
+
+## Costs
+
+The node charges transaction fees in testnet DEM. At this build, with the mainnet fork set (`gasFeeSeparation`, `feeBinding` and `uniformTxFee`, all active from block 0), the node charges an `identity` transaction no fee. The validator seat types (`validatorStake`, `validatorUnstake`, `validatorExit` and `validatorChallenge`) pay no fee while fork `nftValidatorGating` is active (block 0 on mainnet). Amounts and units are on [Fees and units](/concepts/fees-and-units).
+
+## What it does not do
+
+- `confirm` does not submit the transaction and does not reserve its nonce.
+- Check the `confirm` response and the broadcast or inclusion result.
+- A transaction on chain is public. Everything in `content`, including `data`, is readable by anyone.
+
+## Related pages
+
+- [Send DEM](/sdk/transactions/send)
+- [Read the chain](/sdk/read-the-chain)
+- [Fees and units](/concepts/fees-and-units)
+- [Network rules](/protocol/network-rules)
+- [SDK errors](/sdk/errors)

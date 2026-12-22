@@ -1,0 +1,153 @@
+---
+title: "Configure TLSNotary on a node"
+description: "Turn TLSNotary off, serve proxy sessions to browser provers, or run a notary sidecar on a test network, with the Docker Compose settings for each."
+icon: "shield-check"
+---
+
+TLSNotary lets a user prove what an HTTPS site sent them, and lets the network check that proof. A Demos node can take part in three ways: not at all, as a relay that opens proxy sessions for browser provers, or with its own notary next to it on a test network. This page shows how to set up each one and check that it works.
+
+## Before you start
+
+- **Install path.** The signed release image with Docker Compose, in the checkout of the release tag ([Install with Docker](/operators/install-docker)). Every setting below goes in `.env` in that checkout. Apply a change with `docker compose up -d --no-build`.
+- **Build.** node `v1.0.0-rc.33`.
+- **Network rules on mainnet.** `tlsnVerified`, `tlsnProofEnforcement` and `tlsnRefusalAccounting` are active from block 0. A `tlsn_store` transaction that fails during block application still pays its transaction fee and uses its nonce. `tlsnDisabled` has no activation height. See [Network rules](/protocol/network-rules).
+- **Verification needs no notary.** Every node checks a TLSNotary presentation itself, against the notary keys listed in the `tlsnVerified` entry of the genesis. A node never calls a notary to verify, so block production does not depend on any of the roles below.
+- **Mainnet notary.** On mainnet, validators do not run a notary. The SDK pins the network's notary instead of trusting the key a node reports. `@kynesyslabs/demosdk@4.0.34` has no mainnet notary pinned: on chain id `8587492` its attest step stops with `This SDK build has no mainnet TLSNotary notary pinned yet`.
+- **Identity links.** On mainnet, GitHub, Discord and X accounts link only through TLSNotary, from block 0 (fork `keylessWeb2Identity`).
+
+## Pick a role
+
+| Role | `TLSNOTARY_ENABLED` | `tlsnotary` in `COMPOSE_PROFILES` | Reverse proxy needed |
+|---|---|---|---|
+| No TLSNotary | `false` | no | no |
+| Relay for browser provers | `true` | no | yes, routing `/tlsn/<port>/` |
+| Notary sidecar (test network or devnet) | `true` | yes | only for browser clients |
+
+Where the defaults come from:
+
+- The node's own default for `TLSNOTARY_ENABLED` is `false`.
+- `docker-compose.yml` passes `TLSNOTARY_ENABLED` to the node with a fallback of `true`.
+- `.env.example` sets `TLSNOTARY_ENABLED=true` and `COMPOSE_PROFILES=monitoring,tlsnotary`.
+
+The template selects the notary and monitoring profiles. The monitoring profile also needs a Grafana password as described in [Install with Docker](/operators/install-docker#optional-services). Change both values together, so the node and the profiles agree.
+
+## Turn TLSNotary off
+
+<Steps>
+  <Step title="Edit .env">
+    Remove `tlsnotary` from the profile list and turn the feature off:
+
+    ```env
+    COMPOSE_PROFILES=
+    TLSNOTARY_ENABLED=false
+    ```
+
+    Keep any other profile you run (for example `COMPOSE_PROFILES=monitoring`).
+  </Step>
+  <Step title="Recreate the services">
+    ```bash
+    docker compose up -d --no-build
+    ```
+  </Step>
+</Steps>
+
+Without the proxy override, the node service still publishes two TLSNotary port ranges on `127.0.0.1`: the static port `TLSNOTARY_PROXY_PORT` (default `55688`) and the session window `TLSNOTARY_PROXY_PORT_MIN`-`TLSNOTARY_PROXY_PORT_MAX` (default `55000`-`55063`). Nothing answers on them while TLSNotary is off, but the ports must be free on the host. See [Ports and exposure](/reference/ports-and-exposure).
+
+## Serve proxy sessions to browser provers
+
+A browser cannot open a raw TCP connection to the site it attests. A relay node opens one for it: a short proxy session that the browser reaches over a WebSocket. A relay node needs no local notary.
+
+<Steps>
+  <Step title="Turn the feature on without the notary sidecar">
+    ```env
+    TLSNOTARY_ENABLED=true
+    COMPOSE_PROFILES=
+    ```
+
+    Add `proxy` (and any other profile you run) to `COMPOSE_PROFILES` if you use the bundled Caddy in the next step.
+  </Step>
+  <Step title="Route /tlsn/<port>/ to the session ports">
+    The browser opens `wss://<your domain>/tlsn/<port>/<session id>`. A reverse proxy on the same host must forward that path to the matching port of the session window.
+
+    - **Bundled Caddy.** Set up the `proxy` profile as in [Put the node behind a reverse proxy](/operators/services/reverse-proxy), and keep `TLSNOTARY_PROXY_MODE=subpath` (the default). Only `subpath` mode routes the session ports: `/tlsn/<port>/` for ports 55000 to 57999 goes to the node, and `/tlsn/<TLSNOTARY_PORT>/` and `/tlsnotary/` go to the notary sidecar. The `subdomain` and `direct` modes add no route for the session ports.
+    - **Your own reverse proxy.** Forward `/tlsn/<port>/` to `127.0.0.1:<port>` as a WebSocket (HTTP upgrade). Keep the rest of the path: the session reads its id from the last path segment. Keep the query string. Route only the ports of the session window and the notary port, never every local port.
+  </Step>
+  <Step title="Set EXPOSED_URL to your public domain">
+    The node uses the request origin when supplied and valid. Otherwise it builds the session URL from the host in `EXPOSED_URL`: `wss://<host>/tlsn/<port>/`. Set `EXPOSED_URL` to the HTTPS address your reverse proxy serves, with no path. A path in `EXPOSED_URL` stops the node at boot.
+  </Step>
+  <Step title="Recreate the services">
+    ```bash
+    docker compose up -d --no-build
+    ```
+  </Step>
+</Steps>
+
+What the node enforces for each session:
+
+- It opens a session only for a `requestTLSNproxy` call signed in the body-bound form naming this node ([Signed requests](/reference/signed-requests)), sent by the sender of a confirmed `tlsn_request`.
+- Each session listens on one port of the window and accepts one WebSocket, on a path that ends with its secret session id.
+- A session ends 5 minutes after it is granted, after 60 seconds without traffic, or when either side sends more than its byte cap.
+- The node dials the target site on port 443 only by default (`TLSNOTARY_ALLOWED_PORTS`), and only at a public address. Leave `TLSNOTARY_ALLOW_PRIVATE_TARGETS` unset. The node refuses `true` with `PROD=true`.
+
+## Run a notary sidecar on a test network
+
+Use this on a devnet or a test network, where SDK clients take the notary from the node. On mainnet the SDK uses the network's pinned notary instead.
+
+<Steps>
+  <Step title="Edit .env">
+    ```env
+    TLSNOTARY_ENABLED=true
+    COMPOSE_PROFILES=tlsnotary
+    ```
+  </Step>
+  <Step title="Recreate the services">
+    ```bash
+    docker compose up -d --no-build
+    ```
+  </Step>
+</Steps>
+
+The `tlsnotary` profile adds the `demos-tlsnotary` container, a notary server image pinned by digest. In this setup:
+
+- The notary listens on `TLSNOTARY_PORT` (default `7047`). Compose publishes it on `TLSNOTARY_BIND`, which defaults to `0.0.0.0` (every interface).
+- With the bundled Caddy (`docker-compose.proxy.yml`), the notary port is not published on the host. Caddy reaches the notary over the compose network.
+- The container has a 3 GiB memory cap and runs `TLSNOTARY_CONCURRENCY` notarizations at once (default `2`).
+- Compose sets `TLSNOTARY_HOST=tlsnotary` to the service name. Changing it in `.env` has no effect.
+- Pick a `TLSNOTARY_PORT` that is not any peer's `RPC_PORT` + 1. With TLSNotary and OmniProtocol both on, the node prints this reminder as a warning at every start, whatever the ports are.
+
+## Check it worked
+
+Read the `tlsnotary` entry of the node's subsystem report. Without the bundled proxy, query the RPC port on the host:
+
+```bash
+curl -s http://127.0.0.1:53550/health/subsystems | jq .subsystems.tlsnotary
+```
+
+Behind the bundled proxy, use `https://<PROXY_DOMAIN>/health/subsystems`. `53550` is the default `RPC_PORT`.
+
+| Role | `status` | Other fields | Log line at start |
+|---|---|---|---|
+| No TLSNotary | `skipped` | `extra.reason`: `TLSNOTARY_ENABLED=false` | `[TLSN] Service disabled (set TLSNOTARY_ENABLED=true to enable)` |
+| Relay | `ready` | `extra.mode`: `relay-only` | a warning that starts `[TLSN] Relay only: no notary answers at` |
+| Notary sidecar | `ready` | `port`: the notary port | `[TLSN] WebSocket server started on port 7047` |
+
+For the notary sidecar, `docker compose ps` also shows `demos-tlsnotary` as `healthy`.
+
+## If it fails
+
+- **`requestTLSNproxy` answers `503` with error `PROXY_DISABLED`** and message `This node does not serve TLSNotary proxies`. `TLSNOTARY_ENABLED` is not `true` in the node's environment. Set it and recreate the node.
+- **`requestTLSNproxy` answers `401`.** The call was not signed in the body-bound form naming this node. See [Signed requests](/reference/signed-requests).
+- **The browser's proxy WebSocket fails.** Check the reverse proxy route: the path after `/tlsn/<port>/` and the query string must reach the node, and the upgrade must pass. With Caddy, check that `TLSNOTARY_PROXY_MODE` is `subpath`.
+- **The node stops at start with `[TLSN] FATAL`.** `TLSNOTARY_FATAL=true` turns a TLSNotary start failure into a stop. Leave it `false` (the default) on a relay node, which runs with no notary on purpose.
+
+Other start-up refusals are listed in [Boot refusals](/reference/boot-refusals).
+
+## Related pages
+
+- [Put the node behind a reverse proxy](/operators/services/reverse-proxy)
+- [Signed requests](/reference/signed-requests)
+- [Ports and exposure](/reference/ports-and-exposure)
+- [Environment variables](/reference/environment-variables)
+- [TLSNotary for app builders](/sdk/web2/tlsnotary/overview)
+
+Written for node `v1.0.0-rc.33` and `@kynesyslabs/demosdk@4.0.34`, Docker Compose install, 2026-12-19.

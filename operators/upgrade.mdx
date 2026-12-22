@@ -1,0 +1,176 @@
+---
+title: "Upgrade a node"
+description: "Move a Docker validator node to a new signed release: verify the tag, pull the image, apply database migrations by hand, start and check."
+icon: "arrows-rotate"
+---
+
+This page moves a running node to a new release. You verify the signed tag, pull the released image and apply the new release's database migrations yourself. Then you start the node and check that it runs the new release.
+
+The node does not migrate its database at start. If you start a release whose migrations are not applied, the node stops at boot.
+
+## Before you start
+
+- **Install path.** A node installed as in [Install with Docker](/operators/install-docker): the signed release image under Docker Compose, one install per host, default container and volume names. Run every command from that checkout.
+- **Release values.** The release announcement gives you the new tag and the new release's `checksums.txt`.
+- **Same genesis.** This page covers a release on the same network genesis. The files in `mainnet/` (`genesis.json`, the snapshot and the two pins in `.env`) stay as they are. Before stopping the node, check that the published mainnet genesis declares all 62 forks, including `storageAclCap` and `tlsnRefusalAccounting`. A missing declaration stops boot. Do not edit the file. If the network reissued its genesis, follow [Join the network](/operators/join-network#after-the-genesis-is-reissued).
+- **Downtime.** The node is stopped while the migrations run.
+- **One validator at a time.** Upgrade one node, check it, then the next. Keep enough validators online to hold the quorum.
+- **Cost.** An upgrade sends no transaction and costs nothing.
+
+## Steps
+
+<Steps>
+  <Step title="Verify and check out the new tag">
+    Refresh the list of allowed signers from `stabilisation`. Check that the tag is on that branch and signed by a listed key, then check it out:
+
+    ```bash
+    read -rp 'Release tag from the announcement: ' TAG
+
+    git fetch --tags origin stabilisation
+    SIGNERS="$(git rev-parse --absolute-git-dir)/demos-allowed-signers"
+    git show origin/stabilisation:.github/allowed_signers > "$SIGNERS"
+    git config gpg.ssh.allowedSignersFile "$SIGNERS"
+    git merge-base --is-ancestor "$TAG" origin/stabilisation && echo "on stabilisation" &&
+    git verify-tag "$TAG" &&
+    git checkout "$TAG"
+    ```
+
+    It must print `on stabilisation`, then `Good "git" signature for <email> with ED25519 key SHA256:<fingerprint>`. The email must be a signer that the announcement names for this tag. The fingerprint must equal the one that signer published outside GitHub.
+
+    Git ignores `.env`, `docker-compose.override.yml` and `mainnet/`, so the checkout keeps them.
+  </Step>
+
+  <Step title="Point the install at the new image">
+    Put the new release's `checksums.txt` in `mainnet/`, in place of the old one. Check that it names the commit you checked out, then set `IMAGE_TAG` from its image line:
+
+    ```bash
+    [ "$(sed -n 's/^commit: //p' mainnet/checksums.txt)" = "$(git rev-parse HEAD)" ] && echo "commit matches"
+    IMAGE_REF=$(sed -n 's/^image: //p' mainnet/checksums.txt)
+    echo "IMAGE_TAG=${IMAGE_REF#ghcr.io/kynesyslabs/node:}" >> .env
+    docker compose config --images | grep kynesyslabs
+    ```
+
+    It must print `commit matches`, then the image line of the new `checksums.txt`. When `.env` names a variable twice, the later line wins, so the appended `IMAGE_TAG` replaces the old one.
+  </Step>
+
+  <Step title="Check the host, pull, and list pending migrations">
+    ```bash
+    docker compose pull node &&
+    ./scripts/node-doctor --production --env-from compose &&
+    docker compose up -d --wait postgres &&
+    docker compose run --rm --no-deps --name demos-migrate node bun run migration:show
+    ```
+
+    `node-doctor` checks `.env` against the parameter sheet in the new checkout (`docs/mainnet/parameters.env`). It also runs the genesis schedule check in the new image. Look for `PASS` on `genesis fork schedule`. Fix every `FAIL` before you go on. `migration:show` runs in a one-off container of the new image and changes nothing. In its output, `[X]` marks an applied migration and `[ ]` a pending one.
+
+    The old node keeps running during this step.
+  </Step>
+
+  <Step title="Stop the node">
+    Stop only the node, so that Postgres stays up for the backup and the migrations:
+
+    ```bash
+    docker compose stop node
+    ```
+
+    If you turned on the `reaper` profile, stop it first with `docker compose stop reaper`. Otherwise it stops the whole stack, Postgres included, when the node exits.
+  </Step>
+
+  <Step title="Back up the database">
+    Do this when `migration:show` listed a `[ ]` line. The migration for TLSNotary proof hashes adds a stored column to `gcr_tlsnotary`. It runs even if you leave the notary profile off. All pending migrations run in one transaction, and the backup is the only way back after they succeed.
+
+    ```bash
+    mkdir -p ~/demos-backups && chmod 700 ~/demos-backups
+    umask 077
+    dump=~/demos-backups/demos-$(date +%Y%m%d-%H%M).dump
+    docker compose exec -T postgres sh -c 'exec pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > "$dump"
+    echo "pg_dump exit status: $?"
+    ```
+
+    It must print `pg_dump exit status: 0`. Then read the whole dump back:
+
+    ```bash
+    test -s "$dump" && docker compose exec -T postgres sh -c 'exec pg_restore --file=/dev/null' < "$dump" && echo "dump read OK"
+    ```
+
+    It must print `dump read OK`. If either check fails, delete the file and take the dump again. Do not go on until both checks pass. Keep a copy of the dump off the host.
+
+    The single quotes matter: the shell inside the container reads the user and database names. `-T` stops compose from allocating a terminal, which would corrupt the binary dump.
+  </Step>
+
+  <Step title="Apply the migrations and start">
+    ```bash
+    docker compose run --rm --no-deps --name demos-migrate node bun run migration:run &&
+    docker compose up -d --no-build
+    ```
+
+    `migration:run` applies every pending migration in one transaction. If one fails, the transaction rolls back and the database stays as it was. The `&&` then keeps the node stopped. With nothing pending, `migration:run` prints `No migrations are pending` and changes nothing. `--no-build` makes sure compose starts the pulled release image and never builds one.
+  </Step>
+</Steps>
+
+## Check it worked
+
+All migrations are applied. Every line must start with `[X]`:
+
+```bash
+docker compose run --rm --no-deps --name demos-migrate node bun run migration:show
+```
+
+The container runs and its health check passes. The output must be `running healthy`:
+
+```bash
+docker inspect --format '{{.State.Status}} {{.State.Health.Status}}' demos-node
+```
+
+The container runs the new digest. The output must be `ghcr.io/kynesyslabs/node@sha256:` followed by the digest in the new `checksums.txt`:
+
+```bash
+docker image inspect --format '{{index .RepoDigests 0}}' \
+  "$(docker inspect --format '{{.Image}}' demos-node)"
+```
+
+The node reports the new release:
+
+```bash
+curl -s http://localhost:53550/version
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:53550/health/live
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:53550/health
+```
+
+- `/version` returns `version`, the new release number, and `commit`, which must contain the commit in the new `checksums.txt`.
+- `/health/live` answers 200 while the node runs; 503 means it is failing.
+- `/health` answers 200 once the node is booted and synced, and 503 before that. Its `not_ready` field lists the reasons, such as `booting` or `not_synced`.
+
+Poll these paths to check the upgraded node.
+
+The chain grows. Run this twice, a minute apart; the number in `response` must rise:
+
+```bash
+curl -s http://localhost:53550/ -H 'Content-Type: application/json' \
+  -d '{"method":"nodeCall","params":[{"message":"getLastBlockNumber","data":{}}]}'
+```
+
+The port in these commands is your `RPC_PORT` (53550 by default). Before you upgrade another validator, check that this one has caught up to the network head and signed a block since the restart. Compare its height with another validator. Follow the signing check in `docs/runbooks/chain-halt-recovery.md` in your checkout. Look for the `identity` from `/info` in `validation_data.signatures` on a block made after the restart. A late signature can be absent from the stored block. If you see none, wait another 30 blocks and check again.
+
+## If it fails
+
+Read the reason with `docker compose logs --tail 50 node`.
+
+| What you see | What it means | Fix |
+|---|---|---|
+| `[BOOT] The database has migrations that are not applied` in the node log | The node started on the new release before `migration:run`. It exits without writing a block. | Keep the node stopped. Do the backup and migration steps, then start again. |
+| `migration:run` ends with an error | The transaction rolled back; the database is unchanged. | Do not start the new release. Report the error to `info@kynesys.xyz`. To run again meanwhile, check out the previous tag, set `IMAGE_TAG` back and start with `docker compose up -d --no-build`. |
+| The node fails after a successful migration | The schema is already new. | To go back, restore the dump into an empty database and start the previous release. The node then syncs the blocks made after the dump from its peers. |
+| `node-doctor` prints `FAIL` | `.env` or the host differs from what the new release expects. | Fix each `FAIL` line. Do not edit the parameter values by hand; take them from `docs/mainnet/parameters.env` of the new tag. |
+
+Never remove the install's volumes to get past an error. They hold the key and its signing state as well as the chain data. Other boot refusals are on [Boot refusals](/reference/boot-refusals).
+
+The full migration procedure, with a restore check into a scratch database, is in the database migrations runbook, `docs/runbooks/database-migrations.md` in your checkout of the release tag.
+
+## Related pages
+
+- [Install with Docker](/operators/install-docker)
+- [Boot refusals](/reference/boot-refusals)
+- [Validator seats](/operators/validator-seats)
+
+Written for node `v1.0.0-rc.33` (2026-12-19).

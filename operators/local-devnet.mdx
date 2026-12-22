@@ -1,0 +1,163 @@
+---
+title: "Run a local devnet"
+description: "Start the repository's four-validator devnet with Docker Compose for development and testing."
+icon: "flask"
+---
+
+This page starts a chain of four validators on your machine from the node repository's devnet (`testing/devnet`). At the end the four nodes produce blocks and answer RPC calls on local ports.
+
+The devnet is for developers and contributors who change or test the node. It is not a way to run a node on a public network: those nodes run the signed release image, as in [Join a network](/operators/join-network).
+
+A single node does not produce blocks on its own: the code has no single-validator mode. A node forges only in a committee that includes its own key, and only while at least the quorum of the committee is online. The devnet gives you that committee.
+
+## Before you start
+
+- **Install path.** Docker Compose, with an image the devnet builds from your checkout. It is not the release image.
+- **Ref.** A release tag of [kynesyslabs/node](https://github.com/kynesyslabs/node): the tag of the release you want to test. The repository is public.
+- **Tools.** git, Docker with Compose, Bun 1.4.4 (the version in the repository's `.bun-version`), `python3` and `jq`.
+- **Host.** A development machine. The devnet publishes its nodes, Postgres and the notary on host ports, and its Postgres uses a fixed test password.
+- **Cost.** None. The devnet has its own chain id (`1337`) and its own test balances.
+
+## Steps
+
+<Steps>
+<Step title="Check out a release tag">
+```bash
+git clone --branch <release tag> https://github.com/kynesyslabs/node.git demos-node
+cd demos-node
+```
+
+Put the tag in place of `<release tag>`. Cloning a tag leaves a detached `HEAD`, which is expected.
+</Step>
+
+<Step title="Install the dependencies">
+From the repository root:
+
+```bash
+bun install --frozen-lockfile
+```
+
+The setup scripts in the next step run with Bun and need these packages.
+</Step>
+
+<Step title="Generate the devnet keys, genesis and peer list">
+```bash
+cd testing/devnet
+./scripts/setup.sh
+```
+
+The script:
+
+- copies `.env.example` to `.env` when `.env` does not exist;
+- writes four new node keys to `identities/` (`node1.identity` to `node4.identity`, with their `.pubkey` files);
+- rewrites the `validators` and `balances` of `genesis.devnet.json` to those four keys, so git shows that file as changed;
+- writes `demos_peerlist.json` with the four nodes.
+
+It makes new keys on every run and overwrites the old files. Copy any key you want to keep first.
+</Step>
+
+<Step title="Size the committee to your validators">
+`genesis.devnet.json` sets a committee size (`properties.shardSize`) of 10. With 10, the quorum is 7, so four validators never get past block 0. Make a copy whose committee size equals the number of validators:
+
+```bash
+jq '.properties.shardSize = (.validators | length)' genesis.devnet.json > genesis.local.json
+```
+
+Four validators at `shardSize` 4 have a quorum of 3. The smallest committee size a node accepts is 3.
+
+Mount the copy on each node with a third compose file, `docker-compose.local.yml`, in `testing/devnet`:
+
+```yaml
+services:
+  node-1:
+    volumes:
+      - ./genesis.local.json:/app/data/genesis.json:ro
+  node-2:
+    volumes:
+      - ./genesis.local.json:/app/data/genesis.json:ro
+  node-3:
+    volumes:
+      - ./genesis.local.json:/app/data/genesis.json:ro
+  node-4:
+    volumes:
+      - ./genesis.local.json:/app/data/genesis.json:ro
+```
+</Step>
+
+<Step title="Build and start the devnet">
+Start on an empty database. The devnet keeps its Postgres data in a named volume that survives `docker compose down`, and a node that already holds block 0 reads the committee size from that block, not from the file. The `down -v` below deletes the devnet's chain data, so back up any devnet database you need first.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.fixture.yml -f docker-compose.local.yml down -v
+docker compose -f docker-compose.yml -f docker-compose.fixture.yml -f docker-compose.local.yml up -d --build
+```
+
+The three files, in this order:
+
+- `docker-compose.yml` defines Postgres, a notary and nodes `node-1` to `node-4`, built from your checkout with `NODE_ENV=development`.
+- `docker-compose.fixture.yml` mounts the devnet genesis over `/app/data/genesis.json` and an empty snapshot directory over `/app/data/snapshot`. With no snapshot, the genesis validators and balances are written at block 0.
+- `docker-compose.local.yml` replaces the genesis mount with your copy.
+
+The genesis has chain id `1337`, a test network's id, so the nodes start without genesis pins.
+</Step>
+</Steps>
+
+## Check it worked
+
+The nodes answer on these host ports, set in `.env`:
+
+| Node | RPC (`NODE<N>_PORT`) | OmniProtocol (`NODE<N>_OMNI_PORT`) |
+|---|---|---|
+| `node-1` | 53551 | 53552 |
+| `node-2` | 53553 | 53554 |
+| `node-3` | 53555 | 53556 |
+| `node-4` | 53557 | 53558 |
+
+Ask node 1 for readiness:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:53551/health
+```
+
+It prints `200` once the node has booted, is synced and has peers.
+
+Ask for the height twice, about 30 seconds apart:
+
+```bash
+curl -s http://localhost:53551/ -H 'Content-Type: application/json' \
+  -d '{"method":"nodeCall","params":[{"message":"getLastBlockNumber","data":{}}]}'
+```
+
+The answer has the form `{"result":200,"response":<height>,...}`; `503` with `STATE_NOT_READY` means the node cannot read its database yet. The height grows by about one block per `CONSENSUS_TIME`, which the devnet sets to 10 seconds unless `.env` sets another value.
+
+## Stop and reset
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.fixture.yml -f docker-compose.local.yml down
+```
+
+`down` stops the devnet and keeps its chain. `down -v` with the same files also deletes the chain data. Use `down -v` whenever you change the genesis, the committee size or the keys: otherwise the nodes keep the block 0 already in their database.
+
+## If it fails
+
+| What you see | Cause and fix |
+|---|---|
+| The height stays at 0 | The committee size is larger than the number of running validators. Check step 4 and start again with `down -v`. |
+| `We are not in the shard` in a node's log (`docker compose logs node-1`) | The node's key is not in the genesis it runs. Run `./scripts/setup.sh` again (it regenerates the keys and the genesis together), redo step 4 and start with `down -v`. |
+| A port is already in use, or a container fails with `address already in use` although nothing listens on it | The default node ports 53551 to 53558 lie inside the Linux range for outgoing connections (32768 to 60999 by default; check `cat /proc/sys/net/ipv4/ip_local_port_range`), so a busy host can hold one briefly. Start the stack again, or change the port in `testing/devnet/.env`: `NODE<N>_PORT`, `NODE<N>_OMNI_PORT`, `POSTGRES_HOST_PORT` or `TLSNOTARY_HOST_PORT`. Run `./scripts/setup.sh` again after you change a `NODE<N>_PORT`: the genesis and the peer list carry those ports. |
+| `Missing identity for node<N>` from a setup script | Run `./scripts/setup.sh` from `testing/devnet`; it creates the keys first. |
+
+## More validators
+
+`setup.sh` makes four validators. To make five, set `NODE_COUNT` on the command line (`NODE_COUNT=5 ./scripts/setup.sh`), keep any `NODE_COUNT` in `testing/devnet/.env` at the same value, add a `node-5` entry to `docker-compose.local.yml`, and add `--profile rehearsal` to every `docker compose` command: `node-5` is in that profile. The scripts and the compose file define at most five nodes.
+
+## Developer tooling
+
+The repository's `./run` script is developer tooling. It is not a supported way to run a node on a public network.
+
+## Related pages
+
+- [Join a network](/operators/join-network)
+- [Environment variables](/reference/environment-variables)
+- [Network rules](/protocol/network-rules)
+- [Networks and endpoints](/concepts/networks-and-endpoints)

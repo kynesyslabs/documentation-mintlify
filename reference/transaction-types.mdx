@@ -1,0 +1,139 @@
+---
+title: "Transaction types"
+description: "Every transaction type the node accepts or refuses, with the fork that gates it, its fee rule and the SDK call that builds it."
+icon: "book"
+---
+
+Built from `node/src/libs/blockchain/validation/txTypes.ts` at node `v1.0.0-rc.33`. SDK builders are from `@kynesyslabs/demosdk` `4.0.34`. Checked on 2026-12-19.
+
+The type is the field `content.type` of a transaction.
+
+## How the node judges a type
+
+- **At submission.** A transaction sent over RPC or received by gossip must have a client type (below). Any other type is refused. This check does not depend on a fork.
+- **In a block.** While fork `txTypeAllowList` is active (block 0 on mainnet), a block may carry only client types and node-only types.
+- A transaction refused at submission never reaches a block. It pays no fee and does not spend its nonce.
+
+Refusals at `confirm` start with `[Tx Validation] [TYPE ERROR]`. The reasons:
+
+| Case | Reason text |
+|---|---|
+| A type the node does not implement | `transaction type "<type>" is not accepted` |
+| A node-only type sent by a client | `<type> transactions are authored by nodes only` |
+
+## Fee rules
+
+The fee columns below use two rules. They hold where forks `gasFeeSeparation`, `feeBinding`, `uniformTxFee` and `txShapeBinding` are active, as they are from block 0 on mainnet. [Fees and units](/concepts/fees-and-units) gives the amounts and where they go.
+
+- **Transaction fee:** `network_fee + rpc_fee + additional_fee` from `content.transaction_fee`, in OS. The additional fee defaults to 0. The node does not charge the flat 1 DEM (testnet DEM on the beta mainnet) gas edit the SDK adds; it charges this fee instead.
+- **None:** the node charges nothing.
+
+## Client types
+
+A client may submit these 18 types, and `validatorChallenge` while fork `nftValidatorGating` is active.
+
+| Type | SDK 4.0.34 builder | Gated by | Fee |
+|---|---|---|---|
+| `native` | `demos.pay`, `demos.transfer` (sign only); `demos.payAndWait`, `demos.transferAndWait` | none | Transaction fee |
+| `web2Request` | `demos.web2.createDahr()`, then `startProxy` on the returned handle | none | Transaction fee |
+| `crosschainOperation` | `prepareXMPayload` from `@kynesyslabs/demosdk/websdk` | none | Transaction fee |
+| `demoswork` | `prepareDemosWorkPayload` from `@kynesyslabs/demosdk/demoswork`. At this build the node refuses a script built with SDK 4.0.34 at broadcast; see [DemosWork](/sdk/demoswork/overview). | none | Transaction fee |
+| `identity` | `Identities` from `@kynesyslabs/demosdk/abstraction` | none | None |
+| `nativeBridge` | `NativeBridgeMethods.generateOperationTx` from `@kynesyslabs/demosdk/bridge`. The node has no handler for this type and refuses it; see the note below the table. | none | Transaction fee |
+| `l2psEncryptedTx` | `L2PS` from `@kynesyslabs/demosdk/l2ps` | `l2psGate` (refused while active) | Transaction fee |
+| `subnet` | none | `l2psGate` (refused while active) | Transaction fee |
+| `l2ps_hash_update` | `DemosTransactions.createL2PSHashUpdate` | `l2psGate` (refused while active) | Transaction fee |
+| `storage` | `DemosTransactions.store` | none | Transaction fee |
+| `storageProgram` | `StorageProgram` from `@kynesyslabs/demosdk/storage` | none | Transaction fee, plus the storage fee on create and write |
+| `d402_payment` | `D402Client` from `@kynesyslabs/demosdk/d402/client` | none | Transaction fee |
+| `validatorStake` | `DemosTransactions.stake` | `nftValidatorGating` changes the rules (see below) | None while `nftValidatorGating` is active, else the transaction fee |
+| `validatorUnstake` | `DemosTransactions.unstake` | as `validatorStake` | as `validatorStake` |
+| `validatorExit` | `DemosTransactions.validatorExit` | as `validatorStake` | as `validatorStake` |
+| `validatorChallenge` | `DemosTransactions.challengeValidator` | accepted only while `nftValidatorGating` is active | None |
+| `networkUpgrade` | `DemosTransactions.proposeNetworkUpgrade` | `networkGovernance` (refused while not active) | Transaction fee |
+| `networkUpgradeVote` | `DemosTransactions.voteOnUpgrade` | `networkGovernance` (refused while not active) | Transaction fee |
+| `atomicWork` | `DemosTransactions.atomicWork` | `atomicWork` (refused while not active) | Transaction fee |
+
+`DemosTransactions` is exported from `@kynesyslabs/demosdk/websdk`.
+
+`nativeBridge` passes the type check, but the node has no handler for it and refuses it. The transaction fails with `Failed to handle native bridge transaction`, and the `nativeBridge` RPC call answers `501` with `Native bridge operations are not implemented on this node`. See [Bridges](/sdk/bridges/overview) and [RPC methods](/reference/rpc-methods#nativebridge).
+
+### Gates on mainnet
+
+The mainnet genesis template sets these heights:
+
+| Fork | Height | Effect on the types above |
+|---|---|---|
+| `txTypeAllowList` | 0 | Blocks carry only client and node-only types. |
+| `nftValidatorGating` | 0 | Validator seats are backed by an NFT. `validatorChallenge` is accepted. The four seat types pay no fee. A `validatorStake` that enters the set carries the NFT proof and stakes 0 DEM. |
+| `uniformTxFee` | 0 | Types that ship the SDK's gas edit pay the transaction fee instead. |
+| `txShapeBinding` | 0 | `d402_payment` pays the transaction fee. |
+| `l2psGate` | none | Not active, so L2PS types are not refused by this gate. |
+| `networkGovernance` | none | Not active: `networkUpgrade` and `networkUpgradeVote` are refused with `network governance is not active at this height`. |
+| `atomicWork` | none | Not active: `atomicWork` transactions are refused with `Work edits are not active at this height`. |
+
+When `l2psGate` is active, L2PS types are refused with `L2PS is not enabled on this network (fork l2psGate)`.
+
+### Operations inside `native`
+
+| Operation | Built by | Notes |
+|---|---|---|
+| send | `demos.pay`, `demos.transfer` | Moves `content.amount` to `content.to`. |
+| `tlsn_request`, `tlsn_store` | `TLSNotaryService` from `@kynesyslabs/demosdk/tlsnotary` | Pay the native fee plus their own charge. With `tlsnRefusalAccounting` active (block 0 on mainnet), a TLSNotary transition refused during block preparation goes through failed execution. It spends the nonce and pays the transaction fee if the account can cover it. Refused while fork `tlsnDisabled` is active, with `TLSNotary is not enabled on this network (fork tlsnDisabled)`. The mainnet genesis template gives `tlsnDisabled` no height. |
+| L2PS transfer | `buildSettledL2PSTransfer` from `@kynesyslabs/demosdk/l2ps` | The inner transaction of an L2PS transfer. Accepted only through settlement; sent on its own it is refused with `a native transaction carrying L2PS settlement fields is accepted only through settlement`. |
+
+## Node-only types
+
+Only a node creates these. A client that sends one is refused with `<type> transactions are authored by nodes only`.
+
+| Type | What it is |
+|---|---|
+| `genesis` | The transactions of block 0. Refused in any other block while fork `genesisTxBinding` is active: `genesis transactions belong to block 0 only`. |
+| `l2psBatch` | A settlement batch for an L2PS subnet. |
+| `instantMessaging` | A message the signaling server stores on chain. |
+
+## Types the SDK builds and the node refuses
+
+The node has no implementation for these types. The SDK still builds them. The network does not accept these transaction types: every one is refused with `transaction type "<type>" is not accepted`.
+
+| Type | SDK 4.0.34 builder |
+|---|---|
+| `tokenCreation`, `tokenExecution` | `DemosTokens` from `@kynesyslabs/demosdk/websdk`; `demos.run.tokens` |
+| `escrow` | `escrow.EscrowTransaction` from `@kynesyslabs/demosdk`; `demos.run.escrow` |
+| `ipfs` | `demos.run.ipfs` |
+| `contractDeploy`, `contractCall` | `demos.run.contracts` |
+| `NODE_ONLINE`, `l2psInstantMessaging` | none (names in the SDK's `TransactionContent` type only) |
+
+## Check which types ship no gas edit
+
+`isGaslessTxType(type, nftValidatorGating)` from `@kynesyslabs/demosdk/websdk` gives the SDK's rule. It needs no network.
+
+```javascript gasless.mjs
+import { isGaslessTxType } from "@kynesyslabs/demosdk/websdk"
+
+// Second argument: whether fork nftValidatorGating is active on the network
+for (const type of ["native", "storageProgram", "identity", "d402_payment", "validatorStake"]) {
+    console.log(type, isGaslessTxType(type, false), isGaslessTxType(type, true))
+}
+```
+
+Output:
+
+```text
+native false false
+storageProgram false false
+identity true true
+d402_payment true true
+validatorStake false true
+```
+
+The SDK's rule is about the gas edit only. While forks `gasFeeSeparation`, `feeBinding` and `uniformTxFee` are active, the node charges no type the gas edit: a type that ships it pays its transaction fee instead. A `d402_payment` ships no gas edit, but pays its transaction fee while fork `txShapeBinding` is active.
+
+Tested with SDK 4.0.34, Node.js 22.23.3, offline, 2026-12-19.
+
+## Related pages
+
+- [Fees and units](/concepts/fees-and-units)
+- [Network rules](/protocol/network-rules)
+- [Validator seats](/operators/validator-seats)
+- [SDK errors](/sdk/errors)
