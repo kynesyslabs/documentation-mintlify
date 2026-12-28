@@ -37,6 +37,16 @@ Open these TCP ports in your firewall and at your provider:
 
 Do not open any other port for the node.
 
+## If you already run a testnet node
+
+Do not switch the old folder to `mainbeta` and do not reuse its database: it holds the testnet chain. You can keep the server and the node key.
+
+1. Stop the old node the way you started it, for example `./run --docker down` in its folder. Do not run both nodes on one server.
+2. Follow this page from [Download](#download) in a new folder.
+3. At [Create the node key](#create-the-node-key), copy the old mnemonic file instead of making a new key.
+
+If your old node ran in Docker on port 54550, ask the team before you start the new one: both would use the same database volume.
+
 ## Download
 
 ```sh
