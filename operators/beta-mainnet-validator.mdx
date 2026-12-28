@@ -1,0 +1,189 @@
+---
+title: "Run a beta mainnet validator"
+description: "Start a node on the Demos beta mainnet from source with Docker, then take a validator seat with a Demos Node NFT."
+icon: "rocket"
+---
+
+This page takes you from an empty server to a validator seat on the Demos beta mainnet. It builds the node from the `mainbeta` branch, which already contains the network's genesis files.
+
+A seat needs one Demos Node NFT. You do not stake DEM, and staking costs no gas. One NFT gives one seat, and the NFT stays in your Solana wallet the whole time. For how seats work, see [Validator seats](/operators/validator-seats).
+
+## What you need
+
+- Ubuntu 22.04 or newer, on a server that stays online.
+- Minimum: 2 dedicated vCPU, 3 GB RAM, 100 GB SSD, 200 Mbps. Recommended: 6 cores, 8 GB RAM, 250 GB, 1 Gbps.
+- A public IP address or a DNS name.
+- Docker 20.10+ with Compose v2, and git.
+- A Demos Node NFT on the allowlist, in a Solana wallet with a little SOL for one transaction fee.
+- A synced clock: `timedatectl` must print `System clock synchronized: yes`.
+
+Run one node per server.
+
+Open these TCP ports in your firewall and at your provider:
+
+| Port | Use |
+|---|---|
+| 54550 | node HTTP |
+| 54551 | node to node |
+| 10095 | gossip |
+
+Do not open any other port for the node.
+
+## Download
+
+```sh
+git clone --depth 1 --branch mainbeta https://github.com/kynesyslabs/node.git demos-node
+cd demos-node
+sha256sum data/genesis.json data/snapshot/manifest.json
+```
+
+The two sums must be exactly:
+
+```
+05707f97cf58e06fdf184a0126e00b6673d53701aa15b8c5c18e9d68f4b7d077  data/genesis.json
+1d6a2956445cdc7d79734573850ad4a13c13aa7a5d85b2431d73f9f7e5d71728  data/snapshot/manifest.json
+```
+
+If they differ, stop and ask the team.
+
+## Configure
+
+Set your own public address in the first line, then run the whole block:
+
+```sh
+PUBLIC_HOST=YOUR_PUBLIC_IP
+
+cat > .env <<END
+EXPOSED_URL=http://$PUBLIC_HOST:54550
+EXPECTED_GENESIS_HASH=d3a4b7aae29c6e35bdb58fed1f25ea03acb0c1d4d86caf6f7cc3958fdd4047c3
+EXPECTED_GENESIS_BLOCK_HASH=596c9acd862a88b9655358ceb3f08ee475a71c7456cbc539e2c6d723c4d3a727
+TLSNOTARY_ENABLED=false
+COMPOSE_PROFILES=
+END
+cat docs/mainnet/parameters.env >> .env
+
+cat > demos_peerlist.json <<END
+{
+  "0x2294f976c596c081134bfcfb88b163104f92c0d03c24725f2d1d2f8c71a8243f": "http://node3.demos.sh:54550"
+}
+END
+```
+
+`EXPOSED_URL` must be your real public address. The network refuses private and reserved addresses, and your node then stays at block 0.
+
+Do not change the values that come from `parameters.env`. They must be the same on every validator.
+
+## Build
+
+```sh
+./run --docker --port 54550 build
+```
+
+## Create the node key
+
+Skip the first command if you already have a node key: put its mnemonic in `.demos_identity` instead.
+
+```sh
+mkdir -m 700 key
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/key:/key" -w /key \
+  --entrypoint bun demos-node:local /app/scripts/gen-test-identity.ts --name validator
+install -m 600 key/.test-identity/validator.mnemonic .demos_identity
+cat key/.test-identity/validator.pubkey
+```
+
+The last line prints your node address (`0x...`).
+
+- Back up `.demos_identity` offline, encrypted. If you lose it, you lose the node address.
+- Never send it to anyone. The team will never ask for it.
+- Never run the same key on two servers.
+- After the backup, delete the spare copy: `rm -r key`.
+
+## Start and wait for sync
+
+```sh
+./run --docker --port 54550 -d
+docker logs -f demos-node_54550
+```
+
+The first start also creates the database. Compare your block with the network:
+
+```sh
+for url in http://127.0.0.1:54550 https://omnipoint.demos.network/rpc; do
+  curl -s "$url" -H 'content-type: application/json' \
+    -d '{"method":"nodeCall","params":[{"message":"getLastBlockNumber","data":{},"muid":"1"}]}'; echo
+done
+```
+
+Continue when the two `response` numbers are the same or one or two blocks apart.
+Until you have a seat, log lines saying the node is not in the shard are normal.
+
+## Take the seat
+
+You sign a Solana transaction that moves the NFT from your account to the same account, with your node address in its memo. The NFT does not leave your wallet.
+
+This step reads a wallet key file on the server. Use a separate wallet that holds only the Node NFT and a little SOL, never your main wallet. The NFT must stay in that wallet for as long as you validate.
+
+`wallet.json` is a `solana-keygen` file, or a private key exported from Phantom or Solflare.
+
+```sh
+docker exec -i demos-node_54550 sh -c 'umask 077; cat > /tmp/wallet.json' < wallet.json
+
+docker exec demos-node_54550 bun run validator:nft-proof \
+  --mint YOUR_NFT_MINT --keypair /tmp/wallet.json \
+  --rpc https://omnipoint.demos.network/rpc
+
+docker exec demos-node_54550 rm /tmp/wallet.json
+```
+
+The proof command prints a Solana signature. Use it within one day:
+
+```sh
+docker exec demos-node_54550 bun run validator:stake \
+  --nft-proof SIGNATURE --rpc https://omnipoint.demos.network/rpc
+```
+
+Always pass `--rpc`. Without it the command goes to a validator directly, which refuses user calls.
+
+"Confirmation timed out" is not a failure: the command waits only 20 seconds. Check the seat before you try again.
+
+## Check the seat
+
+```sh
+curl -s https://omnipoint.demos.network/rpc -H 'content-type: application/json' \
+  -d '{"method":"nodeCall","params":[{"message":"getValidatorInfo","data":{"address":"YOUR_NODE_ADDRESS"},"muid":"1"}]}'
+```
+
+`"status":"2"` means the seat is active. `"stakedAmount":"0"` is correct. Each block is signed by a committee of 10, so your node does not sign every block.
+
+## Keep it running
+
+An offline validator can stop the whole network from making blocks. Keep the node online and update when the team announces it.
+
+**Update.** Run this only when an update is announced, and follow any extra step in the announcement:
+
+```sh
+git pull
+./run --docker --port 54550 -d
+```
+
+**Leave.** Unstake, wait 20 blocks, exit, and only then stop the node:
+
+```sh
+docker exec demos-node_54550 bun run validator:unstake --rpc https://omnipoint.demos.network/rpc
+docker exec demos-node_54550 bun run validator:exit --rpc https://omnipoint.demos.network/rpc
+```
+
+**Never** run `down -v`: it deletes the database and the node key.
+
+## Common problems
+
+| What you see | What to do |
+|---|---|
+| Block stays at 0, "does not name a public address" | Fix `EXPOSED_URL` in `.env`, then start again |
+| `User calls on this network go through an OmniPoint gateway` | Add `--rpc https://omnipoint.demos.network/rpc` |
+| `NFT ... is not eligible` | This NFT is not on the allowlist; contact the team |
+| `NFT proof could not be verified` | Solana endpoints were busy; wait and retry |
+| `proof ... names 0x...` | The proof was made for another node; make a new one |
+| Node refuses to start because of the clock | Turn on time sync: `sudo timedatectl set-ntp true` |
+
+Use only instructions and scripts from the Demos team. A script you run on this server can read your node key and wallet key.

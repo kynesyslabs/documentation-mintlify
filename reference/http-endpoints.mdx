@@ -112,7 +112,7 @@ These routes exist only when `TLSNOTARY_ENABLED` is `true`. The Docker Compose f
 
 ## Validator staking page
 
-`GET /staking`, `POST /staking/rpc` and `POST /staking/submit` serve the page a node operator uses to prove the NFT that backs a validator seat. The routes are registered only on a network that schedules fork `nftValidatorGating` (mainnet: from block 0). They answer only while this node holds no seat; after that they answer 404. See [Validator seats](/operators/validator-seats).
+`GET /staking`, `POST /staking/rpc` and `POST /staking/submit` serve the page a node operator uses to prove the NFT that backs a validator seat. The routes are registered only on a network that schedules fork `nftValidatorGating` (mainnet: from block 0). They answer only while this node holds no seat; after that they answer 404. On the beta mainnet with `v1.0.0-rc.35` the page does not work and answers 403 or 503. See [Validator seats](/operators/validator-seats).
 
 ## Examples
 
