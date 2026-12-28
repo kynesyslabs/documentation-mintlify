@@ -137,7 +137,23 @@ Until you have a seat, log lines saying the node is not in the shard are normal.
 
 You sign a Solana transaction that moves the NFT from your account to the same account, with your node address in its memo. The NFT does not leave your wallet.
 
-This step reads a wallet key file on the server. Use a separate wallet that holds only the Node NFT and a little SOL, never your main wallet. The NFT must stay in that wallet for as long as you validate.
+The NFT must stay in that wallet for as long as you validate. Make the proof in one of two ways.
+
+### Option 1: browser wallet
+
+Your wallet key stays on your computer. On your own computer, open a tunnel to the server and leave it running:
+
+```sh
+ssh -N -L 54550:127.0.0.1:54550 USER@YOUR_SERVER
+```
+
+Open `http://localhost:54550/staking`. Connect Phantom, Solflare or another Solana wallet, pick the Node NFT, press **Sign proof** and approve. The page then prints the Solana signature.
+
+If the page answers 403 or 503, the node runs a version from before 2026-12-28: [update it](#keep-it-running). If it answers 404, the node already has a seat.
+
+### Option 2: key file on the server
+
+Use a separate wallet that holds only the Node NFT and a little SOL, never your main wallet.
 
 The key file is a `solana-keygen` file, or a private key exported from Phantom or Solflare. Keep it outside the `demos-node` folder, readable only by you:
 
@@ -164,14 +180,16 @@ The proof command prints a Solana signature. Once you have it, delete the key fr
 rm -r ~/demos-wallet
 ```
 
-Use the signature within one day:
+### Stake
+
+Use the signature from either option within one day:
 
 ```sh
 docker exec demos-node_54550 bun run validator:stake \
   --nft-proof SIGNATURE --rpc https://omnipoint.demos.network/rpc
 ```
 
-Always pass `--rpc`. Without it the command goes to a validator directly, which refuses user calls.
+The `--rpc` address is the network's gateway: validators refuse user calls sent to them directly.
 
 "Confirmation timed out" is not a failure: the command waits only 20 seconds. Check the seat before you try again.
 

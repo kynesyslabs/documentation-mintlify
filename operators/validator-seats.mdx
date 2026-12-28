@@ -57,7 +57,7 @@ Set `EXPOSED_URL` in the Compose `.env` to your public node URL, including the p
   <Step title="Make the NFT proof">
     The proof is a Solana transaction, signed by the wallet that holds the NFT, whose memo names your node's Demos address. Make it with the staking page or the command line.
 
-    **Staking page.** The page at `/staking` does not work on the beta mainnet with `v1.0.0-rc.35`: the node cannot ask a validator about seats, so the page answers 403 or 503. Use the command line.
+    **Staking page.** Open `/staking` on your node through an ssh tunnel and sign with a browser wallet, as in [Run a beta mainnet validator](/operators/beta-mainnet-validator#option-1-browser-wallet). On the beta mainnet this needs the `mainbeta` branch from 2026-12-28 or later. In `v1.0.0-rc.35` the page answers 403 or 503; use the command line there.
 
     **Command line.**
 
