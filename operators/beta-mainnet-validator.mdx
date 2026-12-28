@@ -8,12 +8,20 @@ This page takes you from an empty server to a validator seat on the Demos beta m
 
 A seat needs one Demos Node NFT. You do not stake DEM, and staking costs no gas. One NFT gives one seat, and the NFT stays in your Solana wallet the whole time. For how seats work, see [Validator seats](/operators/validator-seats).
 
+<Note>
+This page builds the node from source. The other operator pages describe the signed release image and run plain `docker compose`, which looks for a different Compose project. For a node installed with this page:
+
+- The Compose project is `demos-54550` and the node container is `demos-node_54550`.
+- Replace `docker compose <command>` with `./run --docker --port 54550 <command>`, and `docker compose exec node` with `docker exec demos-node_54550`.
+- Do not follow the image steps in [Install with Docker](/operators/install-docker) and [Upgrade a node](/operators/upgrade). Update as described [below](#keep-it-running).
+</Note>
+
 ## What you need
 
 - Ubuntu 22.04 or newer, on a server that stays online.
 - Minimum: 2 dedicated vCPU, 3 GB RAM, 100 GB SSD, 200 Mbps. Recommended: 6 cores, 8 GB RAM, 250 GB, 1 Gbps.
 - A public IP address or a DNS name.
-- Docker 20.10+ with Compose v2, and git.
+- An x86-64 (amd64) machine with Docker, Compose v2.20.2 or newer (`docker compose version`), and git.
 - A Demos Node NFT on the allowlist, in a Solana wallet with a little SOL for one transaction fee.
 - A synced clock: `timedatectl` must print `System clock synchronized: yes`.
 
@@ -69,7 +77,7 @@ cat > demos_peerlist.json <<END
 END
 ```
 
-`EXPOSED_URL` must be your real public address. The network refuses private and reserved addresses, and your node then stays at block 0.
+`EXPOSED_URL` must be your real public address. With a private, loopback or reserved address the node does not join the network.
 
 Do not change the values that come from `parameters.env`. They must be the same on every validator.
 
@@ -81,22 +89,30 @@ Do not change the values that come from `parameters.env`. They must be the same 
 
 ## Create the node key
 
-Skip the first command if you already have a node key: put its mnemonic in `.demos_identity` instead.
+**You already have a node key.** Copy its mnemonic file to `.demos_identity` and do not run the block for a new key, which would replace it:
 
 ```sh
-mkdir -m 700 key
-docker run --rm --user "$(id -u):$(id -g)" -v "$PWD/key:/key" -w /key \
-  --entrypoint bun demos-node:local /app/scripts/gen-test-identity.ts --name validator
-install -m 600 key/.test-identity/validator.mnemonic .demos_identity
-cat key/.test-identity/validator.pubkey
+install -m 600 PATH_TO_YOUR_MNEMONIC_FILE .demos_identity
+```
+
+**You need a new key.** Run this once. It stops if a key is already there:
+
+```sh
+[ ! -e .demos_identity ] && mkdir -m 700 ~/demos-key &&
+docker run --rm --user "$(id -u):$(id -g)" -v "$HOME/demos-key:/key" -w /key \
+  --entrypoint bun demos-node:local /app/scripts/gen-test-identity.ts --name validator &&
+install -m 600 ~/demos-key/.test-identity/validator.mnemonic .demos_identity &&
+cat ~/demos-key/.test-identity/validator.pubkey
 ```
 
 The last line prints your node address (`0x...`).
 
+For both:
+
 - Back up `.demos_identity` offline, encrypted. If you lose it, you lose the node address.
 - Never send it to anyone. The team will never ask for it.
 - Never run the same key on two servers.
-- After the backup, delete the spare copy: `rm -r key`.
+- After the backup, delete any spare copy on the server. For a new key: `rm -r ~/demos-key`.
 
 ## Start and wait for sync
 
@@ -123,10 +139,17 @@ You sign a Solana transaction that moves the NFT from your account to the same a
 
 This step reads a wallet key file on the server. Use a separate wallet that holds only the Node NFT and a little SOL, never your main wallet. The NFT must stay in that wallet for as long as you validate.
 
-`wallet.json` is a `solana-keygen` file, or a private key exported from Phantom or Solflare.
+The key file is a `solana-keygen` file, or a private key exported from Phantom or Solflare. Keep it outside the `demos-node` folder, readable only by you:
 
 ```sh
-docker exec -i demos-node_54550 sh -c 'umask 077; cat > /tmp/wallet.json' < wallet.json
+mkdir -m 700 ~/demos-wallet
+```
+
+Save the key as `~/demos-wallet/wallet.json`, then make the proof:
+
+```sh
+chmod 600 ~/demos-wallet/wallet.json
+docker exec -i demos-node_54550 sh -c 'umask 077; cat > /tmp/wallet.json' < ~/demos-wallet/wallet.json
 
 docker exec demos-node_54550 bun run validator:nft-proof \
   --mint YOUR_NFT_MINT --keypair /tmp/wallet.json \
@@ -135,7 +158,13 @@ docker exec demos-node_54550 bun run validator:nft-proof \
 docker exec demos-node_54550 rm /tmp/wallet.json
 ```
 
-The proof command prints a Solana signature. Use it within one day:
+The proof command prints a Solana signature. Once you have it, delete the key from the server. Make sure you still have the wallet elsewhere first:
+
+```sh
+rm -r ~/demos-wallet
+```
+
+Use the signature within one day:
 
 ```sh
 docker exec demos-node_54550 bun run validator:stake \
@@ -153,7 +182,7 @@ curl -s https://omnipoint.demos.network/rpc -H 'content-type: application/json' 
   -d '{"method":"nodeCall","params":[{"message":"getValidatorInfo","data":{"address":"YOUR_NODE_ADDRESS"},"muid":"1"}]}'
 ```
 
-`"status":"2"` means the seat is active. `"stakedAmount":"0"` is correct. Each block is signed by a committee of 10, so your node does not sign every block.
+`"status":"2"` means the seat is active. `"stakedAmount":"0"` is correct. Each block is signed by a committee of up to 10 validators, so your node does not sign every block.
 
 ## Keep it running
 
@@ -163,26 +192,40 @@ An offline validator can stop the whole network from making blocks. Keep the nod
 
 ```sh
 git pull
+./run --docker --port 54550 build
+./run --docker --port 54550 run --rm --no-deps --name demos-migrate node bun run migration:show
+```
+
+The source is inside the image, so without `build` the old version keeps running. If the last command lists a line with `[ ]`, the update changes the database: back it up and apply the migration first, as in the [database migrations runbook](https://github.com/kynesyslabs/node/blob/mainbeta/docs/runbooks/database-migrations.md). The node does not start while a migration is missing. Then start the new version:
+
+```sh
 ./run --docker --port 54550 -d
 ```
 
-**Leave.** Unstake, wait 20 blocks, exit, and only then stop the node:
+**Leave.** First unstake:
 
 ```sh
 docker exec demos-node_54550 bun run validator:unstake --rpc https://omnipoint.demos.network/rpc
+```
+
+Then run the command from [Check the seat](#check-the-seat). It must show `"status":"3"` and `unstakeAvailableAt`, a block number about 20 blocks ahead. Wait until the network reaches that block; an earlier exit is refused. Then exit:
+
+```sh
 docker exec demos-node_54550 bun run validator:exit --rpc https://omnipoint.demos.network/rpc
 ```
 
-**Never** run `down -v`: it deletes the database and the node key.
+Stop the node only when the status is `"0"`.
+
+**Never** run `down -v`: it deletes the database and the node's signing record, which stops it from signing two different blocks at one height.
 
 ## Common problems
 
 | What you see | What to do |
 |---|---|
-| Block stays at 0, "does not name a public address" | Fix `EXPOSED_URL` in `.env`, then start again |
+| The node does not join, "does not name a public address" | Fix `EXPOSED_URL` in `.env`, then start again |
 | `User calls on this network go through an OmniPoint gateway` | Add `--rpc https://omnipoint.demos.network/rpc` |
 | `NFT ... is not eligible` | This NFT is not on the allowlist; contact the team |
-| `NFT proof could not be verified` | Solana endpoints were busy; wait and retry |
+| `NFT proof could not be verified` | Read the reason after this message. If Solana endpoints were busy or disagreed, wait and retry |
 | `proof ... names 0x...` | The proof was made for another node; make a new one |
 | Node refuses to start because of the clock | Turn on time sync: `sudo timedatectl set-ntp true` |
 

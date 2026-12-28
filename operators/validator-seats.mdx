@@ -8,11 +8,11 @@ A validator seat lets your node sign blocks. On mainnet a seat is backed by a So
 
 ## Before you start
 
-- **Install path.** A node from the signed release image, run with Docker Compose, at `v1.0.0-rc.33`. See [Install with Docker](/operators/install-docker). Running a node any other way is not supported.
+- **Install path.** A node from the signed release image, run with Docker Compose, at `v1.0.0-rc.35`. See [Install with Docker](/operators/install-docker). A beta mainnet node built from source uses other container names: see [Run a beta mainnet validator](/operators/beta-mainnet-validator).
 - **Network rules.** On mainnet, fork `nftValidatorGating` is active from block 0, and so is `tokenStaking`, which opens seat transactions. See [Network rules and forks](/protocol/network-rules).
 - **What you need.** An allowlisted Solana node NFT, held in a Solana wallet you control, and a running node.
 - **Cost.** Under `nftValidatorGating` the stake amount is `0` and seat transactions (`validatorStake`, `validatorUnstake`, `validatorExit`, `validatorChallenge`) pay no Demos fee. The proof is a separate Solana transaction.
-- **SDK.** The SDK calls on this page are in `@kynesyslabs/demosdk` 4.0.34 (`npm install @kynesyslabs/demosdk@4.0.34`).
+- **SDK.** The SDK calls on this page are in `@kynesyslabs/demosdk` 4.0.35 (`npm install @kynesyslabs/demosdk@4.0.35`).
 
 ## How a seat works
 
@@ -97,7 +97,7 @@ if (info === null) {
 }
 ```
 
-Tested with: not run against a network. Names and arguments read against `@kynesyslabs/demosdk@4.0.34` and node `v1.0.0-rc.33`, 2026-12-19.
+Tested with: not run against a network. Names and arguments read against `@kynesyslabs/demosdk@4.0.35` and node `v1.0.0-rc.35`, 2026-12-28.
 
 ## Leave a seat
 
@@ -152,7 +152,7 @@ The node checks the evidence on Solana. A challenge accepted in a block closes t
 
 `demos.run.validator.stake`, `unstake`, `exit` and `challenge` do the same in one call. By default they also broadcast within the configured fee limit. With `confirm: "manual"` they stop after `confirm`.
 
-A stake acts on the sender's own validator record. Use the validator identity for `DEMOS_MNEMONIC` and a validator RPC for `DEMOS_RPC`.
+A stake acts on the sender's own validator record. Use the validator identity for `DEMOS_MNEMONIC` and `https://omnipoint.demos.network/rpc` for `DEMOS_RPC` on the beta mainnet.
 
 ```ts
 // stake-seat.mjs (ESM). The connected account is the validator.
@@ -174,7 +174,7 @@ const result = await demos.broadcast(validity)
 console.log(result.result, result.response)
 ```
 
-Tested with: not run against a network. Names and arguments read against `@kynesyslabs/demosdk@4.0.34` and node `v1.0.0-rc.33`, 2026-12-19.
+Tested with: not run against a network. Names and arguments read against `@kynesyslabs/demosdk@4.0.35` and node `v1.0.0-rc.35`, 2026-12-28.
 
 Set `VALIDATOR_URL` to the public connection URL, `NFT_MINT` to the mint, `NFT_OWNER` to the Solana wallet address and `NFT_PROOF_TX` to the finalized proof signature.
 

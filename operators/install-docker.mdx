@@ -6,7 +6,7 @@ icon: "server"
 
 These steps start a node from the signed release image under Docker Compose and pin it to the network's genesis. To sign blocks, you also need a validator seat.
 
-The signed release image with Docker Compose is the only supported way to run a beta mainnet node. You do not build the image. You check out the signed release tag so that the compose file and scripts match the image.
+This page uses the signed release image, so you do not build anything. To build the beta mainnet node from source instead, follow [Run a beta mainnet validator](/operators/beta-mainnet-validator). Do not mix the two on one server. You check out the signed release tag so that the compose file and scripts match the image.
 
 To test SDK code against a chain that makes blocks on your own machine, use a [local devnet](/operators/local-devnet). For SDK examples, see the [SDK cookbook](/sdk/cookbook/overview).
 
