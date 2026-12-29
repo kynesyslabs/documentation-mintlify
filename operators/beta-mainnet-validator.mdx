@@ -219,6 +219,15 @@ curl -s https://omnipoint.demos.network/rpc -H 'content-type: application/json' 
 
 An offline validator can stop the whole network from making blocks. Keep the node online and update when the team announces it.
 
+**After a crash or a server reboot** the node stays stopped on purpose, so that its logs are kept. Read the log, then start it again:
+
+```sh
+docker logs --tail 100 demos-node_54550
+./run --docker --port 54550 -d
+```
+
+Check the node every day, or point an uptime monitor at port 54550: `curl -s http://127.0.0.1:54550/health` must show `"ready":true`.
+
 **Update.** Run this only when an update is announced, and follow any extra step in the announcement:
 
 ```sh
