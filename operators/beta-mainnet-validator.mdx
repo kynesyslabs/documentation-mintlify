@@ -228,19 +228,17 @@ docker logs --tail 100 demos-node_54550
 
 Check the node every day, or point an uptime monitor at port 54550: `curl -s http://127.0.0.1:54550/health` must show `"ready":true`.
 
-**Update.** Run this only when an update is announced, and follow any extra step in the announcement:
+**Update.** Run this when an update is announced, and follow any extra step in the announcement:
 
 ```sh
-git pull
-./run --docker --port 54550 build
-./run --docker --port 54550 run --rm --no-deps --name demos-migrate node bun run migration:show
+git pull && ./run update
 ```
 
-The source is inside the image, so without `build` the old version keeps running. If the last command lists a line with `[ ]`, the update changes the database: back it up and apply the migration first, as in the [database migrations runbook](https://github.com/kynesyslabs/node/blob/mainbeta/docs/runbooks/database-migrations.md). The node does not start while a migration is missing. Then start the new version:
+It builds the new version while the old version keeps running, waits until the network can spare your node, then restarts it. If the new version does not come back, it starts the previous one again. Keep the terminal open until it prints `done` or `already up to date`: the build can take up to 30 minutes and the wait another 30. If it prints an error, the error says what to do.
 
-```sh
-./run --docker --port 54550 -d
-```
+Always run the whole line. In a copy of the code from before 2026-12-30, `./run update` without `git pull` starts a second node.
+
+An update that changes the database is not applied by this command. It stops and says so; the announcement then has the steps, as in the [database migrations runbook](https://github.com/kynesyslabs/node/blob/mainbeta/docs/runbooks/database-migrations.md).
 
 **Leave.** First unstake:
 
