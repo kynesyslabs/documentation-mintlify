@@ -8,11 +8,11 @@ A validator seat lets your node sign blocks. On mainnet a seat is backed by a So
 
 ## Before you start
 
-- **Install path.** A node from the signed release image, run with Docker Compose, at `v1.0.0-rc.33`. See [Install with Docker](/operators/install-docker). Running a node any other way is not supported.
+- **Install path.** A node from the signed release image, run with Docker Compose, at `v1.0.0-rc.35`. See [Install with Docker](/operators/install-docker). A beta mainnet node built from source uses other container names: see [Run a beta mainnet validator](/operators/beta-mainnet-validator).
 - **Network rules.** On mainnet, fork `nftValidatorGating` is active from block 0, and so is `tokenStaking`, which opens seat transactions. See [Network rules and forks](/protocol/network-rules).
 - **What you need.** An allowlisted Solana node NFT, held in a Solana wallet you control, and a running node.
 - **Cost.** Under `nftValidatorGating` the stake amount is `0` and seat transactions (`validatorStake`, `validatorUnstake`, `validatorExit`, `validatorChallenge`) pay no Demos fee. The proof is a separate Solana transaction.
-- **SDK.** The SDK calls on this page are in `@kynesyslabs/demosdk` 4.0.34 (`npm install @kynesyslabs/demosdk@4.0.34`).
+- **SDK.** The SDK calls on this page are in `@kynesyslabs/demosdk` 4.0.35 (`npm install @kynesyslabs/demosdk@4.0.35`).
 
 ## How a seat works
 
@@ -36,7 +36,7 @@ The unstake lock is the number of blocks between the unstake and the earliest ex
 To reactivate an unstaking NFT seat, run the stake command without `--nft-proof`. The node checks that the recorded wallet still holds the NFT. A stake on an active NFT seat must change the connection URL and omit the proof.
 
 ```bash
-docker compose exec node bun run validator:stake
+docker compose exec node bun run validator:stake --rpc https://omnipoint.demos.network/rpc
 ```
 
 **Committee floor.** The network keeps at least two thirds of the committee size (`shardSize`), rounded down, plus one as active validators. On mainnet `shardSize` is 10, so the floor is 7. An unstake or an eviction that would leave fewer than 7 active validators is refused.
@@ -49,7 +49,7 @@ docker compose exec node bun run validator:stake
 
 Run the commands from the folder that holds your `docker-compose.yml`. The commands run inside the `node` container. Use the same identity file as the node. Compose sets `IDENTITY_FILE` from your environment or `.env` and defaults to `.demos_identity`. If you use another file, pass `--identity <file>` with its path inside the container on each command.
 
-The CLI uses the first usable URL in `demos_peerlist.json` unless you pass `--rpc <url>`. Use a validator RPC for submissions.
+On the beta mainnet, pass `--rpc https://omnipoint.demos.network/rpc` on every command. Validators refuse user calls that do not come through OmniPoint. Without `--rpc` the CLI uses the first URL in `demos_peerlist.json`, a validator, and the command fails with `User calls on this network go through an OmniPoint gateway`.
 
 Set `EXPOSED_URL` in the Compose `.env` to your public node URL, including the port. The NFT stake records this URL. Keep it within 300 UTF-8 bytes. For a proof transaction to count, two Solana RPCs with different host names must agree on it. If you set `VALIDATOR_SOLANA_RPCS`, list at least three hosts so a majority can settle a split. Include two with full transaction history for older proofs.
 
@@ -57,19 +57,21 @@ Set `EXPOSED_URL` in the Compose `.env` to your public node URL, including the p
   <Step title="Make the NFT proof">
     The proof is a Solana transaction, signed by the wallet that holds the NFT, whose memo names your node's Demos address. Make it with the staking page or the command line.
 
-    **Staking page.** On a network with `nftValidatorGating`, a node that holds no seat serves a staking page at `/staking` on its RPC port (53550 by default). Open it over HTTPS or through a tunnel to localhost. Check the node address before signing.
+    **Staking page.** Open `/staking` on your node through an ssh tunnel and sign with a browser wallet, as in [Run a beta mainnet validator](/operators/beta-mainnet-validator#option-1-browser-wallet). On the beta mainnet this needs the `mainbeta` branch from 2026-12-28 or later. In `v1.0.0-rc.35` the page answers 403 or 503; use the command line there.
 
     **Command line.**
 
     ```bash
-    docker compose exec node bun run validator:nft-proof --mint <mint> --keypair <key-file>
+    docker compose exec node bun run validator:nft-proof --mint <mint> --keypair <key-file> \
+      --rpc https://omnipoint.demos.network/rpc
     ```
 
-    Use the NFT mint and a Solana key file available inside the container. To choose the Solana endpoint, the CLI checks `--solana-rpc`, the first URL in `SOLANA_RPC` and the Helius endpoint for `HELIUS_API_KEY`, in that order. If none is set, it uses the public Solana mainnet endpoint. Compose passes both settings to the container. To sign with your wallet instead, use the staking page. Copy the proof signature from the printed command into the next step.
+    Use the NFT mint and a Solana key file available inside the container. To choose the Solana endpoint, the CLI checks `--solana-rpc`, the first URL in `SOLANA_RPC` and the Helius endpoint for `HELIUS_API_KEY`, in that order. If none is set, it uses the public Solana mainnet endpoint. Compose passes both settings to the container. Use a separate wallet that holds only the node NFT and a little SOL. Copy the proof signature from the printed command into the next step.
   </Step>
   <Step title="Stake with the proof">
     ```bash
-    docker compose exec node bun run validator:stake --nft-proof <proof signature>
+    docker compose exec node bun run validator:stake --nft-proof <proof signature> \
+      --rpc https://omnipoint.demos.network/rpc
     ```
 
     The node checks the proof on Solana. The proof must be finalized, signed by the wallet that holds the NFT, carry exactly one memo with the prefix `demos-validator:` with your node's address, and be at most one day (86 400 seconds) old when you stake. The mint must be on the allowlist. If the mint already backs a different seat, staking it evicts that seat. The node also checks current ownership. If the hosts split evenly on ownership, the node waits for another check. It can also defer a decision when multiple hosts in the minority report newer slots. Try again later.
@@ -95,14 +97,14 @@ if (info === null) {
 }
 ```
 
-Tested with: not run against a network. Names and arguments read against `@kynesyslabs/demosdk@4.0.34` and node `v1.0.0-rc.33`, 2026-12-19.
+Tested with: not run against a network. Names and arguments read against `@kynesyslabs/demosdk@4.0.35` and node `v1.0.0-rc.35`, 2026-12-28.
 
 ## Leave a seat
 
 <Steps>
   <Step title="Unstake">
     ```bash
-    docker compose exec node bun run validator:unstake
+    docker compose exec node bun run validator:unstake --rpc https://omnipoint.demos.network/rpc
     ```
 
     The seat must be active, with no unstake already requested, and the active set must stay at or above the committee floor. The status becomes `"3"` and the 20-block lock starts.
@@ -112,7 +114,7 @@ Tested with: not run against a network. Names and arguments read against `@kynes
   </Step>
   <Step title="Exit">
     ```bash
-    docker compose exec node bun run validator:exit
+    docker compose exec node bun run validator:exit --rpc https://omnipoint.demos.network/rpc
     ```
 
     The exit is accepted only when the status is `"3"` and the lock has ended. The status becomes `"0"`.
@@ -126,7 +128,7 @@ On mainnet, `seatHolderChallenge` is active from block 0. A synced node checks o
 If a seat's NFT left the wallet that made its proof, or was burned, any account can challenge the seat:
 
 ```bash
-docker compose exec node bun run validator:challenge --validator <validator address> --transfer <evidence>
+docker compose exec node bun run validator:challenge --validator <validator address> --transfer <evidence> --rpc https://omnipoint.demos.network/rpc
 ```
 
 Use the validator’s lowercase `0x` address. For `--transfer`, supply one of the following.
@@ -150,7 +152,7 @@ The node checks the evidence on Solana. A challenge accepted in a block closes t
 
 `demos.run.validator.stake`, `unstake`, `exit` and `challenge` do the same in one call. By default they also broadcast within the configured fee limit. With `confirm: "manual"` they stop after `confirm`.
 
-A stake acts on the sender's own validator record. Use the validator identity for `DEMOS_MNEMONIC` and a validator RPC for `DEMOS_RPC`.
+A stake acts on the sender's own validator record. Use the validator identity for `DEMOS_MNEMONIC` and `https://omnipoint.demos.network/rpc` for `DEMOS_RPC` on the beta mainnet.
 
 ```ts
 // stake-seat.mjs (ESM). The connected account is the validator.
@@ -172,7 +174,7 @@ const result = await demos.broadcast(validity)
 console.log(result.result, result.response)
 ```
 
-Tested with: not run against a network. Names and arguments read against `@kynesyslabs/demosdk@4.0.34` and node `v1.0.0-rc.33`, 2026-12-19.
+Tested with: not run against a network. Names and arguments read against `@kynesyslabs/demosdk@4.0.35` and node `v1.0.0-rc.35`, 2026-12-28.
 
 Set `VALIDATOR_URL` to the public connection URL, `NFT_MINT` to the mint, `NFT_OWNER` to the Solana wallet address and `NFT_PROOF_TX` to the finalized proof signature.
 
